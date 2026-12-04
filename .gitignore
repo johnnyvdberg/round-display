@@ -8,3 +8,7 @@ backups/
 */sdkconfig.old
 */managed_components/
 dist/
+
+# web preview
+preview/.lvgl/
+preview/build/

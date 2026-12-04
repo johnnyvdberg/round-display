@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>knob_starter LVGL preview</title>
+<style>
+  :root {
+    --bg: #0e0f11; --panel: #17191c; --line: #2a2d31; --text: #e6e6e6; --muted: #8b9096;
+    --ok: #3ecf8e; --warn: #f5b942; --bad: #ff5a4f; --accent: #3da5ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { display: flex; flex-wrap: wrap; gap: 32px; justify-content: center; align-items: flex-start;
+    padding: 28px 16px 40px; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
+
+  /* device: bezel ring (the knob) around the round 360x360 glass */
+  .device-col { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .knob { position: relative; width: 456px; height: 456px; border-radius: 50%; touch-action: none;
+    background: radial-gradient(circle, #2c2f33 60%, #1c1e21 61%, #34373c 70%, #1a1c1f 100%);
+    box-shadow: 0 10px 40px #000a, inset 0 0 0 1px #3a3d42; cursor: grab; user-select: none; }
+  .knob.dragging { cursor: grabbing; }
+  .ticks { position: absolute; inset: 0; border-radius: 50%; pointer-events: none; transition: transform .05s linear; }
+  .ticks i { position: absolute; left: 50%; top: 4px; width: 2px; height: 10px; margin-left: -1px;
+    background: #55595f; transform-origin: 1px 224px; border-radius: 1px; }
+  .glass { position: absolute; left: 48px; top: 48px; width: 360px; height: 360px; border-radius: 50%;
+    overflow: hidden; background: #000; cursor: pointer; box-shadow: 0 0 0 2px #000; }
+  .glass canvas { position: absolute; inset: 0; width: 360px; height: 360px; image-rendering: pixelated; }
+  #overlay { pointer-events: none; }
+  .hint { color: var(--muted); font-size: 12.5px; text-align: center; max-width: 456px; }
+  .hint kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px;
+    font: 11.5px ui-monospace, monospace; color: var(--text); }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  button, select { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+  button:hover { border-color: #444a51; }
+
+  /* side panel */
+  .panel { width: 380px; max-width: 100%; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card h2 { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+    margin: 0 0 10px; font-weight: 600; }
+  .big { display: flex; align-items: baseline; gap: 10px; }
+  .big b { font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+  .big span { color: var(--muted); }
+  .verdict { margin-top: 8px; font-weight: 600; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; font-variant-numeric: tabular-nums; }
+  dt { color: var(--muted); } dd { margin: 0; text-align: right; }
+  .bar { height: 8px; background: #23262a; border-radius: 4px; overflow: hidden; margin: 10px 0 4px; position: relative; }
+  .bar > div { height: 100%; width: 0; background: var(--ok); transition: width .1s; }
+  .bar-legend { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  #graph { width: 100%; height: 90px; display: block; }
+  label.row { display: flex; align-items: center; gap: 8px; margin: 4px 0; cursor: pointer; }
+  .note { color: var(--muted); font-size: 12.5px; margin: 0; }
+  .note + .note { margin-top: 6px; }
+  .err { color: var(--bad); padding: 40px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <div class="device-col">
+    <div class="knob" id="knob" title="Drag the ring to turn the knob">
+      <div class="ticks" id="ticks"></div>
+      <div class="glass" id="glass">
+        <canvas id="screen" width="360" height="360"></canvas>
+        <canvas id="overlay" width="360" height="360"></canvas>
+      </div>
+    </div>
+    <div class="hint">
+      Turn: drag the ring, scroll, or <kbd>←</kbd> <kbd>→</kbd> · Tap the screen: haptics on/off ·
+      Hold the screen: full-screen stress test
+    </div>
+    <div class="btns">
+      <button id="spin">Spin to the end stop</button>
+      <button id="hold">Hold (stress test)</button>
+      <select id="batt" title="Battery label (main.c update_battery)">
+        <option value="72,0,0">Battery 72%</option>
+        <option value="95,0,0">Battery 95%</option>
+        <option value="40,0,0">Battery 40%</option>
+        <option value="8,0,0">Battery 8%</option>
+        <option value="60,1,1">USB, charging</option>
+        <option value="-1,0,0">No battery label</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div>
+      <h1>knob_starter · LVGL 8.4 preview</h1>
+      <p class="sub">The firmware's <code>ui.c</code> compiled to WebAssembly with the device's LVGL settings:
+        RGB565, 1/10-screen draw buffers, even-aligned areas, 16 ms refresh.</p>
+    </div>
+
+    <div class="card">
+      <h2>ESP32-S3 estimate</h2>
+      <div class="big"><b id="estFps">–</b><span>fps the device can hold (target 60)</span></div>
+      <div class="note" id="drawn">&nbsp;</div>
+      <div class="verdict" id="verdict">Waiting for the first frame…</div>
+      <div class="bar"><div id="budgetBar"></div></div>
+      <div class="bar-legend"><span id="budgetText">QSPI time of the last frame</span><span>16.7 ms</span></div>
+    </div>
+
+    <div class="card">
+      <h2>QSPI time per refresh cycle</h2>
+      <canvas id="graph" width="696" height="180"></canvas>
+      <dl style="margin-top:10px">
+        <dt>Last cycle: pixels sent</dt><dd id="lastPx">–</dd>
+        <dt>Share of the screen</dt><dd id="lastPct">–</dd>
+        <dt>Flush calls (areas × chunks)</dt><dd id="lastFlushes">–</dd>
+        <dt>Bus time at 40 MHz QSPI</dt><dd id="lastMs">–</dd>
+        <dt>Cycles over budget (last 5 s)</dt><dd id="overBudget">–</dd>
+        <dt>Render in this browser (wasm)</dt><dd id="hostMs">–</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h2>View</h2>
+      <label class="row"><input type="checkbox" id="showAreas" checked> Show redrawn areas</label>
+      <label class="row"><input type="checkbox" id="sound"> Click on each detent (haptic stand-in)</label>
+    </div>
+
+    <div class="card">
+      <h2>How the estimate works</h2>
+      <p class="note">On the device every refresh cycle starts at the panel's V-blank (TE sync, ~60 Hz)
+        and its dirty pixels go out over QSPI at 40 MHz × 4 lines = 20 MB/s: 0.1 µs per RGB565 pixel,
+        13 ms for the full 360×360 screen, plus about 50 µs of commands per flush call.
+        A cycle that needs more than one panel period (16.7 ms) halves the frame rate.</p>
+      <p class="note">Rendering overlaps the transfer (two draw buffers), so the bus is the limit for
+        plain fills, labels and arcs. Shadows, opacity, gradients and image transforms cost CPU
+        time that the bus figure does not include: keep them small or static.</p>
+    </div>
+  </div>
+</main>
+
+<script>
+/* Inlined by build.sh into the standalone page; null here means "fetch knob.wasm". */
+const WASM_B64 = null; /*WASM_INLINE*/
+
+const W = 360, H = 360;
+/* ESP32-S3 + ST77916 timing model (see display.c) */
+const PANEL_PERIOD_MS = 1000 / 60;      /* TE pulse interval */
+const MS_PER_PX = 2 / 20000;            /* 2 bytes per pixel / 20 000 bytes per ms */
+const MS_PER_FLUSH = 0.05;              /* CASET + RASET + RAMWR before each chunk */
+
+const $ = id => document.getElementById(id);
+
+async function loadWasm() {
+  if (WASM_B64) {
+    const bin = Uint8Array.from(atob(WASM_B64), c => c.charCodeAt(0));
+    return (await WebAssembly.instantiate(bin, {})).instance;
+  }
+  const res = await fetch('knob.wasm');
+  if (!res.ok) throw new Error('knob.wasm: HTTP ' + res.status);
+  return (await WebAssembly.instantiate(await res.arrayBuffer(), {})).instance;
+}
+
+/* RGB565 -> RGBA (little-endian Uint32), one table for all 65536 colours */
+const LUT = new Uint32Array(65536);
+for (let c = 0; c < 65536; c++) {
+  const r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+  LUT[c] = 0xff000000 | (((b << 3) | (b >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((r << 3) | (r >> 2));
+}
+
+function cycleMs(px, flushes) { return px * MS_PER_PX + flushes * MS_PER_FLUSH; }
+function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e-9)); }
+
+(async () => {
+  let inst;
+  try { inst = await loadWasm(); }
+  catch (e) {
+    document.querySelector('main').innerHTML =
+      `<div class="err">Could not load knob.wasm (${e.message}).<br>Serve this folder over HTTP, e.g. <code>python3 -m http.server</code> in preview/web, or open the standalone page that build.sh writes.</div>`;
+    return;
+  }
+  const X = inst.exports;
+  const mem = () => X.memory.buffer;
+  const now = () => (performance.now() >>> 0);
+
+  X.init(now());
+  X.set_battery(72, 0, 0);
+
+  const ctx = $('screen').getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const img32 = new Uint32Array(img.data.buffer);
+  const octx = $('overlay').getContext('2d');
+  const gctx = $('graph').getContext('2d');
+
+  /* ------------------------------------------------------------- stats ---- */
+  const history = [];                    /* {ms, px, flushes, t} per refresh cycle */
+  let win = { start: performance.now(), cycles: 0, devMs: 0, px: 0 };
+  let flashAreas = [];                   /* overlay rectangles with their age */
+
+  function drawGraph() {
+    const w = gctx.canvas.width, h = gctx.canvas.height, n = 120, maxMs = 25;
+    gctx.clearRect(0, 0, w, h);
+    const bw = w / n, items = history.slice(-n);
+    items.forEach((c, i) => {
+      const bh = Math.min(h, c.ms / maxMs * h);
+      gctx.fillStyle = c.ms > PANEL_PERIOD_MS ? '#ff5a4f' : c.ms > PANEL_PERIOD_MS * 0.85 ? '#f5b942' : '#3ecf8e';
+      gctx.fillRect(i * bw + 1, h - bh, Math.max(1, bw - 2), bh);
+    });
+    const y = h - PANEL_PERIOD_MS / maxMs * h;
+    gctx.strokeStyle = '#8b9096'; gctx.setLineDash([6, 6]); gctx.lineWidth = 2;
+    gctx.beginPath(); gctx.moveTo(0, y); gctx.lineTo(w, y); gctx.stroke(); gctx.setLineDash([]);
+    gctx.fillStyle = '#8b9096'; gctx.font = '22px system-ui'; gctx.fillText('16.7 ms', 6, y - 6);
+  }
+
+  function showCycle(c, hostMs) {
+    $('lastPx').textContent = c.px.toLocaleString();
+    $('lastPct').textContent = (c.px / (W * H) * 100).toFixed(1) + ' %';
+    $('lastFlushes').textContent = c.flushes;
+    $('lastMs').textContent = c.ms.toFixed(2) + ' ms';
+    $('hostMs').textContent = hostMs.toFixed(2) + ' ms';
+    const frac = c.ms / PANEL_PERIOD_MS;
+    const bar = $('budgetBar');
+    bar.style.width = Math.min(100, frac * 100) + '%';
+    bar.style.background = frac > 1 ? 'var(--bad)' : frac > .85 ? 'var(--warn)' : 'var(--ok)';
+    $('budgetText').textContent = `QSPI time of the last frame: ${c.ms.toFixed(1)} ms`;
+  }
+
+  function updateEstimate() {
+    const t = performance.now();
+    const elapsed = t - win.start;
+    if (elapsed < 1000) return;
+    /* the device needs devMs of panel time for the cycles this second produced */
+    const fps = win.cycles ? Math.round(win.cycles * 1000 / Math.max(elapsed, win.devMs)) : 0;
+    const scr = Math.round(win.px / (W * H) * 100 * 1000 / Math.max(elapsed, win.devMs));
+    X.set_fps(fps, scr, 1);              /* same label the firmware shows (BOARD_SHOW_FPS) */
+
+    const recent = history.filter(c => t - c.t < 5000);
+    const over = recent.filter(c => c.ms > PANEL_PERIOD_MS).length;
+    $('overBudget').textContent = recent.length ? `${over} of ${recent.length}` : '–';
+    const worst = recent.reduce((m, c) => Math.max(m, c.ms), 0);
+    const v = $('verdict');
+    if (!recent.length) {
+      $('estFps').textContent = '–'; $('drawn').innerHTML = '&nbsp;';
+      v.className = 'verdict'; v.textContent = 'Idle: nothing redrawn, nothing sent.';
+    } else {
+      $('estFps').textContent = Math.round(60 / periodsFor(worst));
+      $('drawn').textContent = `Drawing ${fps} frames/s right now (only when something changes).`;
+      if (over) { v.className = 'verdict bad'; v.textContent = `${over} cycle(s) over 16.7 ms: those drop to ${Math.round(60 / periodsFor(worst))} fps.`; }
+      else if (worst > PANEL_PERIOD_MS * .85) { v.className = 'verdict warn'; v.textContent = `Fits 60 fps, with ${(PANEL_PERIOD_MS - worst).toFixed(1)} ms to spare at worst.`; }
+      else { v.className = 'verdict ok'; v.textContent = `Fits 60 fps: worst cycle ${worst.toFixed(1)} ms of 16.7.`; }
+    }
+    win = { start: t, cycles: 0, devMs: 0, px: 0 };
+  }
+
+  /* -------------------------------------------------------------- loop ---- */
+  function render() {
+    const t0 = performance.now();
+    const n = X.frame(now());
+    const hostMs = performance.now() - t0;
+    if (n) {
+      const px = new Uint32Array(mem(), X.cycle_px(), n);
+      const fl = new Uint32Array(mem(), X.cycle_flushes(), n);
+      for (let i = 0; i < n; i++) {
+        const c = { px: px[i], flushes: fl[i], ms: cycleMs(px[i], fl[i]), t: t0 };
+        history.push(c);
+        win.cycles++; win.px += c.px; win.devMs += periodsFor(c.ms) * PANEL_PERIOD_MS;
+        showCycle(c, hostMs / n);
+      }
+      if (history.length > 600) history.splice(0, history.length - 600);
+
+      const fb = new Uint16Array(mem(), X.fb(), W * H);
+      for (let i = 0; i < W * H; i++) img32[i] = LUT[fb[i]];
+      ctx.putImageData(img, 0, 0);
+
+      const ac = X.area_count();
+      const a = new Int16Array(mem(), X.areas(), ac * 4);
+      for (let i = 0; i < ac; i++) flashAreas.push({ x1: a[i*4], y1: a[i*4+1], x2: a[i*4+2], y2: a[i*4+3], t: t0 });
+      drawGraph();
+    }
+    drawOverlay(t0);
+    pollHaptics();
+    updateEstimate();
+    requestAnimationFrame(render);
+  }
+
+  function drawOverlay(t) {
+    octx.clearRect(0, 0, W, H);
+    flashAreas = flashAreas.filter(r => t - r.t < 400);
+    if (!$('showAreas').checked) return;
+    for (const r of flashAreas) {
+      const k = 1 - (t - r.t) / 400;
+      octx.fillStyle = `rgba(255, 70, 200, ${0.18 * k})`;
+      octx.strokeStyle = `rgba(255, 70, 200, ${0.8 * k})`;
+      octx.fillRect(r.x1, r.y1, r.x2 - r.x1 + 1, r.y2 - r.y1 + 1);
+      octx.strokeRect(r.x1 + .5, r.y1 + .5, r.x2 - r.x1, r.y2 - r.y1);
+    }
+  }
+
+  /* ------------------------------------------------------ haptic click ---- */
+  let audio, lastHaptic = X.haptic_events();
+  function pollHaptics() {
+    const h = X.haptic_events();
+    if (h === lastHaptic) return;
+    lastHaptic = h;
+    if (!$('sound').checked) return;
+    audio = audio || new AudioContext();
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+    o.frequency.value = 2200; o.type = 'square';
+    g.gain.setValueAtTime(0.06, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.012);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.015);
+  }
+
+  /* -------------------------------------------------------------- knob ---- */
+  let lastDetent = 0, ringAngle = 0;
+  const ticks = $('ticks');
+  for (let i = 0; i < 24; i++) {
+    const tk = document.createElement('i');
+    tk.style.transform = `rotate(${i * 15}deg)`;
+    ticks.appendChild(tk);
+  }
+  function detent(dir) {
+    const t = performance.now();
+    const dt = lastDetent ? Math.min(65535, Math.round(t - lastDetent)) : 65535;
+    lastDetent = t;
+    X.knob(dir, dt);
+    ringAngle += dir * 15;
+    ticks.style.transform = `rotate(${ringAngle}deg)`;
+  }
+
+  let wheelAcc = 0;
+  $('knob').addEventListener('wheel', e => {
+    e.preventDefault();
+    wheelAcc += e.deltaY;
+    while (Math.abs(wheelAcc) >= 40) { const d = Math.sign(wheelAcc); detent(-d); wheelAcc -= d * 40; }
+  }, { passive: false });
+
+  addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { detent(1); e.preventDefault(); }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { detent(-1); e.preventDefault(); }
+  });
+
+  /* drag on the ring: one detent per 15 degrees, like a 24-detent encoder */
+  const knobEl = $('knob');
+  let drag = null;
+  const angleOf = e => {
+    const r = knobEl.getBoundingClientRect();
+    return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+  };
+  knobEl.addEventListener('pointerdown', e => {
+    if (e.target.closest('#glass')) return;
+    drag = { a: angleOf(e), acc: 0 };
+    knobEl.setPointerCapture(e.pointerId);
+    knobEl.classList.add('dragging');
+  });
+  knobEl.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const a = angleOf(e);
+    let d = a - drag.a; if (d > 180) d -= 360; if (d < -180) d += 360;
+    drag.a = a; drag.acc += d;
+    while (Math.abs(drag.acc) >= 15) { const s = Math.sign(drag.acc); detent(s); drag.acc -= s * 15; }
+  });
+  const endDrag = () => { drag = null; knobEl.classList.remove('dragging'); };
+  knobEl.addEventListener('pointerup', endDrag);
+  knobEl.addEventListener('pointercancel', endDrag);
+
+  /* ------------------------------------------------------------- touch ---- */
+  /* LVGL polls touch every 20 ms: hold a press for at least 40 ms so a quick click is seen. */
+  const glass = $('glass');
+  let pressT = 0, releaseTimer = 0;
+  const pt = e => {
+    const r = glass.getBoundingClientRect();
+    return [Math.round((e.clientX - r.left) * W / r.width), Math.round((e.clientY - r.top) * H / r.height)];
+  };
+  glass.addEventListener('pointerdown', e => {
+    e.stopPropagation();
+    clearTimeout(releaseTimer);
+    const [x, y] = pt(e);
+    pressT = performance.now();
+    X.touch(x, y, 1);
+    glass.setPointerCapture(e.pointerId);
+  });
+  glass.addEventListener('pointermove', e => {
+    if (!pressT) return;
+    const [x, y] = pt(e); X.touch(x, y, 1);
+  });
+  const release = e => {
+    if (!pressT) return;
+    const [x, y] = pt(e);
+    const wait = Math.max(0, 40 - (performance.now() - pressT));
+    pressT = 0;
+    releaseTimer = setTimeout(() => X.touch(x, y, 0), wait);
+  };
+  glass.addEventListener('pointerup', release);
+  glass.addEventListener('pointercancel', release);
+
+  /* ----------------------------------------------------------- buttons ---- */
+  $('hold').onclick = () => { X.touch(180, 180, 1); setTimeout(() => X.touch(180, 180, 0), 600); };
+  $('spin').onclick = () => {
+    const dir = X.value() >= 50 ? -1 : 1;
+    let i = 0;
+    const id = setInterval(() => { detent(dir); if (++i >= 40) clearInterval(id); }, 20);
+  };
+  $('batt').onchange = e => { const [s, u, c] = e.target.value.split(',').map(Number); X.set_battery(s, u, c); };
+
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>

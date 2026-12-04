@@ -1,0 +1,83 @@
+/* libc.c — the few libc functions LVGL 8.4 + ui.c need, for a freestanding wasm32 build.
+ * LVGL is configured to use its own allocator (LV_MEM_CUSTOM 0) and printf (LV_SPRINTF_CUSTOM 0),
+ * so malloc/printf here only satisfy references from code paths the preview never runs. */
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdint.h>
+
+void *memcpy(void *d, const void *s, size_t n) { return __builtin_memcpy(d, s, n); }
+void *memmove(void *d, const void *s, size_t n) { return __builtin_memmove(d, s, n); }
+void *memset(void *d, int c, size_t n) { return __builtin_memset(d, c, n); }
+
+int memcmp(const void *a, const void *b, size_t n)
+{
+    const unsigned char *x = a, *y = b;
+    for (; n; n--, x++, y++) if (*x != *y) return *x - *y;
+    return 0;
+}
+size_t strlen(const char *s) { const char *p = s; while (*p) p++; return (size_t)(p - s); }
+int strcmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) a++, b++;
+    return (unsigned char)*a - (unsigned char)*b;
+}
+int strncmp(const char *a, const char *b, size_t n)
+{
+    for (; n; n--, a++, b++) {
+        if (*a != *b) return (unsigned char)*a - (unsigned char)*b;
+        if (!*a) return 0;
+    }
+    return 0;
+}
+char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)); return r; }
+char *strncpy(char *d, const char *s, size_t n)
+{
+    size_t i = 0;
+    for (; i < n && s[i]; i++) d[i] = s[i];
+    for (; i < n; i++) d[i] = 0;
+    return d;
+}
+char *strcat(char *d, const char *s) { strcpy(d + strlen(d), s); return d; }
+char *strchr(const char *s, int c)
+{
+    for (;; s++) { if (*s == (char)c) return (char *)s; if (!*s) return NULL; }
+}
+char *strrchr(const char *s, int c)
+{
+    const char *r = NULL;
+    for (;; s++) { if (*s == (char)c) r = s; if (!*s) return (char *)r; }
+}
+char *strstr(const char *h, const char *n)
+{
+    size_t l = strlen(n);
+    for (; *h; h++) if (!strncmp(h, n, l)) return (char *)h;
+    return l ? NULL : (char *)h;
+}
+int abs(int v) { return v < 0 ? -v : v; }
+long labs(long v) { return v < 0 ? -v : v; }
+int atoi(const char *s)
+{
+    int v = 0, neg = *s == '-';
+    if (neg || *s == '+') s++;
+    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+    return neg ? -v : v;
+}
+void abort(void) { __builtin_trap(); }
+
+/* Bump allocator: only reached if something bypasses lv_mem. */
+extern unsigned char __heap_base;
+static uintptr_t s_brk;
+void *malloc(size_t n)
+{
+    if (!s_brk) s_brk = (uintptr_t)&__heap_base;
+    uintptr_t p = (s_brk + 15) & ~(uintptr_t)15;
+    size_t need = p + n;
+    size_t have = __builtin_wasm_memory_size(0) * 65536;
+    if (need > have && __builtin_wasm_memory_grow(0, (need - have + 65535) / 65536) == (size_t)-1) return NULL;
+    s_brk = need;
+    return (void *)p;
+}
+void *realloc(void *p, size_t n) { void *q = malloc(n); if (q && p) memcpy(q, p, n); return q; }
+void free(void *p) { (void)p; }
+int printf(const char *fmt, ...) { (void)fmt; return 0; }

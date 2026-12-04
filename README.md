@@ -10,6 +10,7 @@ chips**: an ESP32-S3 (display, knob, touch, haptics, Wi-Fi) and a classic ESP32 
 | `flasher/` | `knob-flash`: fool-proof flasher for **both** chips, shipped as one binary per OS |
 | `rev_probe/` | ESP-IDF app that works out your board revision, knob type and haptic wiring, without driving any pin |
 | `knob_starter/` | ESP-IDF base app: round LVGL dial, knob with haptic detents, touch |
+| `preview/` | `knob_starter`'s LVGL UI in the browser (WebAssembly), with a 60 fps budget check for the S3 |
 | `coproc_sleep/` | ESP-IDF app for the classic ESP32 co-processor: deep sleep forever (battery saver) |
 | `tools/batt-sd.mjs` | summarises the battery log the knob keeps on its SD card |
 | `firmware/` | factory images for both chips (restore) |
