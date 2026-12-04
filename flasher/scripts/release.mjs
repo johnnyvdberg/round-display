@@ -95,7 +95,8 @@ Commands (optional):
   knob-flash probe               flash + run the hardware revision probe
   knob-flash starter             flash the knob_starter demo
   knob-flash image s3 <file>     flash a complete image (factory restore / backup)
-  knob-flash monitor             show the ESP32-S3 serial output
+  knob-flash monitor             show the ESP32-S3 serial output (--log file to save it)
+  knob-flash coproc-sleep        park the ESP32 co-processor (saves battery, no BT speaker)
   knob-flash --help              everything else
 
 The knob has ONE USB-C port. The plug orientation selects which chip you talk to:

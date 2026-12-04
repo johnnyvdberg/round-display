@@ -42,6 +42,7 @@ try {
 if (!code && result?.monitor && result.port && !opts.dryRun) {
   await monitor(result.port, {
     stopWhen: result.stopWhen,
+    logFile: result.log,
     untilMs: process.env.KNOB_MONITOR_MS ? +process.env.KNOB_MONITOR_MS : 0,
   });
 }

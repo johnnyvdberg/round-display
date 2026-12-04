@@ -12,3 +12,4 @@ void ui_flash_limit(void);
 void ui_set_status(const char *text);
 void ui_set_fps(const char *text);
 bool ui_stress_running(void);
+void ui_set_battery(const char *text);

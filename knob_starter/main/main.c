@@ -19,6 +19,7 @@
 #include "knob.h"
 #include "ui.h"
 #include "audio.h"
+#include "battery.h"
 #include "esp_timer.h"
 #include "lvgl.h"
 
@@ -84,6 +85,50 @@ static void update_fps(void)
 }
 #endif
 
+static int64_t s_asleep_since_us;          /* when the display went to sleep, 0 = awake */
+
+static void sleep_display(void)
+{
+    display_sleep();
+    s_asleep_since_us = esp_timer_get_time();
+}
+
+/* Battery icon + percentage, low / critical handling. Called every loop. */
+static void update_battery(void)
+{
+    int64_t asleep_since_us = s_asleep_since_us;
+    static int64_t last_ui_us;
+    static bool warned_low;
+    int64_t now = esp_timer_get_time();
+    uint32_t asleep_ms = asleep_since_us ? (uint32_t)((now - asleep_since_us) / 1000) : 0;
+    battery_update(asleep_ms);
+    battery_t b = battery_get();
+    if (!b.valid) return;
+
+    if (b.low && !warned_low) {
+        warned_low = true;
+        haptic_play(HAPTIC_DOUBLE_CLICK);
+        if (display_lock(20)) { ui_set_status("battery low"); display_unlock(); }
+    }
+    if (!b.low) warned_low = false;
+    if (b.critical && !display_is_asleep()) {
+        ESP_LOGW(TAG, "battery critical (%d mV at rest): screen off", b.mv_rest);
+        sleep_display();
+    }
+
+    if (display_is_asleep() || now - last_ui_us < 5000000) return;
+    last_ui_us = now;
+    char txt[32];
+    if (b.usb) {
+        snprintf(txt, sizeof txt, LV_SYMBOL_CHARGE " %s", b.charging ? "charging" : (b.soc >= 100 ? "full" : "USB"));
+    } else {
+        const char *sym = b.soc > 80 ? LV_SYMBOL_BATTERY_FULL : b.soc > 55 ? LV_SYMBOL_BATTERY_3 :
+                          b.soc > 30 ? LV_SYMBOL_BATTERY_2 : b.soc > 10 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
+        snprintf(txt, sizeof txt, "%s %d%%", sym, b.soc);
+    }
+    if (display_lock(20)) { ui_set_battery(txt); display_unlock(); }
+}
+
 static void app_task(void *arg)
 {
     QueueHandle_t q = knob_queue();
@@ -93,12 +138,14 @@ static void app_task(void *arg)
     for (;;) {
         knob_event_t ev;
         bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(100)) == pdTRUE;
+        update_battery();
 
         if (display_is_asleep()) {
             uint16_t x, y;
-            if (got || touch_read(&x, &y)) {
+            if ((got || touch_read(&x, &y)) && !battery_get().critical) {
                 /* The first detent or touch only wakes the screen; it doesn't change the value. */
                 display_wake();
+                s_asleep_since_us = 0;
                 haptic_play(HAPTIC_SOFT_BUMP);
                 last_knob_us = esp_timer_get_time();
                 if (got) xQueueReset(q);
@@ -122,7 +169,7 @@ static void app_task(void *arg)
         }
         uint32_t knob_idle_ms = (uint32_t)((esp_timer_get_time() - last_knob_us) / 1000);
         uint32_t idle = knob_idle_ms < touch_idle_ms ? knob_idle_ms : touch_idle_ms;
-        if (!animating && idle > BOARD_DISPLAY_SLEEP_S * 1000u) display_sleep();
+        if (!animating && idle > BOARD_DISPLAY_SLEEP_S * 1000u) sleep_display();
 #endif
     }
 }
@@ -147,6 +194,7 @@ void app_main(void)
         ESP_LOGW(TAG, "running without haptics (run rev_probe to see why)");
     }
     touch_init(bus);
+    if (battery_init() != ESP_OK) ESP_LOGW(TAG, "battery ADC init failed");
     if (BOARD_HAS_S3_AUDIO && audio_init() != ESP_OK) ESP_LOGW(TAG, "audio init failed");
     ESP_ERROR_CHECK(display_start());
     ESP_ERROR_CHECK(knob_start());

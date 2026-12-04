@@ -265,3 +265,46 @@ test('starter: explains how to build when no image exists', () => {
   assert.equal(r.code, 1);
   assert.match(r.out, /no knob_starter image found/);
 });
+
+function esp32AppImage(project) {
+  // merged ESP32 image: 4 KB padding, bootloader at 0x1000, app with descriptor at 0x10000
+  const b = esp32Full(0x10000 + 0x200);
+  b[0x10000] = 0xe9; b.writeUInt16LE(0, 0x10000 + 12);
+  b.fill(0, 0x10020, 0x10020 + 256);
+  b.writeUInt32LE(0xabcd5432, 0x10020);
+  b.write('v1.0', 0x10020 + 16); b.write(project, 0x10020 + 48); b.write('Dec  4 2026', 0x10020 + 96);
+  return b;
+}
+
+test('coproc-sleep: flips to the ESP32, backs up, writes the sleep image (no erase), tells to flip back', () => {
+  const dir = setup({ orientation: 's3', expect: 'esp32', flipAfter: 1 });
+  writeFileSync(join(dir, 'fw', 'coproc_sleep.bin'), esp32AppImage('coproc_sleep'));
+  const r = cli(dir, ['coproc-sleep', '--yes']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /flip/i);
+  assert.equal(r.st.written[0].chip, 'esp32');
+  assert.equal(r.st.written[0].erase, false);
+  assert.match(r.st.written[0].pairs[0][1], /coproc_sleep\.bin$/);
+  assert.equal(readdirSync(join(dir, 'bk')).filter((f) => f.startsWith('esp32_')).length, 1);
+  assert.match(r.out, /Co-processor parked/);
+});
+
+test('ESP32 restore list shows factory images but not coproc_sleep', () => {
+  const dir = setup();
+  writeFileSync(join(dir, 'fw', 'coproc_sleep.bin'), esp32AppImage('coproc_sleep'));
+  // menu: 7 = Restore ESP32 co-processor; confirm y; pick image 1; then decline the write
+  const r = cli(dir, [], '7\ny\n1\nn\n');
+  const list = r.out.split('Which image for the ESP32')[1] ?? '';
+  assert.match(list, /esp32\.bin/);
+  assert.doesNotMatch(list, /coproc_sleep/);
+});
+
+test('monitor --log saves the serial output', () => {
+  const dir = setup();
+  const portFile = join(dir, 'fake-tty');
+  writeFileSync(portFile, 'BATLOG,1000,3912,3910,rest,0,72\n');
+  const logFile = join(dir, 'capture.txt');
+  const r = cli(dir, ['monitor', '--port', portFile, '--log', logFile]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(readFileSync(logFile, 'utf8'), /BATLOG,1000,3912/);
+});

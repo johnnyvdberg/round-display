@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include "lvgl.h"
 
-static lv_obj_t *s_arc, *s_value, *s_status, *s_fps;
+static lv_obj_t *s_arc, *s_value, *s_status, *s_fps, *s_batt;
 static bool s_stress;
 static lv_timer_t *s_flash_timer;
 static void (*s_on_tap)(void);
@@ -79,6 +79,12 @@ void ui_create(void (*on_tap)(void))
     lv_obj_set_style_text_color(s_status, lv_color_hex(0x9A9A9A), 0);
     lv_obj_align(s_status, LV_ALIGN_CENTER, 0, 60);
 
+    s_batt = lv_label_create(scr);
+    lv_obj_set_style_text_font(s_batt, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_batt, lv_color_hex(0x9A9A9A), 0);
+    lv_obj_align(s_batt, LV_ALIGN_CENTER, 0, -100);
+    lv_label_set_text(s_batt, "");
+
     s_fps = lv_label_create(scr);
     lv_obj_set_style_text_font(s_fps, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(s_fps, lv_color_hex(0x5A5A5A), 0);
@@ -118,4 +124,9 @@ void ui_set_status(const char *text)
 void ui_set_fps(const char *text)
 {
     lv_label_set_text(s_fps, text);
+}
+
+void ui_set_battery(const char *text)
+{
+    lv_label_set_text(s_batt, text);
 }

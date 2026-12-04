@@ -21,7 +21,8 @@ export const USAGE = `knob-flash — safe flashing for the Waveshare ESP32-S3-Kn
   knob-flash backup <s3|esp32>       make a fresh full-flash backup
   knob-flash probe                   flash the revision probe and show its report
   knob-flash starter                 flash knob_starter (prebuilt image or local build)
-  knob-flash monitor                 show the ESP32-S3 serial output
+  knob-flash monitor [--log <file>]  show the ESP32-S3 serial output (and save it)
+  knob-flash coproc-sleep            put the ESP32 co-processor to sleep permanently
 
 options:
   --port <p>      skip auto-detection (the chip is still identified before writing)
@@ -44,6 +45,7 @@ export function parseArgs(argv) {
     else if (a === '--no-backup') opts.noBackup = true;
     else if (a === '--all-ports') opts.allPorts = true;
     else if (a === '--plain') opts.plain = true;
+    else if (a === '--log') opts.log = argv[++i];
     else if (a === '--help' || a === '-h') opts.help = true;
     else if (a.startsWith('--')) throw new FlashError(`unknown option ${a}\n\n${USAGE}`);
     else opts._.push(a);
@@ -74,7 +76,7 @@ export function findProjects() {
 
 function imageOptions(key) {
   const opts = [];
-  for (const i of imagesFor(FIRMWARE_DIR, key).filter((x) => !['rev_probe', 'knob_starter'].includes(x.app?.project))) {
+  for (const i of imagesFor(FIRMWARE_DIR, key).filter((x) => !OWN_APPS.includes(x.app?.project))) {
     opts.push({ label: `${i.file.split(/[\\/]/).pop()}`, value: i.file,
       hint: `${i.app ? `${i.app.project} · built ${i.app.date} · ` : ''}${(i.size / 1048576).toFixed(1)} MB` });
   }
@@ -84,24 +86,26 @@ function imageOptions(key) {
   return opts;
 }
 
+const OWN_APPS = ['rev_probe', 'knob_starter', 'coproc_sleep'];
+
 /**
  * Sources for one of our own apps (rev_probe / knob_starter): a prebuilt merged image in
  * firmware/ (release zips, built by CI) and/or a local ESP-IDF build in the repo.
  */
-function appSources(name) {
+function appSources(name, key = 's3') {
   const out = [];
   const local = join(REPO_DIR, name, 'build', 'flasher_args.json');
   if (existsSync(local)) out.push({ kind: 'build', dir: join(REPO_DIR, name), mtime: statSync(local).mtimeMs,
     label: `local build (${join(name, 'build')})` });
-  for (const i of imagesFor(FIRMWARE_DIR, 's3').filter((x) => x.app?.project === name)) {
+  for (const i of imagesFor(FIRMWARE_DIR, key).filter((x) => x.app?.project === name)) {
     out.push({ kind: 'image', file: i.file, mtime: statSync(i.file).mtimeMs,
       label: `prebuilt ${i.file.split(/[\\/]/).pop()} (${i.app.version}, ${i.app.date})` });
   }
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
-async function flashApp(ctx, name) {
-  const srcs = appSources(name);
+async function flashApp(ctx, name, key = 's3') {
+  const srcs = appSources(name, key);
   if (!srcs.length) {
     throw new FlashError(`no ${name} image found. Expected firmware/${name}.bin (included in release zips) ` +
       `or a local build: cd ${name} && idf.py set-target esp32s3 && idf.py build`);
@@ -109,7 +113,17 @@ async function flashApp(ctx, name) {
   const src = srcs.length === 1 || ctx.yes ? srcs[0]
     : await ctx.ui.choose(`Which ${name}?`, srcs.map((x) => ({ label: x.label, value: x })));
   // App images may only replace the app: keep the rest of the flash, no erase.
-  return src.kind === 'build' ? jobFlashBuild(ctx, src.dir) : jobFlashImage(ctx, 's3', src.file, { erase: false });
+  return src.kind === 'build' ? jobFlashBuild(ctx, src.dir) : jobFlashImage(ctx, key, src.file, { erase: false });
+}
+
+async function coprocSleep(ctx) {
+  ctx.ui.info('This replaces the co-processor\'s Bluetooth speaker / BLE remote firmware with one that\n' +
+    'only sleeps (saves an estimated 20-40 mA). A full backup is made first, and the stock\n' +
+    'firmware can be restored any time with "Restore ESP32 co-processor".');
+  if (!ctx.yes && !(await ctx.ui.confirm('Park the co-processor (deep sleep until reset)?'))) return null;
+  const r = await flashApp(ctx, 'coproc_sleep', 'esp32');
+  ctx.ui.success('Co-processor parked. Flip the USB-C plug back to reach the ESP32-S3.');
+  return r;
 }
 
 async function probe(ctx) {
@@ -144,7 +158,8 @@ export async function runCommand(opts, ui) {
     case 'backup': return jobBackup(ctx, key(a1));
     case 'probe': return probe(ctx);
     case 'starter': return flashApp(ctx, 'knob_starter');
-    case 'monitor': return { port: await findS3Port(opts), monitor: true };
+    case 'monitor': return { port: await findS3Port(opts), monitor: true, log: opts.log };
+    case 'coproc-sleep': return coprocSleep(ctx);
     case undefined: return interactive(ctx, opts);
     default: throw new FlashError(`unknown command "${cmd}"\n\n${USAGE}`);
   }
@@ -158,7 +173,8 @@ async function interactive(ctx, opts) {
     { label: 'Flash knob_starter', value: 'starter' },
     { label: 'Flash ESP32-S3 with another ESP-IDF project build', value: 'build' },
     { label: 'Restore ESP32-S3 (factory image or backup)', value: 'img-s3' },
-    { label: 'Restore ESP32 co-processor (factory image or backup)', value: 'img-esp32', hint: 'only if it was overwritten' },
+    { label: 'Park the ESP32 co-processor (sleep permanently)', value: 'coproc-sleep', hint: 'saves battery; no BT speaker' },
+    { label: 'Restore ESP32 co-processor (factory image or backup)', value: 'img-esp32', hint: 'stock BT speaker firmware' },
     { label: 'Back up a chip', value: 'backup' },
     { label: 'Show ESP32-S3 serial output', value: 'monitor' },
     { label: 'Quit', value: 'quit' },
@@ -166,6 +182,7 @@ async function interactive(ctx, opts) {
   if (choice === 'quit') return;
   if (choice === 'identify') return jobIdentify(ctx);
   if (choice === 'probe') return probe(ctx);
+  if (choice === 'coproc-sleep') return coprocSleep(ctx);
   if (choice === 'starter') return flashApp(ctx, 'knob_starter');
   if (choice === 'build') {
     const projects = findProjects();
@@ -179,7 +196,7 @@ async function interactive(ctx, opts) {
     const k = choice === 'img-s3' ? 's3' : 'esp32';
     const options = imageOptions(k);
     if (!options.length) throw new FlashError(`no ${TARGETS[k].short} images in ${FIRMWARE_DIR} or ${BACKUP_DIR}`);
-    if (k === 'esp32' && !(await ui.confirm('The co-processor runs the Bluetooth speaker + BLE remote firmware. Only restore it if it was overwritten. Continue?'))) return;
+    if (k === 'esp32' && !(await ui.confirm('This puts the stock Bluetooth speaker + BLE remote firmware back on the co-processor. Continue?'))) return;
     const file = await ui.choose(`Which image for the ${TARGETS[k].short}?`, options);
     const erase = opts.erase ?? !file.includes(BACKUP_DIR);   // factory restore: clean slate
     return jobFlashImage(ctx, k, file, { erase });

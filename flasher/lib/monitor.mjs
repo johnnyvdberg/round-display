@@ -6,7 +6,7 @@
 // It never toggles DTR/RTS, so opening the monitor does not reset the chip or force it into
 // download mode.
 
-import { createReadStream, existsSync } from 'node:fs';
+import { createReadStream, existsSync, createWriteStream } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -43,8 +43,9 @@ function openWindows(port, onData) {
  * Stream `port` to `out` until Ctrl+C, `untilMs` elapses, or `stopWhen(text)` returns true.
  * Re-attaches automatically when the port disappears and comes back (chip reset).
  */
-export async function monitor(port, { out = process.stdout, untilMs = 0, stopWhen = null, note = (m) => out.write(m + '\n') } = {}) {
+export async function monitor(port, { out = process.stdout, untilMs = 0, stopWhen = null, logFile = null, note = (m) => out.write(m + '\n') } = {}) {
   let stopped = false;
+  const log = logFile ? createWriteStream(logFile, { flags: 'a' }) : null;
   let tail = '';
   const stop = () => {
     stopped = true;
@@ -57,13 +58,14 @@ export async function monitor(port, { out = process.stdout, untilMs = 0, stopWhe
   const onData = (buf) => {
     const s = buf.toString('utf8');
     out.write(s);
+    log?.write(s);
     if (stopWhen) {
       tail = (tail + s).slice(-4096);
       if (stopWhen(tail)) stop();
     }
   };
 
-  note(`[monitor ${port} – press Ctrl+C to quit]`);
+  note(`[monitor ${port} – press Ctrl+C to quit]${logFile ? ` (saving to ${logFile})` : ''}`);
   while (!stopped) {
     const isWin = process.platform === 'win32';
     if (!isWin && !existsSync(port)) {
@@ -77,4 +79,5 @@ export async function monitor(port, { out = process.stdout, untilMs = 0, stopWhe
   }
   if (timer) clearTimeout(timer);
   process.removeListener('SIGINT', onSig);
+  if (log) await new Promise((r) => log.end(r));
 }

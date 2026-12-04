@@ -10,6 +10,8 @@ chips**: an ESP32-S3 (display, knob, touch, haptics, Wi-Fi) and a classic ESP32 
 | `flasher/` | `knob-flash`: fool-proof flasher for **both** chips, shipped as one binary per OS |
 | `rev_probe/` | ESP-IDF app that works out your board revision, knob type and haptic wiring, without driving any pin |
 | `knob_starter/` | ESP-IDF base app: round LVGL dial, knob with haptic detents, touch |
+| `coproc_sleep/` | ESP-IDF app for the classic ESP32 co-processor: deep sleep forever (battery saver) |
+| `tools/batt-curve.mjs` | turns a logged discharge into a battery curve for your cell |
 | `firmware/` | factory images for both chips (restore) |
 | `docs/COMPARISON.md` | how this compares to other projects for this board, and what was borrowed |
 
@@ -45,7 +47,8 @@ knob-flash probe               flash rev_probe and show its report
 knob-flash starter             flash knob_starter
 knob-flash image s3 <file>     complete image (factory/backup); add --erase for a clean slate
 knob-flash build <idf-dir>     an ESP-IDF build (uses build/flasher_args.json)
-knob-flash monitor             S3 serial output
+knob-flash monitor [--log f]   S3 serial output (optionally saved to a file)
+knob-flash coproc-sleep        park the ESP32 co-processor (deep sleep, ~µA instead of ~20-40 mA)
 knob-flash backup <s3|esp32>
 ```
 
@@ -96,6 +99,30 @@ at boot, haptics open-loop). Rebuild it after pasting the probe output.
 The init table also sets COLMOD to RGB565 explicitly; the panel's power-on default is 18-bit.
 The QSPI clock stays at 40 MHz. The datasheet's 16 ns minimum write cycle caps it at about 62.5 MHz,
 and the S3 can only divide 80 MHz, so 40 MHz is the fastest legal setting.
+
+### Battery
+
+The board has no fuel-gauge chip, only a voltage divider into the S3 ADC (GPIO1), so the
+percentage is an estimate. `battery.c` makes it as good as voltage allows:
+- **Rest readings:** only readings taken with the screen asleep count fully; readings under load are sag-corrected and trusted far less.
+- **Hybrid estimate:** between readings the charge is tracked from per-state current figures and pulled towards the voltage value.
+- **USB and charging:** USB is detected from the S3's USB link, and charging from a rising rest voltage.
+- **Warnings:** a low warning at 10 %, and the screen is forced off below 3.40 V at rest.
+
+**Calibrate once** (strongly recommended):
+1. Measure the battery with a multimeter and set `BOARD_BATT_CAL = multimeter / shown`.
+2. Set `BOARD_BATT_LOG 1` and `BOARD_DISPLAY_SLEEP_S 0`, then flash.
+3. Charge to full, **unplug**, and let it run flat. The log is kept in flash.
+4. Plug it in and run `knob-flash monitor --log discharge.txt` until a `BATLOG_END` line appears.
+5. Run `node tools/batt-curve.mjs discharge.txt --write`. It writes `battery_curve.h` for your
+   cell and prints the real average current for `BOARD_BATT_MA_SCREEN_ON`.
+
+### Co-processor
+
+The classic ESP32 runs Waveshare's Bluetooth speaker / BLE remote firmware, estimated at 20–40 mA all
+the time. If you don't need that, `knob-flash coproc-sleep` replaces it with `coproc_sleep`. That app
+puts the chip's shared pins into a harmless state and deep-sleeps until the next reset. The flasher backs
+up the chip first, and the stock firmware comes back with *Restore ESP32 co-processor*.
 
 ### Board revisions
 

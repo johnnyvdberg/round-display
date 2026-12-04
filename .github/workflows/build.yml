@@ -30,7 +30,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [rev_probe, knob_starter]
+        include:
+          - { project: rev_probe,    target: esp32s3 }
+          - { project: knob_starter, target: esp32s3 }
+          - { project: coproc_sleep, target: esp32 }
     steps:
       - uses: actions/checkout@v4
       - name: Build ${{ matrix.project }}
@@ -38,10 +41,10 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           cd ${{ matrix.project }}
-          idf.py set-target esp32s3
+          idf.py set-target ${{ matrix.target }}
           idf.py build
           cd build
-          esptool.py --chip esp32s3 merge_bin -o "$GITHUB_WORKSPACE/${{ matrix.project }}.bin" @flash_args
+          esptool.py --chip ${{ matrix.target }} merge_bin -o "$GITHUB_WORKSPACE/${{ matrix.project }}.bin" @flash_args
       - uses: actions/upload-artifact@v4
         with:
           name: fw-${{ matrix.project }}

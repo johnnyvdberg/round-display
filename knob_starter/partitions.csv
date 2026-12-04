@@ -1,4 +1,6 @@
-# Name,   Type, SubType, Offset,  Size
-nvs,      data, nvs,     0x9000,  0x6000
-phy_init, data, phy,     0xf000,  0x1000
-factory,  app,  factory, 0x10000, 0xF00000
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+phy_init, data, phy,     0xf000,   0x1000
+factory,  app,  factory, 0x10000,  0xF00000
+# battery discharge log (battery.c, BOARD_BATT_LOG): 64 KB = ~90 h at one record per minute
+battlog,  data, 0x40,    0xF10000, 0x10000

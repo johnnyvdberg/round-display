@@ -76,6 +76,15 @@
 
 #define BOARD_BATT_ADC_PIN      1       /* ADC1_CH0, x2 divider */
 
+/* Battery (see battery.h). Voltage-only estimate: there is no fuel-gauge chip. */
+#define BOARD_BATT_MAH            800     /* 3.7 V 102035 cell in the battery versions        */
+#define BOARD_BATT_DIVIDER        2.0f    /* resistor divider ratio (vendor demo uses x2)     */
+#define BOARD_BATT_CAL            1.000f  /* multimeter volts / reported volts, set once      */
+#define BOARD_BATT_RINT_MOHM      150     /* cell + wiring resistance, for load-sag correction */
+#define BOARD_BATT_MA_SCREEN_ON   90      /* ESTIMATED average draw; replace with the value    */
+#define BOARD_BATT_MA_SCREEN_OFF  45      /*   tools/batt-curve.mjs prints from a discharge log */
+#define BOARD_BATT_LOG            0       /* 1 = log a discharge to flash (tools/batt-curve.mjs) */
+
 #if BOARD_REV == BOARD_REV_S3_I2S
 #define BOARD_HAS_S3_AUDIO      1
 #define BOARD_I2S_PIN_BCLK      39
@@ -117,6 +126,9 @@ BOARD_ASSERT_FREE(BOARD_HAPTIC_PIN_EN);
 BOARD_ASSERT_FREE(BOARD_KNOB_PIN_A);
 BOARD_ASSERT_FREE(BOARD_KNOB_PIN_B);
 BOARD_ASSERT_FREE(BOARD_BATT_ADC_PIN);
+#if BOARD_BATT_LOG && BOARD_DISPLAY_SLEEP_S != 0
+#error "BOARD_BATT_LOG needs a steady load: set BOARD_DISPLAY_SLEEP_S to 0 while logging a discharge"
+#endif
 #if BOARD_HAS_S3_AUDIO
 BOARD_ASSERT_FREE(BOARD_I2S_PIN_BCLK);
 BOARD_ASSERT_FREE(BOARD_I2S_PIN_WS);
