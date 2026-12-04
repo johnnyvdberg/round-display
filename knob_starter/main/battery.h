@@ -11,8 +11,7 @@
  *   - "on USB" from the S3's USB link + rising rest voltage => charging; full when it levels
  *     off near 4.2 V
  * Expect a usable icon and a reliable low-battery warning, not phone-grade percentages.
- * Build the curve for your own cell with BOARD_BATT_LOG=1 + tools/batt-curve.mjs: unplug at
- * full charge (a log starts in flash), let it run flat, plug in and capture the printed log.
+ * With an SD card inserted, every discharge is logged and the estimate tunes itself (batlearn.h).
  */
 #pragma once
 #include <stdbool.h>

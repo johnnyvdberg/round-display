@@ -1,5 +1,6 @@
 #include "battery.h"
 #include "battery_curve.h"
+#include "batlearn.h"
 #include "board_config.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,10 +10,6 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_timer.h"
 #include "esp_log.h"
-#if BOARD_BATT_LOG
-#include <string.h>
-#include "esp_partition.h"
-#endif
 
 static const char *TAG = "battery";
 
@@ -26,6 +23,7 @@ static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cal;
 static bool s_have_cal;
 static battery_t s_b;
+static batt_model_t s_model;        /* learned (or default) currents + curve */
 static float s_soc = -1;             /* hybrid estimate, % */
 static int64_t s_last_sample_us, s_last_track_us;
 static int s_rest_ref_mv;            /* rest voltage at the start of the current trend window */
@@ -52,6 +50,19 @@ static int read_pin_mv(void)
 
 static int soc_from_mv(int mv)
 {
+    if (s_model.has_curve) {                         /* learned: 100, 95, ... 0 % */
+        const uint16_t *c = s_model.curve_mv;
+        if (mv >= c[0]) return 100;
+        if (mv <= c[BATT_CURVE_POINTS - 1]) return 0;
+        for (int i = 1; i < BATT_CURVE_POINTS; i++) {
+            if (mv >= c[i]) {
+                int dv = c[i - 1] - c[i];
+                int lo = 100 - 5 * i;
+                return dv > 0 ? lo + (mv - c[i]) * 5 / dv : lo;
+            }
+        }
+        return 0;
+    }
     const int n = sizeof k_batt_curve / sizeof k_batt_curve[0];
     if (mv >= k_batt_curve[0].mv) return 100;
     if (mv <= k_batt_curve[n - 1].mv) return 0;
@@ -65,85 +76,7 @@ static int soc_from_mv(int mv)
     return 0;
 }
 
-#if BOARD_BATT_LOG
-/* ---------------------------------------------------------------------------------------
- * Discharge logger. USB powers (and charges) the board, so a discharge can't be logged over
- * USB. Instead: when USB goes away, a new log starts in the "battlog" flash partition, one
- * record per minute (survives the battery dying). While on USB, the stored log is printed
- * every minute between BATLOG_BEGIN / BATLOG_END, for `knob-flash monitor --log file`.
- * ------------------------------------------------------------------------------------- */
-typedef struct __attribute__((packed)) {
-    uint32_t t_s;          /* seconds since the log started */
-    uint16_t mv, mv_rest;
-    uint8_t  soc, flags;   /* bit0 screen on, bit1 usb */
-    uint16_t pad;          /* 12 bytes; 0xFFFFFFFF t_s marks free space */
-} batlog_rec_t;
 
-static const esp_partition_t *s_part;
-static size_t s_off;                  /* next free record offset */
-static bool s_logging, s_prev_usb;
-static int64_t s_log_start_us, s_last_rec_us, s_last_dump_us;
-
-static void log_scan(void)
-{
-    s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "battlog");
-    if (!s_part) { ESP_LOGW(TAG, "no battlog partition: logger off"); return; }
-    batlog_rec_t r;
-    for (s_off = 0; s_off + sizeof r <= s_part->size; s_off += sizeof r) {
-        if (esp_partition_read(s_part, s_off, &r, sizeof r) != ESP_OK || r.t_s == 0xFFFFFFFF) break;
-    }
-}
-
-static void log_start(int64_t now)
-{
-    if (!s_part) return;
-    esp_partition_erase_range(s_part, 0, s_part->size);
-    s_off = 0;
-    s_logging = true;
-    s_log_start_us = now;
-    s_last_rec_us = 0;
-    ESP_LOGI(TAG, "discharge log started");
-}
-
-static void log_record(int64_t now, bool screen_on)
-{
-    if (!s_part || !s_logging || s_off + sizeof(batlog_rec_t) > s_part->size) return;
-    if (s_last_rec_us && now - s_last_rec_us < 60 * 1000000LL) return;
-    s_last_rec_us = now;
-    batlog_rec_t r = {
-        .t_s = (uint32_t)((now - s_log_start_us) / 1000000), .mv = (uint16_t)s_b.mv,
-        .mv_rest = (uint16_t)s_b.mv_rest, .soc = (uint8_t)s_b.soc,
-        .flags = (uint8_t)((screen_on ? 1 : 0) | (s_b.usb ? 2 : 0)), .pad = 0,
-    };
-    if (esp_partition_write(s_part, s_off, &r, sizeof r) == ESP_OK) s_off += sizeof r;
-}
-
-static void log_dump(void)
-{
-    if (!s_part) return;
-    printf("BATLOG_BEGIN,%u\n", (unsigned)(s_off / sizeof(batlog_rec_t)));
-    batlog_rec_t r;
-    for (size_t o = 0; o < s_off; o += sizeof r) {
-        if (esp_partition_read(s_part, o, &r, sizeof r) != ESP_OK) break;
-        printf("BATLOG,%lu,%u,%u,%s,%u,%u\n", (unsigned long)r.t_s, r.mv, r.mv_rest,
-               (r.flags & 1) ? "on" : "off", (r.flags >> 1) & 1, r.soc);
-    }
-    printf("BATLOG_END\n");
-}
-
-static void log_tick(int64_t now, uint32_t screen_asleep_ms)
-{
-    if (!s_part) return;
-    if (s_prev_usb && !s_b.usb) log_start(now);          /* unplugged: new discharge */
-    s_prev_usb = s_b.usb;
-    if (s_b.usb) {
-        s_logging = false;
-        if (now - s_last_dump_us >= 60 * 1000000LL) { s_last_dump_us = now; log_dump(); }
-    } else if (s_b.valid) {
-        log_record(now, screen_asleep_ms == 0);
-    }
-}
-#endif
 
 esp_err_t battery_init(void)
 {
@@ -158,12 +91,7 @@ esp_err_t battery_init(void)
     };
     s_have_cal = adc_cali_create_scheme_curve_fitting(&cf, &s_cal) == ESP_OK;
     if (!s_have_cal) ESP_LOGW(TAG, "no ADC calibration in eFuse: readings less accurate");
-#if BOARD_BATT_LOG
-    log_scan();
-    /* Booted on battery (not on USB): treat it as the start of a discharge. */
-    s_prev_usb = usb_serial_jtag_is_connected();
-    if (!s_prev_usb) log_start(esp_timer_get_time());
-#endif
+    batlearn_init(&s_model);
     return ESP_OK;
 }
 
@@ -176,7 +104,7 @@ void battery_update(uint32_t screen_asleep_ms)
 
     /* Track usage between readings (not while on USB). */
     if (s_soc >= 0 && s_last_track_us && !s_b.usb) {
-        float ma = screen_asleep_ms ? BOARD_BATT_MA_SCREEN_OFF : BOARD_BATT_MA_SCREEN_ON;
+        float ma = screen_asleep_ms ? s_model.ma_off : s_model.ma_on;
         float hours = (now - s_last_track_us) / 3.6e9f;
         s_soc -= ma * hours / BOARD_BATT_MAH * 100.0f;
         if (s_soc < 0) s_soc = 0;
@@ -190,7 +118,7 @@ void battery_update(uint32_t screen_asleep_ms)
     if (pin < 0) goto out;
     int mv = (int)(pin * BOARD_BATT_DIVIDER * BOARD_BATT_CAL + 0.5f);
     if (!at_rest && !s_b.usb) {
-        mv += BOARD_BATT_MA_SCREEN_ON * BOARD_BATT_RINT_MOHM / 1000;   /* sag correction */
+        mv += (int)(s_model.ma_on * BOARD_BATT_RINT_MOHM / 1000);      /* sag correction */
     }
     s_b.mv = mv;
     s_b.valid = true;
@@ -225,8 +153,8 @@ out:
     s_b.low = s_b.valid && s_b.soc <= 10 && !s_b.usb;
     s_b.critical = s_b.mv_rest && s_b.mv_rest < CRITICAL_MV && !s_b.usb;
 
-#if BOARD_BATT_LOG
-    log_tick(now, screen_asleep_ms);
+#if BOARD_BATT_LEARN
+    batlearn_tick(now, &s_b, screen_asleep_ms == 0, at_rest);
 #endif
 }
 

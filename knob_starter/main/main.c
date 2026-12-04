@@ -20,6 +20,8 @@
 #include "ui.h"
 #include "audio.h"
 #include "battery.h"
+#include "sdcard.h"
+#include "nvs_flash.h"
 #include "esp_timer.h"
 #include "lvgl.h"
 
@@ -194,6 +196,13 @@ void app_main(void)
         ESP_LOGW(TAG, "running without haptics (run rev_probe to see why)");
     }
     touch_init(bus);
+    /* NVS holds the learned battery model; the SD card holds the discharge logs. */
+    esp_err_t nv = nvs_flash_init();
+    if (nv == ESP_ERR_NVS_NO_FREE_PAGES || nv == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+    sdcard_mount();                            /* optional: learning is off without a card */
     if (battery_init() != ESP_OK) ESP_LOGW(TAG, "battery ADC init failed");
     if (BOARD_HAS_S3_AUDIO && audio_init() != ESP_OK) ESP_LOGW(TAG, "audio init failed");
     ESP_ERROR_CHECK(display_start());

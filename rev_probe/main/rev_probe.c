@@ -208,17 +208,17 @@ typedef struct {
 } survey_t;
 
 static survey_t s_survey[] = {
-    { PIN_BOOT,      "GPIO0  BOOT",          "HELD_HIGH (low while BOOT pressed)" },
-    { PIN_ENC_B,     "GPIO7  EC1_B (knob)",  "HELD_HIGH or FLOATING when idle"    },
-    { PIN_ENC_A,     "GPIO8  EC1_A (knob)",  "HELD_HIGH or FLOATING when idle"    },
-    { PIN_TP_INT,    "GPIO9  TP_INT",        "HELD_HIGH (touch idle)"             },
-    { PIN_I2C_SDA,   "GPIO11 I2C SDA",       "HELD_HIGH (5.1k pull-up)"           },
-    { PIN_I2C_SCL,   "GPIO12 I2C SCL",       "HELD_HIGH (5.1k pull-up)"           },
-    { PIN_HAPTIC_EN, "GPIO38 HAPTIC_EN",     "see section D"                      },
-    { PIN_LINK_39,   "GPIO39 link/I2S",      "see section C"                      },
-    { PIN_LINK_40,   "GPIO40 link/I2S",      "see section C"                      },
-    { PIN_ESP32_EN,  "GPIO41 ESP32_EN?",     "FLOATING if R65 not fitted"         },
-    { PIN_LCD_TE,    "GPIO48 LCD_TE",        "panel output; LCD not started here" },
+    { PIN_BOOT,      "GPIO0  BOOT",          "HELD_HIGH (low while BOOT pressed)", PIN_CONTESTED },
+    { PIN_ENC_B,     "GPIO7  EC1_B (knob)",  "HELD_HIGH or FLOATING when idle", PIN_CONTESTED },
+    { PIN_ENC_A,     "GPIO8  EC1_A (knob)",  "HELD_HIGH or FLOATING when idle", PIN_CONTESTED },
+    { PIN_TP_INT,    "GPIO9  TP_INT",        "HELD_HIGH (touch idle)", PIN_CONTESTED },
+    { PIN_I2C_SDA,   "GPIO11 I2C SDA",       "HELD_HIGH (5.1k pull-up)", PIN_CONTESTED },
+    { PIN_I2C_SCL,   "GPIO12 I2C SCL",       "HELD_HIGH (5.1k pull-up)", PIN_CONTESTED },
+    { PIN_HAPTIC_EN, "GPIO38 HAPTIC_EN",     "see section D", PIN_CONTESTED },
+    { PIN_LINK_39,   "GPIO39 link/I2S",      "see section C", PIN_CONTESTED },
+    { PIN_LINK_40,   "GPIO40 link/I2S",      "see section C", PIN_CONTESTED },
+    { PIN_ESP32_EN,  "GPIO41 ESP32_EN?",     "FLOATING if R65 not fitted", PIN_CONTESTED },
+    { PIN_LCD_TE,    "GPIO48 LCD_TE",        "panel output; LCD not started here", PIN_CONTESTED },
 };
 #define SURVEY_N (sizeof(s_survey) / sizeof(s_survey[0]))
 

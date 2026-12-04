@@ -83,7 +83,16 @@
 #define BOARD_BATT_RINT_MOHM      150     /* cell + wiring resistance, for load-sag correction */
 #define BOARD_BATT_MA_SCREEN_ON   90      /* ESTIMATED average draw; replace with the value    */
 #define BOARD_BATT_MA_SCREEN_OFF  45      /*   tools/batt-curve.mjs prints from a discharge log */
-#define BOARD_BATT_LOG            0       /* 1 = log a discharge to flash (tools/batt-curve.mjs) */
+#define BOARD_BATT_LEARN          1       /* log every discharge to the SD card and learn from it */
+
+/* TF card (SDMMC 4-bit, pins from the vendor 02_SD_Card demo). GPIO3 is also a strapping pin
+ * (JTAG source); used as SD CMD exactly like the vendor demo. */
+#define BOARD_SD_PIN_CLK        4
+#define BOARD_SD_PIN_CMD        3
+#define BOARD_SD_PIN_D0         5
+#define BOARD_SD_PIN_D1         6
+#define BOARD_SD_PIN_D2         42
+#define BOARD_SD_PIN_D3         2
 
 #if BOARD_REV == BOARD_REV_S3_I2S
 #define BOARD_HAS_S3_AUDIO      1
@@ -96,7 +105,7 @@
 
 /* ============================== RESERVED: never configure ============================== */
 /* 19/20 USB, 26-37 flash + octal PSRAM, 43/44 console UART, 45/46 PDM mic (strapping pins),
- * 48 LCD_TE, 10 TP_RST, 2-6/42 SD card (use only through the SDMMC driver).
+ * 48 LCD_TE, 10 TP_RST.
  * UART_LINK rev only: 39/40 UART link to the classic ESP32, 41 -> ESP32_EN through R65. */
 #define BOARD_PIN_IS_RESERVED_COMMON(p) \
     ((p) == 19 || (p) == 20 || ((p) >= 26 && (p) <= 37) || (p) == 43 || (p) == 44 || \
@@ -126,9 +135,12 @@ BOARD_ASSERT_FREE(BOARD_HAPTIC_PIN_EN);
 BOARD_ASSERT_FREE(BOARD_KNOB_PIN_A);
 BOARD_ASSERT_FREE(BOARD_KNOB_PIN_B);
 BOARD_ASSERT_FREE(BOARD_BATT_ADC_PIN);
-#if BOARD_BATT_LOG && BOARD_DISPLAY_SLEEP_S != 0
-#error "BOARD_BATT_LOG needs a steady load: set BOARD_DISPLAY_SLEEP_S to 0 while logging a discharge"
-#endif
+BOARD_ASSERT_FREE(BOARD_SD_PIN_CLK);
+BOARD_ASSERT_FREE(BOARD_SD_PIN_CMD);
+BOARD_ASSERT_FREE(BOARD_SD_PIN_D0);
+BOARD_ASSERT_FREE(BOARD_SD_PIN_D1);
+BOARD_ASSERT_FREE(BOARD_SD_PIN_D2);
+BOARD_ASSERT_FREE(BOARD_SD_PIN_D3);
 #if BOARD_HAS_S3_AUDIO
 BOARD_ASSERT_FREE(BOARD_I2S_PIN_BCLK);
 BOARD_ASSERT_FREE(BOARD_I2S_PIN_WS);

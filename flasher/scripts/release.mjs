@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // Build self-contained knob-flash release folders + zips.
 //
-//   node scripts/release.mjs --targets "linux-x64 windows-x64" [--version v1.2.3] [--offline]
+//   node scripts/release.mjs --targets "linux-x64 windows-x64" [--version v1.2.3] [--no-ink | --offline]
 //
 // Each dist/<target>/ contains:
 //   knob-flash(.exe)   single executable (Bun runtime + Ink/React UI compiled in)
 //   esptool/           Espressif's standalone esptool for that OS (no Python needed)
 //   firmware/          factory images + prebuilt rev_probe.bin / knob_starter.bin (if built)
 //   README.txt
-// --offline: no esptool download and Ink left out (plain UI only). For local smoke tests.
+// --no-ink : Ink/React left out (plain-text UI). For machines without npm registry access.
+// --offline: --no-ink and no esptool download either. For quick local smoke tests.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, chmodSync, copyFileSync, writeFileSync } from 'node:fs';
@@ -27,37 +28,65 @@ const BUN_TARGET = {
   'darwin-x64': 'bun-darwin-x64',
   'darwin-arm64': 'bun-darwin-arm64',
 };
+// esptool is pinned so every build ships the same, tested version. Bump deliberately.
+const ESPTOOL_VERSION = 'v5.7.0';
 const ESPTOOL_ASSET = {
-  'linux-x64': /linux-(amd64|x64)/i,
-  'linux-arm64': /linux-(aarch64|arm64)/i,
-  'windows-x64': /win(dows)?[-_]?(amd64|x64|64)/i,
-  'darwin-x64': /mac(os)?[-_]?(amd64|x86_64|x64)/i,
-  'darwin-arm64': /mac(os)?[-_]?arm64/i,
+  'linux-x64': 'linux-amd64.tar.gz',
+  'linux-arm64': 'linux-aarch64.tar.gz',
+  'windows-x64': 'windows-amd64.zip',
+  'darwin-x64': 'macos-amd64.tar.gz',
+  'darwin-arm64': 'macos-arm64.tar.gz',
 };
+
+// Bun runtime archives on GitHub (fallback when Bun can't download targets from npm).
+const BUN_ASSET = {
+  'linux-x64': 'bun-linux-x64-baseline', 'linux-arm64': 'bun-linux-aarch64',
+  'windows-x64': 'bun-windows-x64-baseline', 'darwin-x64': 'bun-darwin-x64', 'darwin-arm64': 'bun-darwin-aarch64',
+};
+
+function bunRuntimeFromGithub(t) {
+  const ver = execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim();
+  const dir = join(tmpdir(), `bun-rt-${ver}-${t}`);
+  const exe = join(dir, BUN_ASSET[t], t.startsWith('windows') ? 'bun.exe' : 'bun');
+  if (existsSync(exe)) return exe;
+  mkdirSync(dir, { recursive: true });
+  const zip = join(dir, 'rt.zip');
+  const url = `https://github.com/oven-sh/bun/releases/download/bun-v${ver}/${BUN_ASSET[t]}.zip`;
+  console.log(`  fetching Bun runtime ${BUN_ASSET[t]} v${ver} from GitHub`);
+  sh('curl', ['-sSfL', '-o', zip, url]);
+  sh('unzip', ['-qo', zip, '-d', dir]);
+  return exe;
+}
 
 function arg(name, def) {
   const i = process.argv.indexOf(name);
   return i >= 0 ? process.argv[i + 1] : def;
 }
-const offline = process.argv.includes('--offline');
+const offline = process.argv.includes('--offline');                 // no esptool, no Ink
+const noInk = offline || process.argv.includes('--no-ink');           // plain-text UI only
 const targets = (arg('--targets', Object.keys(BUN_TARGET).join(' '))).split(/[\s,]+/).filter(Boolean);
 const version = arg('--version', process.env.GITHUB_REF_NAME?.startsWith('v') ? process.env.GITHUB_REF_NAME : 'dev');
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts });
 
+async function download(url, file) {
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'knob-flash-release' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  } catch {
+    sh('curl', ['-sSfL', '-o', file, url]);          /* honours HTTPS_PROXY */
+  }
+}
+
 async function fetchEsptool(target, dest) {
-  const headers = { 'User-Agent': 'knob-flash-release', Accept: 'application/vnd.github+json' };
-  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const rel = await (await fetch('https://api.github.com/repos/espressif/esptool/releases/latest', { headers })).json();
-  const asset = (rel.assets || []).find((a) => ESPTOOL_ASSET[target].test(a.name) && /\.(zip|tar\.gz|tgz)$/i.test(a.name));
-  if (!asset) throw new Error(`no esptool asset for ${target} in ${rel.tag_name}: ${(rel.assets || []).map((a) => a.name).join(', ')}`);
-  console.log(`  esptool ${rel.tag_name}: ${asset.name}`);
+  const name = `esptool-${ESPTOOL_VERSION}-${ESPTOOL_ASSET[target]}`;
+  const url = `https://github.com/espressif/esptool/releases/download/${ESPTOOL_VERSION}/${name}`;
+  console.log(`  esptool ${ESPTOOL_VERSION}: ${name}`);
   const tmp = join(tmpdir(), `esptool-${target}-${Date.now()}`);
   mkdirSync(tmp, { recursive: true });
-  const file = join(tmp, asset.name);
-  const res = await fetch(asset.browser_download_url, { headers: { 'User-Agent': headers['User-Agent'] } });
-  if (!res.ok) throw new Error(`download failed: ${res.status}`);
-  writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  const file = join(tmp, name);
+  await download(url, file);
   const ex = join(tmp, 'x');
   mkdirSync(ex);
   if (/\.zip$/i.test(file)) sh('unzip', ['-q', file, '-d', ex]);
@@ -72,7 +101,7 @@ async function fetchEsptool(target, dest) {
     return null;
   };
   const home = find(ex);
-  if (!home) throw new Error(`${want} not found inside ${asset.name}`);
+  if (!home) throw new Error(`${want} not found inside ${name}`);
   cpSync(home, dest, { recursive: true });
   for (const f of readdirSync(dest)) {
     const p = join(dest, f);
@@ -115,12 +144,18 @@ async function main() {
     mkdirSync(out, { recursive: true });
     const exe = t.startsWith('windows') ? 'knob-flash.exe' : 'knob-flash';
     const host = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`;
-    // Offline + host target: use the local Bun runtime (cross targets need a download).
+    // Offline + host target: use the local Bun runtime as-is (no download at all).
     const targetArg = offline && t === host ? [] : [`--target=${BUN_TARGET[t]}`];
     const bunArgs = ['build', 'bin/knob-flash.mjs', '--compile', '--minify', ...targetArg,
       '--outfile', join(out, exe)];   // react-devtools-core resolves to stubs/ (see package.json)
-    if (offline) bunArgs.push('--external', 'ink', '--external', '@inkjs/ui', '--external', 'react', '--external', 'react-devtools-core');
-    sh('bun', bunArgs, { cwd: FLASHER });
+    if (noInk) bunArgs.push('--external', 'ink', '--external', '@inkjs/ui', '--external', 'react', '--external', 'react-devtools-core');
+    try {
+      sh('bun', bunArgs, { cwd: FLASHER });
+    } catch {
+      // Bun downloads cross-target runtimes from npm; without npm access use the GitHub release.
+      const rt = bunRuntimeFromGithub(t);
+      sh('bun', [...bunArgs, `--compile-executable-path=${rt}`], { cwd: FLASHER });
+    }
 
     if (!offline) await fetchEsptool(t, join(out, 'esptool'));
 

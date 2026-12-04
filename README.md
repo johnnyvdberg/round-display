@@ -11,7 +11,7 @@ chips**: an ESP32-S3 (display, knob, touch, haptics, Wi-Fi) and a classic ESP32 
 | `rev_probe/` | ESP-IDF app that works out your board revision, knob type and haptic wiring, without driving any pin |
 | `knob_starter/` | ESP-IDF base app: round LVGL dial, knob with haptic detents, touch |
 | `coproc_sleep/` | ESP-IDF app for the classic ESP32 co-processor: deep sleep forever (battery saver) |
-| `tools/batt-curve.mjs` | turns a logged discharge into a battery curve for your cell |
+| `tools/batt-sd.mjs` | summarises the battery log the knob keeps on its SD card |
 | `firmware/` | factory images for both chips (restore) |
 | `docs/COMPARISON.md` | how this compares to other projects for this board, and what was borrowed |
 
@@ -56,24 +56,32 @@ knob-flash backup <s3|esp32>
 
 ### Building the binaries
 
-CI (`.github/workflows/build.yml`) does everything on each push:
+Everything builds on one Linux machine; CI (`.github/workflows/build.yml`) runs the same steps on each push.
 
-- runs the flasher tests;
-- builds `rev_probe` and `knob_starter` with ESP-IDF 5.4 and merges them into `firmware/*.bin`;
-- compiles `knob-flash` with `bun build --compile` for linux-x64/arm64, windows-x64 and darwin-x64/arm64,
-  bundles the matching standalone esptool, and zips each target.
+**Firmware** (ESP-IDF 5.4.1, LVGL 8.4, `esp_lcd_sh8601` 1.0.1):
 
-Push a tag (`git tag v1.0.0 && git push --tags`) to publish a GitHub Release with the zips.
+```
+cd knob_starter && idf.py set-target esp32s3 build    # likewise rev_probe (esp32s3), coproc_sleep (esp32)
+cd build && esptool.py --chip esp32s3 merge_bin -o ../../firmware/knob_starter.bin @flash_args
+```
 
-Locally:
+Builds also work offline with plain `cmake -G Ninja` + `IDF_COMPONENT_MANAGER=0`, given local copies of the
+components passed as `EXTRA_COMPONENT_DIRS`.
+
+**Flasher** (one zip per OS, each with the program, Espressif's standalone esptool, pinned to v5.7.0, and `firmware/`):
 
 ```
 cd flasher
-bun install
-node scripts/release.mjs --targets linux-x64           # or: --offline (no Ink, no esptool download)
-node --test test/flasher.test.mjs                      # 20 end-to-end tests on a simulated board
+bun install                                            # skip if offline; then add --no-ink
+node scripts/release.mjs --targets "linux-x64 linux-arm64 windows-x64 darwin-x64 darwin-arm64"
+node --test test/flasher.test.mjs                      # end-to-end tests on a simulated board
 KNOB_CLI_BIN=../dist/linux-x64/knob-flash node --test test/flasher.test.mjs   # same, against the binary
 ```
+
+`--no-ink` builds the plain-text UI only (no npm packages needed). The Bun cross-compile runtimes and
+esptool come straight from their GitHub releases.
+
+Push a tag (`git tag v1.0.0 && git push --tags`) to publish a GitHub Release with the zips.
 
 To run from source without compiling, use `./flash.sh` (macOS/Linux) or `flash.cmd` (Windows). This needs Node 18+ and esptool.
 
@@ -109,13 +117,15 @@ percentage is an estimate. `battery.c` makes it as good as voltage allows:
 - **USB and charging:** USB is detected from the S3's USB link, and charging from a rising rest voltage.
 - **Warnings:** a low warning at 10 %, and the screen is forced off below 3.40 V at rest.
 
-**Calibrate once** (strongly recommended):
-1. Measure the battery with a multimeter and set `BOARD_BATT_CAL = multimeter / shown`.
-2. Set `BOARD_BATT_LOG 1` and `BOARD_DISPLAY_SLEEP_S 0`, then flash.
-3. Charge to full, **unplug**, and let it run flat. The log is kept in flash.
-4. Plug it in and run `knob-flash monitor --log discharge.txt` until a `BATLOG_END` line appears.
-5. Run `node tools/batt-curve.mjs discharge.txt --write`. It writes `battery_curve.h` for your
-   cell and prints the real average current for `BOARD_BATT_MA_SCREEN_ON`.
+**It learns your cell from an SD card** (`BOARD_BATT_LEARN 1`, the default). Insert a FAT32 microSD card:
+- Every discharge (unplug → plug in, or empty) is logged once a minute to `/battlog/sNNNN.csv`; `sessions.csv` lists them.
+- After each discharge that started full, it refits the screen-on/screen-off currents (least squares) and the
+  voltage → % curve for **your** cell (monotonic fit, blended with what it learnt before), and stores the model in NVS.
+  `model.txt` on the card shows the current fit. A few full discharges get the curve to within ~2 %.
+- Without a card it runs on the generic curve. Nothing leaves the device.
+
+`node tools/batt-sd.mjs /path/to/card/battlog` summarises the sessions and the learnt model.
+For an absolute reference, measure the battery with a multimeter once and set `BOARD_BATT_CAL = multimeter / shown`.
 
 ### Co-processor
 
