@@ -1,0 +1,16 @@
+CONFIG_IDF_TARGET="esp32s3"
+
+# Flash: the probe is tiny; real size is read back at runtime.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Octal PSRAM (ESP32-S3R8). Keep booting even if it is missing so the probe can report it.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+
+# Console on the native USB port (the port used for flashing the S3).
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y

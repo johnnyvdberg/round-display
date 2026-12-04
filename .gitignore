@@ -1,0 +1,10 @@
+# flasher
+flasher/node_modules/
+flasher/.knob-state.json
+backups/
+# ESP-IDF
+*/build/
+*/sdkconfig
+*/sdkconfig.old
+*/managed_components/
+dist/

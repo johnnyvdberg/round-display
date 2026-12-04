@@ -1,0 +1,98 @@
+# Builds everything a user needs, with no tools to install on their side:
+#   - firmware: rev_probe.bin + knob_starter.bin (ESP-IDF, merged images for 0x0)
+#   - binaries: knob-flash for Windows / macOS / Linux with esptool bundled
+# Push a tag like v1.0.0 to publish a GitHub Release with the zips attached.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node --test test/flasher.test.mjs
+        working-directory: flasher
+
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.4.1
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [rev_probe, knob_starter]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.project }}
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          cd ${{ matrix.project }}
+          idf.py set-target esp32s3
+          idf.py build
+          cd build
+          esptool.py --chip esp32s3 merge_bin -o "$GITHUB_WORKSPACE/${{ matrix.project }}.bin" @flash_args
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fw-${{ matrix.project }}
+          path: ${{ matrix.project }}.bin
+
+  binaries:
+    needs: [test, firmware]
+    # Firmware failures must not block the flasher itself (factory restore still works).
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            targets: linux-x64 linux-arm64 windows-x64
+          - os: macos-latest
+            targets: darwin-arm64 darwin-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: fw-*
+          merge-multiple: true
+          path: firmware
+      - run: bun install
+        working-directory: flasher
+      - run: node scripts/release.mjs --targets "${{ matrix.targets }}"
+        working-directory: flasher
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: knob-flash-${{ matrix.os }}
+          path: dist/*.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: knob-flash-*
+          merge-multiple: true
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true
