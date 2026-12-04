@@ -10,7 +10,7 @@
 //   README.txt
 // --offline: no esptool download and Ink left out (plain UI only). For local smoke tests.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, chmodSync, copyFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,7 +144,10 @@ async function main() {
 
     // Smoke test when the binary can run on this machine.
     if (host === t) {
-      sh(join(out, exe), ['--help'], { stdio: 'ignore' });
+      const r = spawnSync(join(out, exe), ['--help'], { encoding: 'utf8' });
+      if (r.status !== 0) {
+        throw new Error(`smoke test failed (exit ${r.status}, signal ${r.signal}):\n${r.stdout}\n${r.stderr}`);
+      }
       if (!offline) sh(join(out, 'esptool', exe.replace('knob-flash', 'esptool')), ['version']);
       console.log('  smoke test OK');
     }
