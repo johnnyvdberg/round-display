@@ -84,6 +84,19 @@ To run from source without compiling, use `./flash.sh` (macOS/Linux) or `flash.c
 The prebuilt `knob_starter.bin` uses the safe defaults (`BOARD_REV_UART_LINK`, knob polarity learned
 at boot, haptics open-loop). Rebuild it after pasting the probe output.
 
+### Display (ST77916) settings in `board_config.h`
+
+| setting | default | what it does |
+|---|---|---|
+| `BOARD_LCD_TE_SYNC` | 1 | Starts every frame at the panel's V-blank pulse on GPIO48 (TEON 35h), so no tear line. Turns itself off with a log warning if no pulses arrive. |
+| `BOARD_DISPLAY_SLEEP_S` | 30 | Backlight off + panel DISPOFF/SLPIN (~8 mA → ~0.03 mA for the panel) after this many idle seconds. Turning the knob or touching wakes it, and that first input only wakes. 0 = never. |
+| `BOARD_LCD_EVEN_ALIGN` | 1 | Even-coordinate rounder from the vendor demo. The datasheet has no such rule, so try 0 and keep it if nothing glitches (it sends a bit less data). |
+| `BOARD_SHOW_FPS` | 1 | Shows `fps`, `% of the screen sent per second` and `TE` on screen and in the log. **Long-press** the screen for a full-screen stress test. |
+
+The init table also sets COLMOD to RGB565 explicitly; the panel's power-on default is 18-bit.
+The QSPI clock stays at 40 MHz. The datasheet's 16 ns minimum write cycle caps it at about 62.5 MHz,
+and the S3 can only divide 80 MHz, so 40 MHz is the fastest legal setting.
+
 ### Board revisions
 
 Sources disagree about GPIO39/40/41. Your schematic (and the Bluetooth firmware on the ESP32) use 39/40 as

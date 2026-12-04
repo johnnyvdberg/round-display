@@ -10,3 +10,5 @@ void ui_create(void (*on_tap)(void));
 void ui_set_value(int v);
 void ui_flash_limit(void);
 void ui_set_status(const char *text);
+void ui_set_fps(const char *text);
+bool ui_stress_running(void);

@@ -2,7 +2,8 @@
 #include <stddef.h>
 #include "lvgl.h"
 
-static lv_obj_t *s_arc, *s_value, *s_status;
+static lv_obj_t *s_arc, *s_value, *s_status, *s_fps;
+static bool s_stress;
 static lv_timer_t *s_flash_timer;
 static void (*s_on_tap)(void);
 
@@ -13,6 +14,35 @@ static void tap_cb(lv_event_t *e)
 {
     if (s_on_tap) s_on_tap();
 }
+
+/* Stress test: repaint the whole screen every frame (worst case for the display path). */
+static void stress_exec(void *obj, int32_t v)
+{
+    lv_obj_set_style_bg_color((lv_obj_t *)obj, lv_color_hsv_to_rgb((uint16_t)v, 70, 35), 0);
+}
+
+static void long_press_cb(lv_event_t *e)
+{
+    lv_obj_t *scr = lv_scr_act();
+    s_stress = !s_stress;
+    if (s_stress) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, scr);
+        lv_anim_set_exec_cb(&a, stress_exec);
+        lv_anim_set_values(&a, 0, 359);
+        lv_anim_set_time(&a, 3000);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_start(&a);
+        ui_set_status("stress test: full-screen redraw");
+    } else {
+        lv_anim_del(scr, stress_exec);
+        lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+        ui_set_status("stress test off");
+    }
+}
+
+bool ui_stress_running(void) { return s_stress; }
 
 static void flash_end_cb(lv_timer_t *t)
 {
@@ -49,9 +79,16 @@ void ui_create(void (*on_tap)(void))
     lv_obj_set_style_text_color(s_status, lv_color_hex(0x9A9A9A), 0);
     lv_obj_align(s_status, LV_ALIGN_CENTER, 0, 60);
 
-    /* Tap anywhere toggles haptics. */
+    s_fps = lv_label_create(scr);
+    lv_obj_set_style_text_font(s_fps, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_fps, lv_color_hex(0x5A5A5A), 0);
+    lv_obj_align(s_fps, LV_ALIGN_CENTER, 0, -70);
+    lv_label_set_text(s_fps, "");
+
+    /* Tap toggles haptics; long press toggles the full-screen stress test. */
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(scr, tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(scr, tap_cb, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(scr, long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
 
     ui_set_value(UI_MIN);
 }
@@ -76,4 +113,9 @@ void ui_flash_limit(void)
 void ui_set_status(const char *text)
 {
     lv_label_set_text(s_status, text);
+}
+
+void ui_set_fps(const char *text)
+{
+    lv_label_set_text(s_fps, text);
 }

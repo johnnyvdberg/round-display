@@ -19,6 +19,8 @@
 #include "knob.h"
 #include "ui.h"
 #include "audio.h"
+#include "esp_timer.h"
+#include "lvgl.h"
 
 static const char *TAG = "app";
 
@@ -38,33 +40,90 @@ static void on_tap(void)                       /* runs in the LVGL task, lock al
     ui_set_status(on ? "haptics on" : "haptics off");
 }
 
+static void apply_step(const knob_event_t *ev, int *value, bool *at_limit)
+{
+    int next = *value + ev->delta * accel(ev->dt_ms);
+    if (next < UI_MIN) next = UI_MIN;
+    if (next > UI_MAX) next = UI_MAX;
+
+    if (next == *value) {
+        /* Pushing against an end stop: one distinct bump, not one per detent. */
+        if (!*at_limit) {
+            haptic_play(HAPTIC_SHORT_DOUBLE);
+            audio_beep(440, 60, 20);           /* no-op unless BOARD_REV_S3_I2S */
+            *at_limit = true;
+            if (display_lock(50)) { ui_flash_limit(); display_unlock(); }
+        }
+        return;
+    }
+    *at_limit = false;
+    *value = next;
+    haptic_play(ev->dt_ms < 30 ? HAPTIC_SHARP_TICK_60 : HAPTIC_SHARP_TICK);
+    if (display_lock(50)) { ui_set_value(*value); display_unlock(); }
+}
+
+#if BOARD_SHOW_FPS
+/* Once per second: refresh cycles/s, how much of the screen was sent, TE sync state. */
+static void update_fps(void)
+{
+    static uint32_t last_f, last_p;
+    static int64_t last_t;
+    int64_t now = esp_timer_get_time();
+    if (now - last_t < 1000000) return;
+    uint32_t f, p;
+    bool te;
+    display_stats(&f, &p, &te);
+    float secs = (now - last_t) / 1e6f;
+    unsigned fps = (unsigned)((f - last_f) / secs + 0.5f);
+    unsigned screens = (unsigned)((p - last_p) * 100.0f / (BOARD_LCD_H_RES * BOARD_LCD_V_RES) / secs + 0.5f);
+    last_f = f; last_p = p; last_t = now;
+    char txt[48];
+    snprintf(txt, sizeof txt, "%u fps  %u%% scr/s%s", fps, screens, te ? "  TE" : "");
+    if (display_lock(20)) { ui_set_fps(txt); display_unlock(); }
+    ESP_LOGI(TAG, "%s", txt);
+}
+#endif
+
 static void app_task(void *arg)
 {
     QueueHandle_t q = knob_queue();
     int value = UI_MIN;
     bool at_limit = false;
+    int64_t last_knob_us = esp_timer_get_time();
     for (;;) {
         knob_event_t ev;
-        if (xQueueReceive(q, &ev, portMAX_DELAY) != pdTRUE) continue;
+        bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(100)) == pdTRUE;
 
-        int next = value + ev.delta * accel(ev.dt_ms);
-        if (next < UI_MIN) next = UI_MIN;
-        if (next > UI_MAX) next = UI_MAX;
-
-        if (next == value) {
-            /* Pushing against an end stop: one distinct bump, not one per detent. */
-            if (!at_limit) {
-                haptic_play(HAPTIC_SHORT_DOUBLE);
-                audio_beep(440, 60, 20);       /* no-op unless BOARD_REV_S3_I2S */
-                at_limit = true;
-                if (display_lock(50)) { ui_flash_limit(); display_unlock(); }
+        if (display_is_asleep()) {
+            uint16_t x, y;
+            if (got || touch_read(&x, &y)) {
+                /* The first detent or touch only wakes the screen; it doesn't change the value. */
+                display_wake();
+                haptic_play(HAPTIC_SOFT_BUMP);
+                last_knob_us = esp_timer_get_time();
+                if (got) xQueueReset(q);
             }
             continue;
         }
-        at_limit = false;
-        value = next;
-        haptic_play(ev.dt_ms < 30 ? HAPTIC_SHARP_TICK_60 : HAPTIC_SHARP_TICK);
-        if (display_lock(50)) { ui_set_value(value); display_unlock(); }
+        if (got) {
+            last_knob_us = esp_timer_get_time();
+            apply_step(&ev, &value, &at_limit);
+        }
+#if BOARD_SHOW_FPS
+        update_fps();
+#endif
+#if BOARD_DISPLAY_SLEEP_S > 0
+        uint32_t touch_idle_ms = 0;
+        bool animating = false;
+        if (display_lock(20)) {
+            touch_idle_ms = lv_disp_get_inactive_time(NULL);
+            animating = ui_stress_running();
+            display_unlock();
+        }
+        uint32_t knob_idle_ms = (uint32_t)((esp_timer_get_time() - last_knob_us) / 1000);
+        uint32_t idle = knob_idle_ms < touch_idle_ms ? knob_idle_ms : touch_idle_ms;
+        if (!animating && idle > BOARD_DISPLAY_SLEEP_S * 1000u) display_sleep();
+#endif
     }
 }
 
@@ -94,7 +153,7 @@ void app_main(void)
 
     if (display_lock(-1)) {
         ui_create(on_tap);
-        ui_set_status(haptic_ready() ? "tap: haptics on/off" : "no haptic driver");
+        ui_set_status(haptic_ready() ? "tap: haptics  hold: stress test" : "no haptic driver");
         display_unlock();
     }
     display_show(255);                         /* no power-up noise flash */

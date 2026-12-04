@@ -45,7 +45,17 @@
 #define BOARD_LCD_PIN_D3        18
 #define BOARD_LCD_PIN_RST       21
 #define BOARD_LCD_PIN_BL        47      /* backlight, LEDC PWM                                */
-/* GPIO48 = LCD_TE: an OUTPUT of the panel. Listed as reserved; never configure as output. */
+#define BOARD_LCD_PIN_TE        48      /* panel's tearing-effect OUTPUT: we only read it.
+                                           Deliberately not in BOARD_ASSERT_FREE (reserved
+                                           against any output use). */
+#define BOARD_LCD_TE_SYNC       1       /* start each frame at the panel's V-blank (no tearing);
+                                           falls back automatically if no TE pulses arrive */
+#define BOARD_LCD_EVEN_ALIGN    1       /* widen dirty areas to even coordinates. The ST77916
+                                           datasheet states no such rule (it comes from SH8601
+                                           AMOLED examples): try 0, keep 1 if artefacts appear */
+#define BOARD_SHOW_FPS          1       /* fps + flushed-pixel counter on screen and in the log */
+#define BOARD_DISPLAY_SLEEP_S   30      /* panel + backlight sleep after this many idle seconds;
+                                           0 = never. Wake: turn the knob or touch the screen */
 
 /* I2C bus shared by touch and haptic (5.1 kOhm pull-ups on board) */
 #define BOARD_I2C_PORT          I2C_NUM_0

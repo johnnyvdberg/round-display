@@ -1,4 +1,5 @@
-/* ST77916 init sequence, copied verbatim from Waveshare ESP-IDF/08_LVGL_Test/main/main.c */
+/* ST77916 init sequence from Waveshare ESP-IDF/08_LVGL_Test/main/main.c, plus two documented
+ * additions at the end. */
 #pragma once
 #include "esp_lcd_sh8601.h"
 
@@ -192,4 +193,7 @@ static const sh8601_lcd_init_cmd_t s_lcd_init_cmds[] = {
 #else
     {0x36, (uint8_t[]){0x00}, 1, 0},
 #endif
+    /* ---- additions, not in the vendor table (ST77916 datasheet V1.0) ---- */
+    {0x3A, (uint8_t[]){0x55}, 1, 0},   /* COLMOD 16-bit RGB565; power-on default is 18-bit */
+    {0x35, (uint8_t[]){0x00}, 1, 0},   /* TEON, V-blank only: pulses the TE pin (GPIO48)   */
 };
