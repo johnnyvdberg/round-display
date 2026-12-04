@@ -117,8 +117,8 @@ async function main() {
     // Offline + host target: use the local Bun runtime (cross targets need a download).
     const targetArg = offline && t === host ? [] : [`--target=${BUN_TARGET[t]}`];
     const bunArgs = ['build', 'bin/knob-flash.mjs', '--compile', '--minify', ...targetArg,
-      '--outfile', join(out, exe), '--external', 'react-devtools-core'];
-    if (offline) bunArgs.push('--external', 'ink', '--external', '@inkjs/ui', '--external', 'react');
+      '--outfile', join(out, exe)];   // react-devtools-core resolves to stubs/ (see package.json)
+    if (offline) bunArgs.push('--external', 'ink', '--external', '@inkjs/ui', '--external', 'react', '--external', 'react-devtools-core');
     sh('bun', bunArgs, { cwd: FLASHER });
 
     if (!offline) await fetchEsptool(t, join(out, 'esptool'));

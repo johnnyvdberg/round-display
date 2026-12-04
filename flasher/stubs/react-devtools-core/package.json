@@ -1,0 +1,8 @@
+{
+  "name": "react-devtools-core",
+  "version": "0.0.0-stub",
+  "description": "No-op stand-in. Ink references react-devtools-core for its optional DEV=true hook; the compiled binary never uses it, but Bun must be able to resolve it.",
+  "type": "module",
+  "main": "index.js",
+  "exports": { ".": "./index.js" }
+}
