@@ -12,9 +12,12 @@
  *
  * The knob logic (acceleration, end stops, limit flash) and the tap handler are copied from
  * knob_starter/main/main.c, which cannot be compiled here because it is tied to ESP-IDF.
+ * usbdisk.c is replaced by a simulation of its states (below), so the USB drive screen in
+ * ui.c can be tried too.
  */
 #include "lvgl.h"
 #include "ui.h"
+#include "usbdisk.h"
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 
@@ -102,6 +105,36 @@ static void on_tap(void)
     ui_set_status(s_haptics ? "haptics on" : "haptics off");
 }
 
+/* ------------------------------------------- usbdisk.c, simulated ---- */
+static usbdisk_state_t s_usb = USBDISK_OFF;
+static uint32_t s_usb_since, s_now;
+static bool s_sd_present = true;
+
+esp_err_t usbdisk_start(void)
+{
+    if (s_usb != USBDISK_OFF) return ESP_ERR_INVALID_STATE;
+    if (!s_sd_present) return ESP_ERR_NOT_FOUND;
+    s_usb = USBDISK_STARTING;
+    s_usb_since = s_now;
+    return ESP_OK;
+}
+void usbdisk_finish(void) { if (s_usb != USBDISK_OFF) { s_usb = USBDISK_FINISHING; s_usb_since = s_now; } }
+usbdisk_state_t usbdisk_state(void) { return s_usb; }
+bool usbdisk_active(void) { return s_usb != USBDISK_OFF; }
+
+/* starting -> waiting (0.4 s) -> connected (1.5 s); finishing -> off (1 s) stands in for the
+ * restart and brings the dial back. */
+static void usb_sim(void)
+{
+    uint32_t t = s_now - s_usb_since;
+    if (s_usb == USBDISK_STARTING && t > 400)   { s_usb = USBDISK_WAITING;   s_usb_since = s_now; }
+    if (s_usb == USBDISK_WAITING && t > 1500)   { s_usb = USBDISK_CONNECTED; s_usb_since = s_now; }
+    if (s_usb == USBDISK_FINISHING && t > 1000) {
+        s_usb = USBDISK_OFF;
+        ui_set_status("tap: haptics  hold: stress test");
+    }
+}
+
 /* ---------------------------------------------------------------- exports ---- */
 static uint32_t s_last_ms;
 
@@ -139,6 +172,8 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     uint32_t dt = now_ms - s_last_ms;
     if (dt > 1000) dt = 1000;               /* tab was in the background */
     s_last_ms = now_ms;
+    s_now = now_ms;
+    usb_sim();
     lv_tick_inc(dt);
     s_cyc_n = 0;
     lv_timer_handler();
@@ -204,3 +239,9 @@ EXPORT(set_battery) void set_battery(int soc, int usb, int charging)
     }
     ui_set_battery(txt);
 }
+
+/* USB drive: what a settings button would call, and the computer's side. */
+EXPORT(usb_open)  int  usb_open(void)          { return ui_open_usb_drive(); }
+EXPORT(usb_state) int  usb_state(void)         { return s_usb; }
+EXPORT(usb_eject) void usb_eject(void)         { if (s_usb == USBDISK_CONNECTED) s_usb = USBDISK_EJECTED; }
+EXPORT(set_sd)    void set_sd(int present)     { s_sd_present = present != 0; }

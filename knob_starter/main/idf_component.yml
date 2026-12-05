@@ -4,3 +4,4 @@ dependencies:
   # (dependencies.lock is generated on the first build; commit it).
   espressif/esp_lcd_sh8601: "^1"
   lvgl/lvgl: "8.4.0"
+  espressif/tinyusb: "^0.21"        # USB drive mode (usbdisk.c); config in main/usb/tusb_config.h

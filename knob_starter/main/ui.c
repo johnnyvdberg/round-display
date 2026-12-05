@@ -1,6 +1,7 @@
 #include "ui.h"
 #include <stddef.h>
 #include "lvgl.h"
+#include "usbdisk.h"
 
 static lv_obj_t *s_arc, *s_value, *s_status, *s_fps, *s_batt;
 static bool s_stress;
@@ -129,4 +130,101 @@ void ui_set_fps(const char *text)
 void ui_set_battery(const char *text)
 {
     lv_label_set_text(s_batt, text);
+}
+
+/* ------------------------------------------------------- USB drive screen ---- */
+static lv_obj_t *s_main_scr, *s_usb_scr, *s_usb_text;
+static lv_timer_t *s_usb_timer;
+static int s_usb_shown = -1;
+static bool s_usb_confirm;
+
+static const char *usb_text(usbdisk_state_t st)
+{
+    switch (st) {
+    case USBDISK_STARTING:  return "Switching the SD card\nto USB...";
+    case USBDISK_WAITING:   return "Connect the knob to a\ncomputer with USB-C.\n\nNo drive showing?\nFlip the plug.";
+    case USBDISK_CONNECTED: return "The SD card is on\nyour computer.\n\nEject it there,\nthen tap Done.";
+    case USBDISK_EJECTED:   return "Ejected.\n\nTap Done to restart\nthe knob.";
+    case USBDISK_FINISHING: return "Restarting...";
+    case USBDISK_FAILED:    return "USB drive mode\ndid not start.\n\nTap Done to restart.";
+    default:                return "";
+    }
+}
+
+static void usb_refresh(lv_timer_t *t)
+{
+    usbdisk_state_t st = usbdisk_state();
+    if (st == USBDISK_OFF) {              /* the device restarts instead; the web preview gets here */
+        lv_timer_del(s_usb_timer);
+        s_usb_timer = NULL;
+        lv_scr_load(s_main_scr);
+        lv_obj_del_async(s_usb_scr);
+        s_usb_scr = NULL;
+        return;
+    }
+    if ((int)st == s_usb_shown) return;
+    s_usb_shown = (int)st;
+    s_usb_confirm = false;
+    lv_label_set_text(s_usb_text, usb_text(st));
+}
+
+static void usb_done_cb(lv_event_t *e)
+{
+    if (usbdisk_state() == USBDISK_CONNECTED && !s_usb_confirm) {
+        s_usb_confirm = true;             /* the computer may still be writing */
+        lv_label_set_text(s_usb_text, "Not ejected yet:\nfiles being copied\nmay be lost.\n\nTap Done again\nto restart anyway.");
+        return;
+    }
+    usbdisk_finish();
+    lv_label_set_text(s_usb_text, usb_text(USBDISK_FINISHING));
+}
+
+bool ui_open_usb_drive(void)
+{
+    if (s_usb_scr) return true;
+    switch (usbdisk_start()) {
+    case ESP_OK: break;
+    case ESP_ERR_NOT_FOUND:     ui_set_status("USB drive: no SD card"); return false;
+    case ESP_ERR_NOT_SUPPORTED: ui_set_status("USB drive is off (BOARD_USB_DISK)"); return false;
+    default:                    ui_set_status("USB drive: busy"); return false;
+    }
+    s_main_scr = lv_scr_act();
+    s_usb_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_usb_scr, lv_color_black(), 0);
+
+    lv_obj_t *icon = lv_label_create(s_usb_scr);
+    lv_obj_set_style_text_font(icon, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_color(icon, COLOR_ACCENT, 0);
+    lv_label_set_text(icon, LV_SYMBOL_USB);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -112);
+
+    lv_obj_t *title = lv_label_create(s_usb_scr);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(0x9A9A9A), 0);
+    lv_label_set_text(title, "USB drive");
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, -72);
+
+    s_usb_text = lv_label_create(s_usb_scr);
+    lv_obj_set_style_text_font(s_usb_text, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_usb_text, lv_color_white(), 0);
+    lv_obj_set_style_text_align(s_usb_text, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_usb_text, LV_ALIGN_CENTER, 0, 8);
+
+    lv_obj_t *btn = lv_btn_create(s_usb_scr);
+    lv_obj_set_size(btn, 120, 44);
+    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(btn, COLOR_ACCENT, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);      /* a shadow costs CPU on every redraw */
+    lv_obj_align(btn, LV_ALIGN_CENTER, 0, 112);
+    lv_obj_add_event_cb(btn, usb_done_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *bl = lv_label_create(btn);
+    lv_obj_set_style_text_font(bl, &lv_font_montserrat_16, 0);
+    lv_label_set_text(bl, "Done");
+    lv_obj_center(bl);
+
+    s_usb_shown = -1;
+    usb_refresh(NULL);
+    s_usb_timer = lv_timer_create(usb_refresh, 200, NULL);
+    lv_scr_load(s_usb_scr);
+    return true;
 }

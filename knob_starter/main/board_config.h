@@ -84,6 +84,7 @@
 #define BOARD_BATT_MA_SCREEN_ON   90      /* ESTIMATED average draw; replace with the value    */
 #define BOARD_BATT_MA_SCREEN_OFF  45      /*   tools/batt-curve.mjs prints from a discharge log */
 #define BOARD_BATT_LEARN          1       /* log every discharge to the SD card and learn from it */
+#define BOARD_USB_DISK            1       /* "USB drive" mode: the SD card as a USB stick (usbdisk.h) */
 
 /* TF card (SDMMC 4-bit, pins from the vendor 02_SD_Card demo). GPIO3 is also a strapping pin
  * (JTAG source); used as SD CMD exactly like the vendor demo. */

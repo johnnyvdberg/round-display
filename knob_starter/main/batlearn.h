@@ -37,3 +37,5 @@ typedef struct {
 void batlearn_init(batt_model_t *model);
 /* Called by battery_update() on every update. */
 void batlearn_tick(int64_t now_us, const battery_t *b, bool screen_on, bool at_rest);
+/* The SD card is going away (USB drive mode): stop writing logs. Learning in NVS goes on. */
+void batlearn_sd_detach(void);

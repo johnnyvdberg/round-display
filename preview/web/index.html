@@ -37,6 +37,7 @@
   button, select { background: var(--panel); color: var(--text); border: 1px solid var(--line);
     border-radius: 6px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; }
   button:hover { border-color: #444a51; }
+  button:disabled { opacity: .4; cursor: default; }
 
   /* side panel */
   .panel { width: 380px; max-width: 100%; display: flex; flex-direction: column; gap: 14px; }
@@ -77,6 +78,8 @@
     <div class="btns">
       <button id="spin">Spin to the end stop</button>
       <button id="hold">Hold (stress test)</button>
+      <button id="usb" title="What a settings button calls: ui_open_usb_drive()">USB drive</button>
+      <button id="eject" title="The computer ejects the drive" disabled>Eject on computer</button>
       <select id="batt" title="Battery label (main.c update_battery)">
         <option value="72,0,0">Battery 72%</option>
         <option value="95,0,0">Battery 95%</option>
@@ -397,6 +400,9 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     let i = 0;
     const id = setInterval(() => { detent(dir); if (++i >= 40) clearInterval(id); }, 20);
   };
+  $('usb').onclick = () => X.usb_open();
+  $('eject').onclick = () => X.usb_eject();
+  setInterval(() => { $('eject').disabled = X.usb_state() !== 3; }, 200);   /* 3 = USBDISK_CONNECTED */
   $('batt').onchange = e => { const [s, u, c] = e.target.value.split(',').map(Number); X.set_battery(s, u, c); };
 
   requestAnimationFrame(render);

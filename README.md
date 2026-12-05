@@ -128,6 +128,26 @@ percentage is an estimate. `battery.c` makes it as good as voltage allows:
 `node tools/batt-sd.mjs /path/to/card/battlog` summarises the sessions and the learnt model.
 For an absolute reference, measure the battery with a multimeter once and set `BOARD_BATT_CAL = multimeter / shown`.
 
+### USB drive mode (SD card on your computer)
+
+`BOARD_USB_DISK 1` (default) lets the knob show its SD card to a computer as a USB stick, so you can read the
+battery logs or drop files on it without taking the card out. Hook it to a button in your UI:
+
+```c
+static void usb_btn_cb(lv_event_t *e) { ui_open_usb_drive(); }
+lv_obj_add_event_cb(btn, usb_btn_cb, LV_EVENT_CLICKED, NULL);
+```
+
+`ui_open_usb_drive()` switches over and shows a screen with the state and a **Done** button. Eject the drive on the
+computer, then tap Done; the knob restarts. `usbdisk.h` has the bare API (start, state, finish) for your own screen.
+
+- The card belongs to the firmware or to the computer, never both: battery logging stops while it's on the computer.
+  The card is passed through as raw sectors and is **never formatted**.
+- The S3 has one USB port. While the drive is shown, its USB-Serial/JTAG console is off, so `knob-flash` and
+  `monitor` can't see the S3 until Done. To flash anyway, hold BOOT while plugging in.
+- No drive on the computer? Flip the USB-C plug (it selects the chip). Full-speed USB, about 1 MB/s.
+- Try the screen in the browser: `preview/`, **USB drive** button.
+
 ### Co-processor
 
 The classic ESP32 runs Waveshare's Bluetooth speaker / BLE remote firmware, estimated at 20–40 mA all

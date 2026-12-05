@@ -4,13 +4,13 @@
 #include "sdmmc_cmd.h"
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
+#include <stdlib.h>
 
 static const char *TAG = "sdcard";
 static sdmmc_card_t *s_card;
 
-esp_err_t sdcard_mount(void)
+static sdmmc_slot_config_t slot_config(void)
 {
-    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 4;
     slot.clk = BOARD_SD_PIN_CLK;
@@ -20,6 +20,13 @@ esp_err_t sdcard_mount(void)
     slot.d2 = BOARD_SD_PIN_D2;
     slot.d3 = BOARD_SD_PIN_D3;
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    return slot;
+}
+
+esp_err_t sdcard_mount(void)
+{
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    sdmmc_slot_config_t slot = slot_config();
 
     const esp_vfs_fat_sdmmc_mount_config_t mc = {
         .format_if_mount_failed = false,      /* never wipe a card that has your files on it */
@@ -38,3 +45,29 @@ esp_err_t sdcard_mount(void)
 }
 
 bool sdcard_ok(void) { return s_card != NULL; }
+
+esp_err_t sdcard_release(void)
+{
+    if (!s_card) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = esp_vfs_fat_sdcard_unmount(SDCARD_MOUNT, s_card);   /* also deinits the host */
+    s_card = NULL;
+    return err;
+}
+
+sdmmc_card_t *sdcard_open_raw(void)
+{
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    sdmmc_slot_config_t slot = slot_config();
+    sdmmc_card_t *card = calloc(1, sizeof *card);
+    if (!card) return NULL;
+    esp_err_t err = sdmmc_host_init();
+    if (err == ESP_OK) err = sdmmc_host_init_slot(host.slot, &slot);
+    if (err == ESP_OK) err = sdmmc_card_init(&host, card);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "card init for USB failed: %s", esp_err_to_name(err));
+        sdmmc_host_deinit();
+        free(card);
+        return NULL;
+    }
+    return card;
+}

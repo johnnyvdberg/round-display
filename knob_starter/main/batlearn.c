@@ -84,6 +84,8 @@ void batlearn_init(batt_model_t *model)
              s_sd ? "to SD" : "off (no SD card)");
 }
 
+void batlearn_sd_detach(void) { s_sd = false; }
+
 /* ------------------------------------------------------------------ helpers ---- */
 /* Pool-adjacent-violators: make v[0..n-1] non-increasing (least-squares closest). */
 static void make_non_increasing(float *v, int n)

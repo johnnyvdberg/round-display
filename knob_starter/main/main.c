@@ -21,6 +21,7 @@
 #include "audio.h"
 #include "battery.h"
 #include "sdcard.h"
+#include "usbdisk.h"
 #include "nvs_flash.h"
 #include "esp_timer.h"
 #include "lvgl.h"
@@ -140,6 +141,7 @@ static void app_task(void *arg)
     for (;;) {
         knob_event_t ev;
         bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(100)) == pdTRUE;
+        usbdisk_service();                     /* USB drive mode switch-over, if requested */
         update_battery();
 
         if (display_is_asleep()) {
