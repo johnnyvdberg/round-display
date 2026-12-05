@@ -87,7 +87,7 @@ static void touch_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
 
 /* ------------------------------------------------------- app (main.c) ---- */
 static bool s_haptics = true;
-static int s_value = UI_MIN;
+static int s_value = UI_MIN, s_actual = UI_MIN;
 static bool s_at_limit;
 static uint32_t s_haptic_events;           /* JS polls this to play a click */
 
@@ -135,6 +135,18 @@ static void usb_sim(void)
     }
 }
 
+/* main.c demo_follow(): the controlled thing reaches the commanded value at ~17 units/s. */
+#define DEMO_FOLLOW_MS_PER_UNIT 60
+static void demo_follow(void)
+{
+    static uint32_t last;
+    if (s_actual == s_value) { last = s_now; return; }
+    if (s_now - last < DEMO_FOLLOW_MS_PER_UNIT) return;
+    last = s_now;
+    s_actual += s_value > s_actual ? 1 : -1;
+    ui_set_actual(s_actual);
+}
+
 /* ---------------------------------------------------------------- exports ---- */
 static uint32_t s_last_ms;
 
@@ -174,6 +186,7 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     s_last_ms = now_ms;
     s_now = now_ms;
     usb_sim();
+    demo_follow();
     lv_tick_inc(dt);
     s_cyc_n = 0;
     lv_timer_handler();

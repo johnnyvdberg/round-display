@@ -44,6 +44,22 @@ static void on_tap(void)                       /* runs in the LVGL task, lock al
     ui_set_status(on ? "haptics on" : "haptics off");
 }
 
+/* Demo stand-in for the thing the knob controls (a light, a fan...): its actual value follows
+ * the commanded one at a fixed rate, so the dial shows both (bright = reached, dim = asked for).
+ * Replace with the value your device reports: call ui_set_actual() when it changes. */
+#define DEMO_FOLLOW_MS_PER_UNIT 60
+
+static void demo_follow(int value, int *actual)
+{
+    static int64_t last_us;
+    int64_t now = esp_timer_get_time();
+    if (*actual == value) { last_us = now; return; }
+    if (now - last_us < DEMO_FOLLOW_MS_PER_UNIT * 1000) return;
+    last_us = now;
+    *actual += value > *actual ? 1 : -1;
+    if (display_lock(20)) { ui_set_actual(*actual); display_unlock(); }
+}
+
 static void apply_step(const knob_event_t *ev, int *value, bool *at_limit)
 {
     int next = *value + ev->delta * accel(ev->dt_ms);
@@ -135,12 +151,14 @@ static void update_battery(void)
 static void app_task(void *arg)
 {
     QueueHandle_t q = knob_queue();
-    int value = UI_MIN;
+    int value = UI_MIN, actual = UI_MIN;
     bool at_limit = false;
     int64_t last_knob_us = esp_timer_get_time();
     for (;;) {
         knob_event_t ev;
-        bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(100)) == pdTRUE;
+        /* 10 ms while the demo value is moving on screen, so it moves smoothly; else 100 ms. */
+        bool moving = actual != value && !display_is_asleep();
+        bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(moving ? 10 : 100)) == pdTRUE;
         usbdisk_service();                     /* USB drive mode switch-over, if requested */
         update_battery();
 
@@ -160,6 +178,7 @@ static void app_task(void *arg)
             last_knob_us = esp_timer_get_time();
             apply_step(&ev, &value, &at_limit);
         }
+        demo_follow(value, &actual);
 #if BOARD_SHOW_FPS
         update_fps();
 #endif

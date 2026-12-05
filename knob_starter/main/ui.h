@@ -7,7 +7,11 @@
 #define UI_MAX 100
 
 void ui_create(void (*on_tap)(void));
+/* The dial shows two values (see the dial notes in ui.c):
+ *   ui_set_value:  commanded, what the knob asks for (big number, dim stripes)
+ *   ui_set_actual: what the controlled thing has reached (bright stripes, "now N" while it differs) */
 void ui_set_value(int v);
+void ui_set_actual(int v);
 void ui_flash_limit(void);
 void ui_set_status(const char *text);
 void ui_set_fps(const char *text);

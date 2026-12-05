@@ -1,15 +1,116 @@
 #include "ui.h"
 #include <stddef.h>
+#include <math.h>
 #include "lvgl.h"
 #include "usbdisk.h"
 
-static lv_obj_t *s_arc, *s_value, *s_status, *s_fps, *s_batt;
+static lv_obj_t *s_dial, *s_value, *s_actual, *s_status, *s_fps, *s_batt;
 static bool s_stress;
 static lv_timer_t *s_flash_timer;
 static void (*s_on_tap)(void);
 
 #define COLOR_ACCENT lv_color_hex(0x3DA5FF)
 #define COLOR_LIMIT  lv_color_hex(0xFF5A4F)
+#define COLOR_OFF    lv_color_hex(0x2A2A2A)
+#define COLOR_DIM    lv_color_mix(COLOR_ACCENT, lv_color_black(), 90)   /* ~35 % intensity */
+
+/* ------------------------------------------------------------------ dial ----
+ * Radial stripes on a 270-degree arc, open at the bottom. Two values, told apart by intensity:
+ *   full accent  0 .. the actual value (what the controlled thing has reached: ui_set_actual)
+ *   dim accent   between the actual and the commanded value (the knob: ui_set_value)
+ *   grey         the rest
+ * One object draws all stripes. A change invalidates only the stripes whose colour changes, so
+ * a knob step sends a few hundred pixels, not the whole ring (see preview/ for the budget). */
+#define DIAL_TICKS    51                  /* one stripe per 2 % of 0..100            */
+#define DIAL_R_OUT    168                 /* stripe ends, px from the centre (screen r = 180) */
+#define DIAL_R_IN     146
+#define DIAL_W        4                   /* stripe width, round caps                */
+#define DIAL_START    135                 /* degrees, LVGL convention: 0 = 3 o'clock, clockwise */
+#define DIAL_SPAN     270
+
+enum { TICK_OFF, TICK_DIM, TICK_ON, TICK_FLASH };
+
+static lv_point_t s_tick_in[DIAL_TICKS], s_tick_out[DIAL_TICKS];  /* relative to the dial */
+static uint8_t s_tick_state[DIAL_TICKS];
+static int s_cmd = UI_MIN, s_act = UI_MIN;
+static bool s_flash;
+
+static int ticks_for(int v)               /* how many stripes a value fills */
+{
+    if (v <= UI_MIN) return 0;
+    if (v >= UI_MAX) return DIAL_TICKS;
+    return ((v - UI_MIN) * DIAL_TICKS + (UI_MAX - UI_MIN) / 2) / (UI_MAX - UI_MIN);
+}
+
+static void tick_area(int i, lv_area_t *a)  /* absolute coordinates, stroke included */
+{
+    lv_area_t c;
+    lv_obj_get_coords(s_dial, &c);
+    const int pad = DIAL_W / 2 + 2;
+    a->x1 = c.x1 + LV_MIN(s_tick_in[i].x, s_tick_out[i].x) - pad;
+    a->x2 = c.x1 + LV_MAX(s_tick_in[i].x, s_tick_out[i].x) + pad;
+    a->y1 = c.y1 + LV_MIN(s_tick_in[i].y, s_tick_out[i].y) - pad;
+    a->y2 = c.y1 + LV_MAX(s_tick_in[i].y, s_tick_out[i].y) + pad;
+}
+
+static void dial_update(void)
+{
+    int lo = ticks_for(LV_MIN(s_cmd, s_act)), hi = ticks_for(LV_MAX(s_cmd, s_act));
+    int tip = ticks_for(s_cmd);               /* limit flash: the three stripes at the stop */
+    int f0 = tip == 0 ? 0 : tip - 3, f1 = tip == 0 ? 2 : tip - 1;
+    for (int i = 0; i < DIAL_TICKS; i++) {
+        uint8_t st = s_flash && i >= f0 && i <= f1 ? TICK_FLASH
+                   : i < lo ? TICK_ON : i < hi ? TICK_DIM : TICK_OFF;
+        if (st == s_tick_state[i]) continue;
+        s_tick_state[i] = st;
+        lv_area_t a;
+        tick_area(i, &a);
+        lv_obj_invalidate_area(s_dial, &a);
+    }
+}
+
+static void dial_draw_cb(lv_event_t *e)
+{
+    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+    lv_area_t c;
+    lv_obj_get_coords(s_dial, &c);
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.width = DIAL_W;
+    d.round_start = d.round_end = 1;
+    for (int i = 0; i < DIAL_TICKS; i++) {
+        lv_area_t a, clip;
+        tick_area(i, &a);
+        if (!_lv_area_intersect(&clip, &a, ctx->clip_area)) continue;   /* not in this redraw */
+        switch (s_tick_state[i]) {
+        case TICK_ON:    d.color = COLOR_ACCENT; break;
+        case TICK_DIM:   d.color = COLOR_DIM;    break;
+        case TICK_FLASH: d.color = COLOR_LIMIT;  break;
+        default:         d.color = COLOR_OFF;    break;
+        }
+        lv_point_t p1 = { c.x1 + s_tick_in[i].x,  c.y1 + s_tick_in[i].y };
+        lv_point_t p2 = { c.x1 + s_tick_out[i].x, c.y1 + s_tick_out[i].y };
+        lv_draw_line(ctx, &d, &p1, &p2);
+    }
+}
+
+static void dial_create(lv_obj_t *parent)
+{
+    s_dial = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_dial);              /* no background: it draws only stripes */
+    lv_obj_set_size(s_dial, 2 * DIAL_R_OUT + DIAL_W + 4, 2 * DIAL_R_OUT + DIAL_W + 4);
+    lv_obj_center(s_dial);
+    lv_obj_clear_flag(s_dial, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    const float cx = (2 * DIAL_R_OUT + DIAL_W + 4) / 2.0f;
+    for (int i = 0; i < DIAL_TICKS; i++) {
+        float a = (DIAL_START + (float)DIAL_SPAN * i / (DIAL_TICKS - 1)) * (float)M_PI / 180.0f;
+        float co = cosf(a), si = sinf(a);
+        s_tick_in[i]  = (lv_point_t){ (lv_coord_t)lroundf(cx + DIAL_R_IN * co),  (lv_coord_t)lroundf(cx + DIAL_R_IN * si) };
+        s_tick_out[i] = (lv_point_t){ (lv_coord_t)lroundf(cx + DIAL_R_OUT * co), (lv_coord_t)lroundf(cx + DIAL_R_OUT * si) };
+        s_tick_state[i] = TICK_OFF;
+    }
+    lv_obj_add_event_cb(s_dial, dial_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+}
 
 static void tap_cb(lv_event_t *e)
 {
@@ -47,7 +148,8 @@ bool ui_stress_running(void) { return s_stress; }
 
 static void flash_end_cb(lv_timer_t *t)
 {
-    lv_obj_set_style_arc_color(s_arc, COLOR_ACCENT, LV_PART_INDICATOR);
+    s_flash = false;
+    dial_update();
     s_flash_timer = NULL;               /* one-shot timer deletes itself (repeat count 1) */
 }
 
@@ -57,18 +159,7 @@ void ui_create(void (*on_tap)(void))
     lv_obj_t *scr = lv_scr_act();
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
 
-    s_arc = lv_arc_create(scr);
-    lv_obj_set_size(s_arc, 340, 340);
-    lv_obj_center(s_arc);
-    lv_arc_set_rotation(s_arc, 135);
-    lv_arc_set_bg_angles(s_arc, 0, 270);
-    lv_arc_set_range(s_arc, UI_MIN, UI_MAX);
-    lv_obj_remove_style(s_arc, NULL, LV_PART_KNOB);       /* the physical knob is the knob */
-    lv_obj_clear_flag(s_arc, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_arc_width(s_arc, 18, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(s_arc, 18, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(s_arc, lv_color_hex(0x262626), LV_PART_MAIN);
-    lv_obj_set_style_arc_color(s_arc, COLOR_ACCENT, LV_PART_INDICATOR);
+    dial_create(scr);
 
     s_value = lv_label_create(scr);
     lv_obj_set_style_text_font(s_value, &lv_font_montserrat_48, 0);
@@ -78,7 +169,13 @@ void ui_create(void (*on_tap)(void))
     s_status = lv_label_create(scr);
     lv_obj_set_style_text_font(s_status, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(s_status, lv_color_hex(0x9A9A9A), 0);
-    lv_obj_align(s_status, LV_ALIGN_CENTER, 0, 60);
+    lv_obj_align(s_status, LV_ALIGN_CENTER, 0, 72);
+
+    s_actual = lv_label_create(scr);              /* "now 42" while actual != commanded */
+    lv_obj_set_style_text_font(s_actual, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(s_actual, COLOR_ACCENT, 0);
+    lv_obj_align(s_actual, LV_ALIGN_CENTER, 0, 40);
+    lv_label_set_text(s_actual, "");
 
     s_batt = lv_label_create(scr);
     lv_obj_set_style_text_font(s_batt, &lv_font_montserrat_16, 0);
@@ -97,18 +194,37 @@ void ui_create(void (*on_tap)(void))
     lv_obj_add_event_cb(scr, tap_cb, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(scr, long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
 
-    ui_set_value(UI_MIN);
+    lv_label_set_text_fmt(s_value, "%d", s_cmd);
+    dial_update();
+}
+
+static void actual_label_update(void)
+{
+    if (s_act == s_cmd) lv_label_set_text(s_actual, "");
+    else lv_label_set_text_fmt(s_actual, "now %d", s_act);
 }
 
 void ui_set_value(int v)
 {
-    lv_arc_set_value(s_arc, (int16_t)v);
+    if (v == s_cmd) return;
+    s_cmd = v;
     lv_label_set_text_fmt(s_value, "%d", v);
+    actual_label_update();
+    dial_update();
+}
+
+void ui_set_actual(int v)
+{
+    if (v == s_act) return;
+    s_act = v;
+    actual_label_update();
+    dial_update();
 }
 
 void ui_flash_limit(void)
 {
-    lv_obj_set_style_arc_color(s_arc, COLOR_LIMIT, LV_PART_INDICATOR);
+    s_flash = true;
+    dial_update();
     if (s_flash_timer) {
         lv_timer_reset(s_flash_timer);
     } else {

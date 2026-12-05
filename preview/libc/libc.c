@@ -30,7 +30,7 @@ int strncmp(const char *a, const char *b, size_t n)
     }
     return 0;
 }
-char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)); return r; }
+char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)) {} return r; }
 char *strncpy(char *d, const char *s, size_t n)
 {
     size_t i = 0;
@@ -81,3 +81,20 @@ void *malloc(size_t n)
 void *realloc(void *p, size_t n) { void *q = malloc(n); if (q && p) memcpy(q, p, n); return q; }
 void free(void *p) { (void)p; }
 int printf(const char *fmt, ...) { (void)fmt; return 0; }
+
+/* sinf/cosf for ui.c's dial geometry (computed once at start): range-reduce to [-pi/2, pi/2],
+ * then a degree-11 Taylor polynomial, error < 1e-6. */
+#include <math.h>
+float sinf(float x)
+{
+    const float pi = (float)M_PI, two_pi = 2.0f * (float)M_PI;
+    x -= two_pi * (float)(long)(x / two_pi);
+    if (x > pi) x -= two_pi;
+    if (x < -pi) x += two_pi;
+    if (x > pi / 2) x = pi - x;
+    if (x < -pi / 2) x = -pi - x;
+    float x2 = x * x;
+    return x * (1 - x2 / 6 * (1 - x2 / 20 * (1 - x2 / 42 * (1 - x2 / 72 * (1 - x2 / 110)))));
+}
+float cosf(float x) { return sinf(x + (float)M_PI / 2); }
+long lroundf(float x) { return (long)(x < 0 ? x - 0.5f : x + 0.5f); }
