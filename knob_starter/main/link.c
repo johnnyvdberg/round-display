@@ -45,8 +45,13 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     case BLE_GATT_ACCESS_OP_WRITE_CHR: {
         line_t l;
         uint16_t len = 0;
-        if (ble_hs_mbuf_to_flat(ctxt->om, l.text, sizeof l.text - 1, &len) != 0) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        /* a longer line is cut, not refused: with write-without-response nobody would hear
+         * about a refusal, and targets_apply() copes with a shortened name */
+        int rc = ble_hs_mbuf_to_flat(ctxt->om, l.text, sizeof l.text - 1, &len);
+        if (rc != 0 && rc != BLE_HS_EMSGSIZE) return BLE_ATT_ERR_UNLIKELY;
         l.text[len] = 0;
+        if (len == sizeof l.text - 1)              /* NimBLE truncates silently: maybe cut */
+            while (len && ((unsigned char)l.text[len - 1] & 0xC0) == 0x80) l.text[--len] = 0;
         if (xQueueSend(s_rx, &l, 0) != pdTRUE) ESP_LOGW(TAG, "rx queue full, dropped \"%s\"", l.text);
         return 0;
     }

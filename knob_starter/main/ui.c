@@ -300,7 +300,7 @@ void ui_set_battery(const char *text) { lv_label_set_text(s_batt, text); }
 
 static lv_obj_t *s_pick_scr, *s_pick_row[PICK_ROWS], *s_pick_hint;
 static lv_timer_t *s_pick_timer;
-static const char *const *s_pick_names;
+static char s_pick_names[16][25];          /* copies: the list can change while open */
 static int s_pick_count, s_pick_sel;
 
 static void pick_refresh(void)
@@ -330,7 +330,8 @@ static void pick_row_cb(lv_event_t *e)
 void ui_open_picker(const char *const *names, int count, int selected, const char *hint)
 {
     if (s_pick_scr) return;
-    s_pick_names = names;
+    if (count > 16) count = 16;
+    for (int i = 0; i < count; i++) lv_strlcpy(s_pick_names[i], names[i], sizeof s_pick_names[i]);
     s_pick_count = count;
     s_pick_sel = selected < count ? selected : 0;
     s_pick_scr = screen_new();

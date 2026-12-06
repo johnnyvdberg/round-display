@@ -14,7 +14,7 @@
  *
  * The knob answers with "sync" (send me everything) and "set <slot> <value>" (link.h).
  * Until the first list arrives there is one local "Demo" device (0..100 %).
- * Only app.c uses this module, from one task: no locking.
+ * Only app.c changes it, from the app task, holding the display lock (the picker shows names).
  */
 #pragma once
 #include <stdbool.h>

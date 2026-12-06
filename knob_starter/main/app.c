@@ -150,17 +150,23 @@ void app_tick(void)
     bool up = link_connected();
     if (up != s_was_connected) {
         s_was_connected = up;
+        /* a turn made while offline is dropped: by the time the link is back it is stale,
+         * and the device list may have changed */
+        s_send_pending = false;
         if (up) link_send("sync");           /* HA answers with the list and all states */
         show_link();
     }
 
+    /* Under the display lock: the picker (LVGL task) reads the device names. */
     char line[LINK_LINE_MAX];
     bool refresh = false;
+    bool locked = plat_lock();
     while (link_recv(line, sizeof line)) {
         int slot;
         switch (targets_apply(line, &slot)) {
         case TGT_LIST:
             if (s_sel >= targets_count()) s_sel = 0;
+            s_send_pending = false;           /* meant for the old list */
             refresh = true;
             show_link();
             break;
@@ -183,6 +189,7 @@ void app_tick(void)
             break;
         }
     }
+    if (locked) plat_unlock();
     if (refresh) show_target();
 
     if (s_send_pending && up && now - s_last_send_ms >= SEND_EVERY_MS) {
@@ -199,5 +206,5 @@ void app_tick(void)
 bool app_busy(void)
 {
     target_t *t = targets_get(s_sel);
-    return s_send_pending || (!targets_from_ha() && t && t->actual != s_cmd);
+    return (s_send_pending && link_connected()) || (!targets_from_ha() && t && t->actual != s_cmd);
 }

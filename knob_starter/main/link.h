@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include "esp_err.h"
 
-#define LINK_LINE_MAX 96
+#define LINK_LINE_MAX 160     /* a "D" line with a 24-character non-ASCII name fits */
 
 esp_err_t link_start(const char *name);
 bool      link_connected(void);                /* a central is connected and subscribed */

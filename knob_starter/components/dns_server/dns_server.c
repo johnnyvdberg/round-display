@@ -2,6 +2,11 @@
  * SPDX-FileCopyrightText: 2021-2023 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Unlicense OR CC0-1.0
+ *
+ * From ESP-IDF v5.4.1 examples/protocols/http_server/captive_portal. round-display fixes,
+ * marked "round-display": the opcode check read the flags in the wrong byte order (queries
+ * with the AD or CD bit got no answer), and with several questions the answer and question
+ * pointers never advanced and an_count counted unanswered questions.
  */
 
 #include <sys/param.h>
@@ -112,8 +117,8 @@ static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t 
     ESP_LOGD(TAG, "DNS query with header id: 0x%X, flags: 0x%X, qd_count: %d",
              ntohs(header->id), ntohs(header->flags), ntohs(header->qd_count));
 
-    // Not a standard query
-    if ((header->flags & OPCODE_MASK) != 0) {
+    // Not a standard query (round-display: the mask is in host order, flags in network order)
+    if ((ntohs(header->flags) & OPCODE_MASK) != 0) {
         return 0;
     }
 
@@ -121,7 +126,7 @@ static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t 
     header->flags |= QR_FLAG;
 
     uint16_t qd_count = ntohs(header->qd_count);
-    header->an_count = htons(qd_count);
+    uint16_t an_count = 0;          // round-display: count the answers actually written
 
     int reply_len = qd_count * sizeof(dns_answer_t) + req_len;
     if (reply_len > dns_reply_max_len) {
@@ -158,13 +163,14 @@ static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t 
                         esp_netif_get_ip_info(esp_netif_get_handle_from_ifkey(h->entry[i].if_key), &ip_info);
                         ip.addr = ip_info.ip.addr;
                         break;
-                    } else if (h->entry->ip.addr != IPADDR_ANY) {
+                    } else if (h->entry[i].ip.addr != IPADDR_ANY) {
                         ip.addr = h->entry[i].ip.addr;
                         break;
                     }
                 }
             }
             if (ip.addr == IPADDR_ANY) {    // no rule applies, continue with another question
+                cur_qd_ptr = name_end_ptr + sizeof(dns_question_t);
                 continue;
             }
             dns_answer_t *answer = (dns_answer_t *)cur_ans_ptr;
@@ -178,9 +184,13 @@ static int parse_dns_request(char *req, size_t req_len, char *dns_reply, size_t 
 
             answer->addr_len = htons(sizeof(ip.addr));
             answer->ip_addr = ip.addr;
+            cur_ans_ptr += sizeof(dns_answer_t);    // round-display: next answer, next question
+            an_count++;
         }
+        cur_qd_ptr = name_end_ptr + sizeof(dns_question_t);
     }
-    return reply_len;
+    header->an_count = htons(an_count);
+    return req_len + an_count * sizeof(dns_answer_t);
 }
 
 /*

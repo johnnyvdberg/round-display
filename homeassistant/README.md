@@ -55,6 +55,8 @@ moving. When a device is changed somewhere else, the knob follows once you stop 
     The proxy forwards them as `esphome.knob_command` events.
   - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`
     and `S <slot> <value>` through the proxy's `<proxy>_<knob_id>_send` action.
+- **Captive portal DNS:** `knob_starter/components/dns_server` is ESP-IDF's captive-portal example
+  component, with two parser bugs fixed (marked in the file).
 - **One proxy only:** the knob remembers the first proxy that connects and refuses others. Use
   *Forget the proxy* on the setup page to move it.
 - **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.

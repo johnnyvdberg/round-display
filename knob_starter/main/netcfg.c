@@ -64,17 +64,22 @@ void netcfg_get(net_info_t *out)
 
 static net_state_t state(void) { net_info_t i; netcfg_get(&i); return i.state; }
 
-static bool saved_ssid(char *out, size_t n)
+/* the home network, saved in NVS once the knob joined it (pass may be NULL) */
+static bool saved_wifi(char ssid[33], char pass[65])
 {
     nvs_handle_t h;
     if (nvs_open("net", NVS_READONLY, &h) != ESP_OK) return false;
-    size_t len = n;
-    bool ok = nvs_get_str(h, "ssid", out, &len) == ESP_OK && out[0];
+    size_t len = 33;
+    bool ok = nvs_get_str(h, "ssid", ssid, &len) == ESP_OK && ssid[0];
+    len = 65;
+    if (pass && nvs_get_str(h, "pass", pass, &len) != ESP_OK) pass[0] = 0;
     nvs_close(h);
     return ok;
 }
 
-bool netcfg_has_wifi(void) { char s[33]; return saved_ssid(s, sizeof s); }
+static bool saved_ssid(char *out, size_t n) { char s[33]; bool ok = saved_wifi(s, NULL); strlcpy(out, ok ? s : "", n); return ok; }
+
+bool netcfg_has_wifi(void) { char s[33]; return saved_wifi(s, NULL); }
 
 static void random_text(char *out, size_t len)
 {
@@ -91,7 +96,8 @@ static void dns_start(void)
 {
     /* Started once and left running: stop_dns_server() deletes the task while it waits in
      * recvfrom(), which leaks the socket and keeps port 53 bound, so a restart would fail.
-     * Nothing reaches it while the access point is down. */
+     * It listens on all interfaces: on the home network it would answer a DNS query sent to
+     * the knob with the access point's address. Nothing on a normal network asks it. */
     if (s_dns) return;
     esp_log_level_set("example_dns_redirect_server", ESP_LOG_WARN);   /* one line per query */
     dns_server_config_t c = DNS_SERVER_CONFIG_SINGLE("*", "WIFI_AP_DEF");
@@ -228,9 +234,11 @@ static esp_err_t wifi_post(httpd_req_t *req)
     cJSON *j = recv_json(req);
     const char *ssid = cJSON_GetStringValue(cJSON_GetObjectItem(j, "ssid"));
     const char *pass = cJSON_GetStringValue(cJSON_GetObjectItem(j, "pass"));
-    if (!ssid || !ssid[0] || strlen(ssid) > 32 || (pass && strlen(pass) > 63)) {
+    const char *bad = !j ? "bad request" : !ssid || !ssid[0] ? "network name missing"
+                    : strlen(ssid) > 32 || (pass && strlen(pass) > 63) ? "network name or password too long" : NULL;
+    if (bad) {
         cJSON_Delete(j);
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "network name or password too long");
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, bad);
     }
     wifi_config_t c = { 0 };
     strlcpy((char *)c.sta.ssid, ssid, sizeof c.sta.ssid);
@@ -239,11 +247,15 @@ static esp_err_t wifi_post(httpd_req_t *req)
     strlcpy(s_info.ssid, ssid, sizeof s_info.ssid);
     portEXIT_CRITICAL(&s_lock);
     cJSON_Delete(j);
-    s_tries = 0;
-    esp_wifi_disconnect();
-    esp_wifi_set_config(WIFI_IF_STA, &c);
+    /* If the station is connected or trying, disconnect: its DISCONNECTED event starts the
+     * new attempt (and must not count as a failed try). Otherwise connect right away. */
+    net_state_t prev = state();
+    bool busy = prev == NET_READY || prev == NET_CONNECTING;
+    s_tries = busy ? -1 : 0;
     set_state(NET_CONNECTING, NULL);
-    esp_wifi_connect();
+    esp_wifi_set_config(WIFI_IF_STA, &c);
+    if (busy) esp_wifi_disconnect();
+    else esp_wifi_connect();
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
@@ -256,7 +268,16 @@ static esp_err_t settings_post(httpd_req_t *req)
     settings_t s = settings_get();
     const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(j, "name"));
     cJSON *h = cJSON_GetObjectItem(j, "haptics"), *sl = cJSON_GetObjectItem(j, "sleep_s");
-    if (name) strlcpy(s.name, name, sizeof s.name);
+    if (name) {
+        strlcpy(s.name, name, sizeof s.name);
+        size_t n = strlen(s.name), k = n;              /* don't end in half a UTF-8 character */
+        while (k && ((unsigned char)s.name[k - 1] & 0xC0) == 0x80) k--;
+        if (k && ((unsigned char)s.name[k - 1] & 0x80)) {
+            unsigned char lead = (unsigned char)s.name[k - 1];
+            size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+            if (n - (k - 1) < need) s.name[k - 1] = 0;
+        }
+    }
     if (cJSON_IsBool(h)) s.haptics = cJSON_IsTrue(h);
     if (cJSON_IsNumber(sl)) s.sleep_s = (uint16_t)MAX(0, MIN(3600, sl->valueint));
     cJSON_Delete(j);
@@ -336,9 +357,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(url, sizeof url, "http://" IPSTR "/?t=%s", IP2STR(&e->ip_info.ip), s_token);
         net_info_t ni;
         netcfg_get(&ni);
+        wifi_config_t c;
         nvs_handle_t h;
-        if (nvs_open("net", NVS_READWRITE, &h) == ESP_OK) {   /* it worked: remember it */
-            nvs_set_str(h, "ssid", ni.ssid);
+        if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && nvs_open("net", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_str(h, "ssid", (char *)c.sta.ssid);     /* it worked: remember it */
+            nvs_set_str(h, "pass", (char *)c.sta.password);
             nvs_commit(h);
             nvs_close(h);
         }
@@ -378,7 +401,8 @@ static esp_err_t init_once(void)
     esp_netif_create_default_wifi_sta();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     if ((e = esp_wifi_init(&cfg)) != ESP_OK) return e;
-    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+    /* RAM: a network typed on the page is kept (saved_wifi) only once it worked */
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
     const esp_timer_create_args_t idle = { .callback = idle_check, .name = "net_idle" };
@@ -412,8 +436,14 @@ esp_err_t netcfg_start(bool setup)
     s_last_req_us = esp_timer_get_time();
     s_tries = 0;
 
-    char ssid[33] = "";
-    bool have = saved_ssid(ssid, sizeof ssid);
+    char ssid[33] = "", pass[65] = "";
+    bool have = saved_wifi(ssid, pass);
+    if (have) {
+        wifi_config_t c = { 0 };
+        strlcpy((char *)c.sta.ssid, ssid, sizeof c.sta.ssid);
+        strlcpy((char *)c.sta.password, pass, sizeof c.sta.password);
+        esp_wifi_set_config(WIFI_IF_STA, &c);
+    }
     portENTER_CRITICAL(&s_lock);
     strlcpy(s_info.ssid, ssid, sizeof s_info.ssid);
     portEXIT_CRITICAL(&s_lock);
