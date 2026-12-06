@@ -55,6 +55,7 @@
   .bar > div { height: 100%; width: 0; background: var(--ok); transition: width .1s; }
   .bar-legend { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
   #graph { width: 100%; height: 90px; display: block; }
+  label.toggle { border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; margin: 0; }
   label.row { display: flex; align-items: center; gap: 8px; margin: 4px 0; cursor: pointer; }
   .note { color: var(--muted); font-size: 12.5px; margin: 0; }
   .note + .note { margin-top: 6px; }
@@ -72,12 +73,17 @@
       </div>
     </div>
     <div class="hint">
-      Turn: drag the ring, scroll, or <kbd>←</kbd> <kbd>→</kbd> · Tap the screen: haptics on/off ·
-      Hold the screen: full-screen stress test
+      Turn: drag the ring, scroll, or <kbd>←</kbd> <kbd>→</kbd> · Tap the screen: pick a device ·
+      Hold the screen: settings (Wi-Fi &amp; setup, USB drive, haptics, stress test)
     </div>
     <div class="btns">
+      <label class="row toggle" title="The ESPHome Bluetooth proxy connects; a fake Home Assistant with five devices answers">
+        <input type="checkbox" id="ha"> Home Assistant via proxy</label>
       <button id="spin">Spin to the end stop</button>
-      <button id="hold">Hold (stress test)</button>
+      <button id="hold">Hold (settings)</button>
+      <button id="stress">Stress test</button>
+      <button id="welcome" title="The first-boot setup screen">Wi-Fi setup</button>
+      <button id="phone" title="On the setup page: pick the network and Connect" disabled>Phone: save Wi-Fi</button>
       <button id="usb" title="What a settings button calls: ui_open_usb_drive()">USB drive</button>
       <button id="eject" title="The computer ejects the drive" disabled>Eject on computer</button>
       <select id="batt" title="Battery label (main.c update_battery)">
@@ -94,8 +100,9 @@
   <div class="panel">
     <div>
       <h1>knob_starter · LVGL 9.6 preview</h1>
-      <p class="sub">The firmware's <code>ui.c</code> compiled to WebAssembly with the device's LVGL settings:
-        RGB565, 1/10-screen draw buffers, even-aligned areas, 16 ms refresh.</p>
+      <p class="sub">The firmware's <code>ui.c</code>, <code>app.c</code> and <code>targets.c</code> compiled to
+        WebAssembly with the device's LVGL settings: RGB565, 1/10-screen draw buffers, even-aligned areas,
+        16 ms refresh. Bluetooth, Home Assistant, Wi-Fi and USB are simulated.</p>
     </div>
 
     <div class="card">
@@ -130,7 +137,7 @@
     <div class="card">
       <h2>Device calibration</h2>
       <p class="note">Build the firmware with <code>BOARD_PROFILE 1</code>, use the knob for a minute
-        (hold the screen for the stress test too), copy <code>profile/pNNNN.csv</code> off the SD card
+        (and run hold → Stress test), copy <code>profile/pNNNN.csv</code> off the SD card
         with USB drive mode and load it here. The estimate then uses the device's measured render
         and bus times instead of the bus-only model.</p>
       <div class="row" style="margin-top:10px; gap:8px; display:flex; flex-wrap:wrap">
@@ -494,12 +501,20 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     $('calInfo').textContent = calText(CAL);
     $('calReset').disabled = true;
   };
-  $('hold').onclick = () => { X.touch(180, 180, 1); setTimeout(() => X.touch(180, 180, 0), 600); };
+  const press = (x, y, ms) => new Promise(r => { X.touch(x, y, 1); setTimeout(() => { X.touch(x, y, 0); setTimeout(r, 120); }, ms); });
+  $('hold').onclick = () => press(180, 180, 600);
+  /* settings opens on a long press; "Stress test" is its fourth button */
+  $('stress').onclick = async () => { await press(180, 180, 600); await press(180, 232, 60); };
+  let spinDir = 1;
   $('spin').onclick = () => {
-    const dir = X.value() >= 50 ? -1 : 1;
+    const dir = spinDir; spinDir = -spinDir;
     let i = 0;
-    const id = setInterval(() => { detent(dir); if (++i >= 40) clearInterval(id); }, 20);
+    const id = setInterval(() => { detent(dir); if (++i >= 60) clearInterval(id); }, 20);
   };
+  $('ha').onchange = e => X.ha_connect(e.target.checked ? 1 : 0);
+  $('welcome').onclick = () => X.welcome();
+  $('phone').onclick = () => X.net_phone_save();
+  setInterval(() => { const n = X.net_state(); $('phone').disabled = !(n === 2 || n === 3 || n === 6); }, 200);
   $('usb').onclick = () => X.usb_open();
   $('eject').onclick = () => X.usb_eject();
   setInterval(() => { $('eject').disabled = X.usb_state() !== 3; }, 200);   /* 3 = USBDISK_CONNECTED */

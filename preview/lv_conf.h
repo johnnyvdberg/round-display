@@ -31,4 +31,6 @@
 #define LV_FONT_MONTSERRAT_16   1
 #define LV_FONT_MONTSERRAT_48   1
 
+#define LV_USE_QRCODE           1       /* = CONFIG_LV_USE_QRCODE (Wi-Fi setup screen) */
+
 #endif /*LV_CONF_H*/

@@ -6,9 +6,26 @@
 #include <stdio.h>
 #include <stdint.h>
 
-void *memcpy(void *d, const void *s, size_t n) { return __builtin_memcpy(d, s, n); }
-void *memmove(void *d, const void *s, size_t n) { return __builtin_memmove(d, s, n); }
-void *memset(void *d, int c, size_t n) { return __builtin_memset(d, c, n); }
+/* Plain loops: __builtin_memcpy & co. compile back into calls to these very functions. */
+void *memcpy(void *d, const void *s, size_t n)
+{
+    unsigned char *o = d; const unsigned char *i = s;
+    while (n--) *o++ = *i++;
+    return d;
+}
+void *memmove(void *d, const void *s, size_t n)
+{
+    unsigned char *o = d; const unsigned char *i = s;
+    if (o < i) while (n--) *o++ = *i++;
+    else { o += n; i += n; while (n--) *--o = *--i; }
+    return d;
+}
+void *memset(void *d, int c, size_t n)
+{
+    unsigned char *o = d;
+    while (n--) *o++ = (unsigned char)c;
+    return d;
+}
 
 int memcmp(const void *a, const void *b, size_t n)
 {
@@ -98,3 +115,22 @@ float sinf(float x)
 }
 float cosf(float x) { return sinf(x + (float)M_PI / 2); }
 long lroundf(float x) { return (long)(x < 0 ? x - 0.5f : x + 0.5f); }
+
+char *strncat(char *d, const char *s, size_t n)
+{
+    char *p = d + strlen(d);
+    while (n-- && *s) *p++ = *s++;
+    *p = 0;
+    return d;
+}
+
+/* app.c formats its messages with snprintf; LVGL's formatter does the work */
+int lv_vsnprintf(char *buffer, size_t count, const char *format, va_list va);
+int snprintf(char *buf, size_t n, const char *fmt, ...)
+{
+    va_list va;
+    va_start(va, fmt);
+    int r = lv_vsnprintf(buf, n, fmt, va);
+    va_end(va);
+    return r;
+}

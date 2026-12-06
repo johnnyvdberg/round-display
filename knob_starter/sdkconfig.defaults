@@ -22,6 +22,26 @@ CONFIG_LV_COLOR_FORMAT_RGB565_SWAPPED=y
 CONFIG_LV_USE_CLIB_MALLOC=y
 CONFIG_LV_USE_CLIB_STRING=y
 CONFIG_LV_DEF_REFR_PERIOD=16
-CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM=y
+# LV_ATTRIBUTE_FAST_MEM_USE_IRAM stays off: in 9.6 it puts ~110 KB of LVGL into IRAM, which
+# with Bluetooth and Wi-Fi no longer links (and costs that much internal RAM). The drawing
+# loops run from the 32 KB instruction cache instead; BOARD_PROFILE shows the effect.
 CONFIG_LV_FONT_MONTSERRAT_16=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+CONFIG_LV_USE_QRCODE=y
+
+# Bluetooth LE peripheral for the Home Assistant link (link.c): NimBLE, one connection
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=n
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+
+# Wi-Fi for the setup page (netcfg.c): buffers in PSRAM, room for phone request headers
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+# Wi-Fi only serves the setup page: its code runs from flash, which saves IRAM and RAM
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_LWIP_IRAM_OPTIMIZATION=n

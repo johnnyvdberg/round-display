@@ -1,0 +1,167 @@
+#include "targets.h"
+#include <string.h>
+
+static target_t s_t[TARGETS_MAX];
+static int s_count;
+static bool s_from_ha;
+
+static void set_default(target_t *t, const char *name)
+{
+    memset(t, 0, sizeof *t);
+    strncpy(t->name, name, TARGET_NAME_MAX);
+    strcpy(t->unit, "%");
+    t->min = 0; t->max = 1000; t->step = 10;
+    t->actual = -1;
+}
+
+void targets_demo(void)
+{
+    s_count = 1;
+    s_from_ha = false;
+    set_default(&s_t[0], "Demo");
+    s_t[0].actual = 0;
+}
+
+bool targets_from_ha(void) { return s_from_ha; }
+int targets_count(void) { return s_count; }
+target_t *targets_get(int slot) { return slot >= 0 && slot < s_count ? &s_t[slot] : NULL; }
+
+int target_steps(const target_t *t) { return (t->max - t->min) / t->step; }
+int target_value(const target_t *t, int index) { return t->min + index * t->step; }
+
+int target_index(const target_t *t, int tenths)
+{
+    if (tenths <= t->min) return 0;
+    int i = (tenths - t->min + t->step / 2) / t->step;
+    int n = target_steps(t);
+    return i > n ? n : i;
+}
+
+/* integer formatting only: the preview has no printf with floats */
+static size_t put_tenths(int v, bool decimals, char *buf, size_t n)
+{
+    char tmp[16];
+    int len = 0;
+    bool neg = v < 0;
+    unsigned u = neg ? (unsigned)-v : (unsigned)v;
+    if (!decimals) u = (u + 5) / 10 * 10;
+    if (decimals) { tmp[len++] = (char)('0' + u % 10); tmp[len++] = '.'; }
+    u /= 10;
+    do { tmp[len++] = (char)('0' + u % 10); u /= 10; } while (u);
+    if (neg) tmp[len++] = '-';
+    size_t o = 0;
+    while (len && o + 1 < n) buf[o++] = tmp[--len];
+    buf[o] = 0;
+    return o;
+}
+
+void target_format(const target_t *t, int index, bool with_unit, char *buf, size_t n)
+{
+    if (!n) return;
+    size_t o = put_tenths(target_value(t, index), t->step % 10 != 0, buf, n);
+    if (with_unit) strncat(buf + o, t->unit, n - o - 1);
+}
+
+/* ------------------------------------------------------------- parsing ---- */
+static void skip_ws(const char **p) { while (**p == ' ') (*p)++; }
+
+static bool parse_int(const char **p, int *out)
+{
+    skip_ws(p);
+    bool neg = **p == '-';
+    if (neg) (*p)++;
+    if (**p < '0' || **p > '9') return false;
+    long v = 0;
+    while (**p >= '0' && **p <= '9') { if (v < 100000000) v = v * 10 + (**p - '0'); (*p)++; }
+    *out = (int)(neg ? -v : v);
+    return true;
+}
+
+/* "21.5", "-3", "42.25" -> tenths, rounded */
+static bool parse_tenths(const char **p, int *out)
+{
+    skip_ws(p);
+    bool neg = **p == '-';
+    if (neg) (*p)++;
+    if ((**p < '0' || **p > '9') && **p != '.') return false;
+    long v = 0;
+    while (**p >= '0' && **p <= '9') { if (v < 10000000) v = v * 10 + (**p - '0'); (*p)++; }
+    v *= 10;
+    if (**p == '.') {
+        (*p)++;
+        if (**p >= '0' && **p <= '9') { v += **p - '0'; (*p)++; }
+        if (**p >= '5' && **p <= '9') v++;              /* round on the second decimal */
+        while (**p >= '0' && **p <= '9') (*p)++;
+    }
+    *out = (int)(neg ? -v : v);
+    return true;
+}
+
+static size_t word(const char **p, char *out, size_t n)
+{
+    skip_ws(p);
+    size_t o = 0;
+    while (**p && **p != ' ') { if (o + 1 < n) out[o++] = **p; (*p)++; }
+    out[o] = 0;
+    return o;
+}
+
+/* copy at most max bytes without cutting a UTF-8 sequence */
+static void copy_utf8(char *dst, const char *src, size_t max)
+{
+    size_t n = strlen(src);
+    if (n > max) {
+        n = max;
+        while (n && ((unsigned char)src[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+tgt_change_t targets_apply(const char *line, int *slot)
+{
+    const char *p = line + 1;
+    int i = 0;
+    *slot = -1;
+    switch (line[0]) {
+    case 'L': {
+        int n;
+        if (!parse_int(&p, &n) || n < 0) return TGT_NONE;
+        if (n > TARGETS_MAX) n = TARGETS_MAX;
+        for (int k = 0; k < n; k++) set_default(&s_t[k], "...");
+        s_count = n;
+        s_from_ha = true;
+        if (n == 0) targets_demo();            /* nothing picked in Home Assistant yet */
+        return TGT_LIST;
+    }
+    case 'D': {
+        int mn, mx, st;
+        char unit[16];
+        if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;
+        if (!parse_tenths(&p, &mn) || !parse_tenths(&p, &mx) || !parse_tenths(&p, &st)) return TGT_NONE;
+        word(&p, unit, sizeof unit);
+        skip_ws(&p);
+        target_t *t = &s_t[i];
+        if (mx <= mn) mx = mn + 10;
+        if (st <= 0) st = 10;
+        if ((mx - mn) / st > TARGET_STEPS_MAX) st = (mx - mn + TARGET_STEPS_MAX - 1) / TARGET_STEPS_MAX;
+        t->min = mn; t->max = mx; t->step = st;
+        copy_utf8(t->unit, strcmp(unit, "-") ? unit : "", sizeof t->unit - 1);
+        copy_utf8(t->name, *p ? p : "?", TARGET_NAME_MAX);
+        if (t->actual > target_steps(t)) t->actual = -1;
+        *slot = i;
+        return TGT_DEF;
+    }
+    case 'S': {
+        int v;
+        if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;
+        target_t *t = &s_t[i];
+        skip_ws(&p);
+        t->actual = parse_tenths(&p, &v) ? target_index(t, v) : -1;
+        *slot = i;
+        return TGT_STATE;
+    }
+    default:
+        return TGT_NONE;
+    }
+}

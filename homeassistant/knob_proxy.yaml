@@ -1,0 +1,63 @@
+# Round knob <-> Home Assistant relay, for an ESPHome Bluetooth proxy.
+#
+# The knob is a Bluetooth LE device. This package makes your proxy keep a connection to it and
+# pass messages both ways: knob turns become "esphome.knob_command" events, and Home
+# Assistant sends device names and states back with the "<proxy>_<knob_id>_send" action.
+# The automation blueprint (knob_blueprint.yaml) does the Home Assistant side.
+#
+# In the proxy's YAML (it must use the esp-idf framework, as Bluetooth proxies do):
+#
+#   packages:
+#     knob: !include
+#       file: knob_proxy.yaml
+#       vars:
+#         knob_mac: "AA:BB:CC:DD:EE:FF"   # from the knob's setup page
+#         knob_id: knob                   # one per knob: knob, knob_kitchen, ...
+#
+# Then in Home Assistant: Settings > Devices > ESPHome > the proxy > Configure, and switch on
+# "Allow the device to perform Home Assistant actions" (needed for the events).
+#
+# The connection uses one of the proxy's connection slots (3 by default), shared with the
+# active Bluetooth devices Home Assistant connects to through it.
+
+substitutions:
+  knob_mac: "AA:BB:CC:DD:EE:FF"
+  knob_id: knob
+
+esp32_ble_tracker:
+
+ble_client:
+  - mac_address: ${knob_mac}
+    id: ${knob_id}_ble
+
+text_sensor:
+  - platform: ble_client
+    ble_client_id: ${knob_id}_ble
+    id: ${knob_id}_command
+    name: "${knob_id} command"
+    internal: true
+    service_uuid: a988a8ea-ea25-4f5c-a89e-c591c9246a80
+    characteristic_uuid: a988a8ea-ea25-4f5c-a89e-c591c9246a81
+    notify: true
+    on_value:
+      - if:
+          condition:
+            lambda: 'return !x.empty();'
+          then:
+            - homeassistant.event:
+                event: esphome.knob_command
+                data:
+                  knob: ${knob_id}
+                  payload: !lambda 'return x;'
+
+api:
+  actions:
+    - action: ${knob_id}_send
+      variables:
+        msg: string
+      then:
+        - ble_client.ble_write:
+            id: ${knob_id}_ble
+            service_uuid: a988a8ea-ea25-4f5c-a89e-c591c9246a80
+            characteristic_uuid: a988a8ea-ea25-4f5c-a89e-c591c9246a82
+            value: !lambda 'return std::vector<uint8_t>(msg.begin(), msg.end());'

@@ -1,8 +1,10 @@
 /*
- * knob_starter — minimal, structured base for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8.
+ * knob_starter — base firmware for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8.
  *
- *   knob  ->  queue  ->  app task  ->  haptic tick (DRV2605)  +  LVGL dial update
- *   touch ->  LVGL   ->  tap toggles haptics
+ *   knob   ->  queue  ->  app task (app.c)  ->  haptic tick + dial + "set" to Home Assistant
+ *   touch  ->  LVGL   ->  tap: pick a device   hold: settings
+ *   Home Assistant  <->  ESPHome Bluetooth proxy  <->  link.c (BLE)  <->  app.c
+ *   Wi-Fi only while the setup screen is open (netcfg.c, QR codes)
  *
  * The classic ESP32 co-processor is left alone: its Bluetooth speaker / BLE remote firmware
  * keeps running, and the UART link pins (39/40) are reserved in board_config.h.
@@ -23,64 +25,76 @@
 #include "sdcard.h"
 #include "usbdisk.h"
 #include "profile.h"
+#include "app.h"
+#include "link.h"
+#include "netcfg.h"
+#include "settings.h"
 #include "nvs_flash.h"
 #include "esp_timer.h"
 #include "lvgl.h"
 
 static const char *TAG = "app";
 
-/* Acceleration: fast spins move the value faster. Tune to taste. */
-static int accel(uint32_t dt_ms)
+/* ------------------------------------------------- app.c platform hooks ---- */
+uint32_t plat_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+bool plat_lock(void) { return display_lock(50); }
+void plat_unlock(void) { display_unlock(); }
+
+void plat_haptic(plat_haptic_t h)
 {
-    if (dt_ms < 12) return 4;
-    if (dt_ms < 30) return 2;
-    return 1;
-}
-
-static void on_tap(void)                       /* runs in the LVGL task, lock already held */
-{
-    bool on = !haptic_enabled();
-    haptic_set_enabled(on);
-    if (on) haptic_play(HAPTIC_SOFT_BUMP);
-    ui_set_status(on ? "haptics on" : "haptics off");
-}
-
-/* Demo stand-in for the thing the knob controls (a light, a fan...): its actual value follows
- * the commanded one at a fixed rate, so the dial shows both (bright = reached, dim = asked for).
- * Replace with the value your device reports: call ui_set_actual() when it changes. */
-#define DEMO_FOLLOW_MS_PER_UNIT 60
-
-static void demo_follow(int value, int *actual)
-{
-    static int64_t last_us;
-    int64_t now = esp_timer_get_time();
-    if (*actual == value) { last_us = now; return; }
-    if (now - last_us < DEMO_FOLLOW_MS_PER_UNIT * 1000) return;
-    last_us = now;
-    *actual += value > *actual ? 1 : -1;
-    if (display_lock(20)) { ui_set_actual(*actual); display_unlock(); }
-}
-
-static void apply_step(const knob_event_t *ev, int *value, bool *at_limit)
-{
-    int next = *value + ev->delta * accel(ev->dt_ms);
-    if (next < UI_MIN) next = UI_MIN;
-    if (next > UI_MAX) next = UI_MAX;
-
-    if (next == *value) {
-        /* Pushing against an end stop: one distinct bump, not one per detent. */
-        if (!*at_limit) {
-            haptic_play(HAPTIC_SHORT_DOUBLE);
-            audio_beep(440, 60, 20);           /* no-op unless BOARD_REV_S3_I2S */
-            *at_limit = true;
-            if (display_lock(50)) { ui_flash_limit(); display_unlock(); }
-        }
-        return;
+    switch (h) {
+    case PLAT_TICK:      haptic_play(HAPTIC_SHARP_TICK); break;
+    case PLAT_TICK_FAST: haptic_play(HAPTIC_SHARP_TICK_60); break;
+    case PLAT_SELECT:    haptic_play(HAPTIC_SOFT_BUMP); break;
+    case PLAT_LIMIT:
+        haptic_play(HAPTIC_SHORT_DOUBLE);
+        audio_beep(440, 60, 20);               /* no-op unless BOARD_REV_S3_I2S */
+        break;
     }
-    *at_limit = false;
-    *value = next;
-    haptic_play(ev->dt_ms < 30 ? HAPTIC_SHARP_TICK_60 : HAPTIC_SHARP_TICK);
-    if (display_lock(50)) { ui_set_value(*value); display_unlock(); }
+}
+
+/* ------------------------------------------------------ ui.c callbacks ---- */
+/* These run in the LVGL task with the display lock held. */
+static bool toggle_haptics(void)
+{
+    settings_t s = settings_get();
+    s.haptics = !s.haptics;
+    settings_put(&s);                          /* applied by the app task (apply_settings) */
+    haptic_set_enabled(s.haptics);
+    if (s.haptics) haptic_play(HAPTIC_SOFT_BUMP);
+    return s.haptics;
+}
+
+static bool haptics_on(void) { return haptic_enabled(); }
+
+static void welcome_done(void)
+{
+    settings_t s = settings_get();
+    if (!s.onboarded) { s.onboarded = true; settings_put(&s); }
+}
+
+static const ui_cb_t s_ui_cb = {
+    .on_tap = app_open_picker,
+    .on_select = app_select,
+    .toggle_haptics = toggle_haptics,
+    .haptics_on = haptics_on,
+    .on_welcome_done = welcome_done,
+};
+
+/* Settings changed on the setup page (or here): apply them in the app task. */
+static void apply_settings(void)
+{
+    uint32_t c = settings_take_changes();
+    if (!c) return;
+    settings_t s = settings_get();
+    if (c & SET_CHG_HAPTICS) haptic_set_enabled(s.haptics);
+    if (c & SET_CHG_NAME) link_set_name(s.name);
+    if (c & SET_REQ_FORGET) link_forget();
+    if (c & SET_REQ_REBOOT) {
+        ESP_LOGI(TAG, "restart requested from the setup page");
+        vTaskDelay(pdMS_TO_TICKS(300));        /* let the HTTP answer go out */
+        esp_restart();
+    }
 }
 
 #if BOARD_SHOW_FPS
@@ -152,23 +166,25 @@ static void update_battery(void)
 static void app_task(void *arg)
 {
     QueueHandle_t q = knob_queue();
-    int value = UI_MIN, actual = UI_MIN;
-    bool at_limit = false;
     int64_t last_knob_us = esp_timer_get_time();
+    app_init();
     for (;;) {
         knob_event_t ev;
-        /* 10 ms while the demo value is moving on screen, so it moves smoothly; else 100 ms. */
-        bool moving = actual != value && !display_is_asleep();
-        bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(moving ? 10 : 100)) == pdTRUE;
+        /* 10 ms while something moves on screen or waits to be sent, so it is smooth; else 100 ms. */
+        bool busy = app_busy() && !display_is_asleep();
+        bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(busy ? 10 : 100)) == pdTRUE;
         usbdisk_service();                     /* USB drive mode switch-over, if requested */
         update_battery();
         profile_service();                     /* BOARD_PROFILE: CSV to the SD card */
+        apply_settings();
+        app_tick();                            /* Home Assistant traffic, also while asleep */
 
         if (display_is_asleep()) {
             uint16_t x, y;
             if ((got || touch_read(&x, &y)) && !battery_get().critical) {
                 /* The first detent or touch only wakes the screen; it doesn't change the value. */
                 display_wake();
+                link_set_awake(true);
                 s_asleep_since_us = 0;
                 haptic_play(HAPTIC_SOFT_BUMP);
                 last_knob_us = esp_timer_get_time();
@@ -178,24 +194,29 @@ static void app_task(void *arg)
         }
         if (got) {
             last_knob_us = esp_timer_get_time();
-            apply_step(&ev, &value, &at_limit);
+            app_knob(ev.delta, ev.dt_ms);
         }
-        demo_follow(value, &actual);
 #if BOARD_SHOW_FPS
         update_fps();
 #endif
-#if BOARD_DISPLAY_SLEEP_S > 0
+        uint32_t sleep_s = settings_get().sleep_s;
+        if (sleep_s == 0) continue;
         uint32_t touch_idle_ms = 0;
-        bool animating = false;
+        bool keep_on = false;
         if (display_lock(20)) {
             touch_idle_ms = lv_display_get_inactive_time(lv_display_get_default());
-            animating = ui_stress_running();
+            keep_on = ui_stress_running();
             display_unlock();
         }
+        net_info_t ni;
+        netcfg_get(&ni);
+        keep_on |= ni.state != NET_OFF;        /* the setup QR code stays up */
         uint32_t knob_idle_ms = (uint32_t)((esp_timer_get_time() - last_knob_us) / 1000);
         uint32_t idle = knob_idle_ms < touch_idle_ms ? knob_idle_ms : touch_idle_ms;
-        if (!animating && idle > BOARD_DISPLAY_SLEEP_S * 1000u) sleep_display();
-#endif
+        if (!keep_on && idle > sleep_s * 1000u) {
+            sleep_display();
+            link_set_awake(false);
+        }
     }
 }
 
@@ -231,11 +252,17 @@ void app_main(void)
     ESP_ERROR_CHECK(display_start());
     ESP_ERROR_CHECK(knob_start());
 
+    settings_load();
+    settings_t set = settings_get();
+    haptic_set_enabled(set.haptics);
+    if (link_start(set.name) != ESP_OK) ESP_LOGW(TAG, "Bluetooth did not start");
+
     if (display_lock(-1)) {
-        ui_create(on_tap);
-        ui_set_status(haptic_ready() ? "tap: haptics  hold: stress test" : "no haptic driver");
+        ui_create(&s_ui_cb);
+        ui_set_status(haptic_ready() ? "tap: devices  hold: settings" : "no haptic driver");
+        if (!set.onboarded) ui_open_network(true);   /* first boot: Wi-Fi setup QR code */
         display_unlock();
     }
     display_show(255);                         /* no power-up noise flash */
-    xTaskCreate(app_task, "app", 4096, NULL, 4, NULL);
+    xTaskCreate(app_task, "app", 6144, NULL, 4, NULL);
 }

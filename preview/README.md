@@ -1,6 +1,6 @@
 # LVGL preview in the browser
 
-`knob_starter`'s real UI (`knob_starter/main/ui.c`) running on LVGL 9.6 in WebAssembly, with a
+`knob_starter`'s real UI and app logic (`ui.c`, `app.c`, `targets.c`) running on LVGL 9.6 in WebAssembly, with a
 model of what each frame costs on the ESP32-S3 so you can check a UI change against **60 fps**
 before you flash it.
 
@@ -9,7 +9,11 @@ Open `web/index.html` over HTTP (`python3 -m http.server` in `web/`), or open
 
 - **Turn the knob:** drag the bezel ring, scroll, or use the arrow keys. Same acceleration, end stops
   and limit flash as `main.c`.
-- **Touch:** tap the screen (haptics on/off), hold it (full-screen stress test).
+- **Touch:** tap the screen to pick a device, or hold it for settings (Wi-Fi & setup, USB drive,
+  haptics, stress test).
+- **Home Assistant via proxy:** connects a simulated Home Assistant with five devices (lights, a
+  thermostat, a blind and a speaker) that move at their own pace, so both dial values show.
+- **Wi-Fi setup:** the first-boot QR screens. *Phone: save Wi-Fi* does what the setup page does.
 - **Redrawn areas** flash pink: what LVGL invalidated and the device would send over QSPI.
 
 ## Same rendering as the device

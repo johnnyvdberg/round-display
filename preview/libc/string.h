@@ -14,3 +14,4 @@ char  *strcat(char *d, const char *s);
 char  *strchr(const char *s, int c);
 char  *strrchr(const char *s, int c);
 char  *strstr(const char *h, const char *n);
+char  *strncat(char *d, const char *s, size_t n);

@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knob setup</title>
+<style>
+  :root { --bg: #0c0d0f; --panel: #16181b; --line: #2a2d31; --text: #e8eaed; --muted: #9aa0a6;
+          --accent: #3da5ff; --ok: #3ecf8e; --bad: #ff5a4f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 18px 14px 40px; }
+  h1 { font-size: 22px; margin: 4px 0 2px; }
+  h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+  .sub, .note { color: var(--muted); font-size: 13.5px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 14px; }
+  label { display: block; margin: 10px 0 4px; font-size: 13.5px; color: var(--muted); }
+  input, select, textarea { width: 100%; background: #0f1113; color: var(--text); border: 1px solid var(--line);
+          border-radius: 8px; padding: 10px; font: inherit; }
+  textarea { font: 12px/1.4 ui-monospace, monospace; height: 170px; resize: vertical; }
+  .check { display: flex; gap: 10px; align-items: center; margin-top: 12px; color: var(--text); }
+  .check input { width: auto; }
+  button, .btn { display: inline-block; background: var(--accent); color: #04121f; border: 0; border-radius: 999px;
+          padding: 10px 18px; font: 600 15px system-ui, sans-serif; margin-top: 12px; cursor: pointer; text-decoration: none; }
+  button.quiet, .btn.quiet { background: #23272c; color: var(--text); }
+  button.danger { background: #3a1d1b; color: #ffb4ae; }
+  button:disabled { opacity: .5; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .msg { margin-top: 10px; font-size: 14px; }
+  .msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); }
+  ol { padding-left: 20px; margin: 6px 0; } li { margin: 8px 0; }
+  code { background: #0f1113; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.on { background: var(--ok); }
+  a { color: var(--accent); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Knob setup</h1>
+  <div class="sub" id="sub">Loading…</div>
+
+  <section class="card" id="wifiCard">
+    <h2>Wi-Fi</h2>
+    <p class="note" id="wifiNote">The knob uses Wi-Fi only for this page. It controls your devices over Bluetooth.</p>
+    <label for="ssid">Network</label>
+    <div class="row">
+      <select id="ssidList" style="flex:1"><option value="">Tap Scan…</option></select>
+      <button class="quiet" id="scan" type="button" style="margin-top:0">Scan</button>
+    </div>
+    <input id="ssid" placeholder="or type the network name" autocomplete="off" style="margin-top:8px">
+    <label for="pass">Password</label>
+    <input id="pass" type="password" autocomplete="off">
+    <button id="join" type="button">Connect</button>
+    <div class="msg" id="wifiMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2>Knob</h2>
+    <label for="name">Name (Bluetooth)</label>
+    <input id="name" maxlength="24">
+    <label for="sleep">Screen off after</label>
+    <select id="sleep">
+      <option value="15">15 seconds</option><option value="30">30 seconds</option>
+      <option value="60">1 minute</option><option value="120">2 minutes</option>
+      <option value="300">5 minutes</option><option value="0">Never</option>
+    </select>
+    <label class="check"><input type="checkbox" id="haptics"> Haptic clicks</label>
+    <button id="save" type="button">Save</button>
+    <div class="msg" id="saveMsg"></div>
+  </section>
+
+  <section class="card" id="haCard">
+    <h2>Home Assistant</h2>
+    <p class="note"><span class="dot" id="bleDot"></span><span id="bleText">…</span></p>
+    <ol>
+      <li>Add the knob to your ESPHome <b>Bluetooth proxy</b>: save this as <code>knob_proxy.yaml</code> next to
+        the proxy's YAML, add the <code>packages:</code> lines from its top to the proxy's YAML, and install.
+        <label for="knobId">Knob id (one per knob)</label>
+        <input id="knobId" value="knob" maxlength="24">
+        <p class="note">Enter <code id="knobIdOut">knob</code> as the knob id in the blueprint too.</p>
+        <textarea id="proxyYaml" readonly></textarea>
+        <div class="row">
+          <button class="quiet" id="copyProxy" type="button">Copy</button>
+          <a class="btn quiet" id="dlProxy" download="knob_proxy.yaml">Download</a>
+        </div>
+      </li>
+      <li>In Home Assistant, open the proxy under Settings › Devices &amp; services › ESPHome › Configure and
+        switch on <b>Allow the device to perform Home Assistant actions</b>.</li>
+      <li>Import the automation blueprint, then create an automation from it: enter the proxy's name and
+        pick the devices, in the order you want them on the knob.
+        <div class="row">
+          <a class="btn" id="importBp" target="_blank" rel="noopener">Import blueprint</a>
+          <a class="btn quiet" href="/blueprint.yaml" download="knob_blueprint.yaml">Download</a>
+        </div>
+        <p class="note" id="importNote">Home Assistant fetches the blueprint from the knob, so keep this page open
+          until it is imported.</p>
+      </li>
+    </ol>
+    <button class="danger" id="forget" type="button">Forget the proxy</button>
+    <p class="note">The knob accepts only the first proxy that connects. Forget it to move the knob to another proxy.</p>
+    <div class="msg" id="haMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2>Device</h2>
+    <p class="note" id="build"></p>
+    <button class="quiet" id="reboot" type="button">Restart the knob</button>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+let token = q.get('t') || '';
+try { if (token) sessionStorage.setItem('t', token); else token = sessionStorage.getItem('t') || ''; } catch (e) {}
+let info = {}, proxyTemplate = '';
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: Object.assign({ 'X-Token': token }, body ? { 'Content-Type': 'application/json' } : {}),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) throw new Error((await r.text()) || ('HTTP ' + r.status));
+  return r.json();
+}
+function msg(id, text, cls) { const m = $(id); m.textContent = text; m.className = 'msg ' + (cls || ''); }
+
+function renderProxy() {
+  const id = ($('knobId').value.trim() || 'knob').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  const y = proxyTemplate
+    .replace(/knob_mac: "AA:BB:CC:DD:EE:FF"/g, `knob_mac: "${info.address || 'AA:BB:CC:DD:EE:FF'}"`)
+    .replace(/knob_id: knob\b/g, `knob_id: ${id}`);
+  $('proxyYaml').value = y;
+  $('knobIdOut').textContent = id;
+  $('dlProxy').href = 'data:text/yaml;charset=utf-8,' + encodeURIComponent(y);
+}
+
+async function load() {
+  try { info = await api('/api/info'); }
+  catch (e) { $('sub').textContent = e.message; return; }
+  $('title').textContent = info.setup ? 'Set up your knob' : info.name;
+  $('sub').textContent = info.setup
+    ? 'Connect the knob to your Wi-Fi first. It then shows a QR code for this page on your home network.'
+    : `Bluetooth address ${info.address} · Wi-Fi ${info.ssid || '–'}`;
+  if (!info.setup) $('wifiNote').textContent = `Saved network: ${info.ssid || 'none'}. Change it here, or with "New Wi-Fi" on the knob.`;
+  $('name').value = info.name;
+  $('haptics').checked = info.haptics;
+  $('sleep').value = String(info.sleep_s);
+  if (!$('sleep').value) $('sleep').value = '30';
+  $('bleDot').className = 'dot' + (info.ble_connected ? ' on' : '');
+  $('bleText').textContent = info.ble_connected ? 'Connected to Home Assistant through the proxy.'
+    : info.ble_paired ? 'Proxy remembered, not connected right now.' : 'No proxy has connected yet.';
+  $('build').textContent = 'Firmware built ' + info.build;
+  const bp = `${location.protocol}//${location.host}/blueprint.yaml`;
+  $('importBp').href = 'https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=' + encodeURIComponent(bp);
+  $('importBp').hidden = !!info.setup;
+  $('importNote').textContent = info.setup
+    ? 'Finish the Wi-Fi setup first: Home Assistant fetches the blueprint from the knob on your network. Or download it and add it to Home Assistant\'s blueprints/automation folder.'
+    : 'Home Assistant fetches the blueprint from the knob, so keep this page open until it is imported.';
+  try { proxyTemplate = await (await fetch('/proxy.yaml')).text(); renderProxy(); } catch (e) {}
+}
+
+$('knobId').oninput = renderProxy;
+
+$('scan').onclick = async () => {
+  $('scan').disabled = true; $('scan').textContent = 'Scanning…';
+  try {
+    const list = await api('/api/scan');
+    $('ssidList').innerHTML = '<option value="">Choose a network</option>' + list.map(n =>
+      `<option value="${n.ssid.replace(/"/g, '&quot;')}">${n.ssid.replace(/</g, '&lt;')} ${n.open ? '(open)' : ''} · ${n.rssi} dBm</option>`).join('');
+  } catch (e) { msg('wifiMsg', e.message, 'bad'); }
+  $('scan').disabled = false; $('scan').textContent = 'Scan';
+};
+$('ssidList').onchange = () => { if ($('ssidList').value) $('ssid').value = $('ssidList').value; };
+
+$('join').onclick = async () => {
+  const ssid = $('ssid').value.trim();
+  if (!ssid) { msg('wifiMsg', 'Pick or type a network.', 'bad'); return; }
+  $('join').disabled = true;
+  msg('wifiMsg', `Connecting to ${ssid}…`);
+  try {
+    await api('/api/wifi', { ssid, pass: $('pass').value });
+    for (let i = 0; i < 40; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      let s;
+      try { s = await api('/api/status'); } catch (e) { continue; }   /* the phone may hop networks */
+      if (s.state === 'ready') {
+        const w = $('wifiMsg');
+        w.className = 'msg ok';
+        w.innerHTML = `Connected to ${ssid.replace(/</g, '&lt;')}. ` +
+          (info.setup ? `Switch your phone back to your home Wi-Fi, then open <a href="${s.url}">${s.url.split('?')[0]}</a> (or scan the new QR code on the knob). The knob's own network closes in 2 minutes.`
+                      : 'Done.');
+        $('join').disabled = false;
+        return;
+      }
+      if (s.state === 'failed') { msg('wifiMsg', `Could not join ${ssid}: check the password and that it is a 2.4 GHz network.`, 'bad'); break; }
+    }
+  } catch (e) { msg('wifiMsg', e.message, 'bad'); }
+  $('join').disabled = false;
+};
+
+$('save').onclick = async () => {
+  try {
+    await api('/api/settings', { name: $('name').value.trim(), haptics: $('haptics').checked, sleep_s: +$('sleep').value });
+    msg('saveMsg', 'Saved.', 'ok');
+  } catch (e) { msg('saveMsg', e.message, 'bad'); }
+};
+
+$('copyProxy').onclick = async () => {
+  const t = $('proxyYaml');
+  try { await navigator.clipboard.writeText(t.value); }
+  catch (e) { t.select(); document.execCommand('copy'); }        /* http pages have no clipboard API */
+  msg('haMsg', 'Copied.', 'ok');
+};
+
+$('forget').onclick = async () => {
+  if (!confirm('Forget the proxy? The next proxy that connects is accepted.')) return;
+  try { await api('/api/forget', {}); msg('haMsg', 'Forgotten.', 'ok'); } catch (e) { msg('haMsg', e.message, 'bad'); }
+};
+
+$('reboot').onclick = async () => {
+  if (!confirm('Restart the knob? Wi-Fi stays off until you open Wi-Fi & setup again.')) return;
+  try { await api('/api/reboot', {}); document.body.innerHTML = '<main><h1>Restarting…</h1></main>'; } catch (e) {}
+};
+
+load();
+</script>
+</body>
+</html>

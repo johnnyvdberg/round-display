@@ -58,7 +58,7 @@
  * /sdcard/profile/pNNNN.csv once a second (profile.h). Copy the CSV off with USB drive mode and
  * load it in the web preview to calibrate its timing model. Costs a few us per cycle. */
 #define BOARD_PROFILE           0
-#define BOARD_DISPLAY_SLEEP_S   30      /* panel + backlight sleep after this many idle seconds;
+#define BOARD_DISPLAY_SLEEP_S   30      /* default screen timeout (the setup page changes it): panel + backlight sleep after this many idle seconds;
                                            0 = never. Wake: turn the knob or touch the screen */
 
 /* I2C bus shared by touch and haptic (5.1 kOhm pull-ups on board) */

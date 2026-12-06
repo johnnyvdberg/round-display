@@ -1,0 +1,156 @@
+blueprint:
+  name: Round knob (Bluetooth)
+  description: >-
+    Control the devices you pick here with a round knob (round-display, knob_starter firmware)
+    that talks to Home Assistant through an ESPHome Bluetooth proxy with knob_proxy.yaml.
+    Tap the knob to switch between the devices. Lights (brightness), covers (position),
+    fans (speed), media players (volume), climate (target temperature) and numbers.
+    Needs Home Assistant 2024.8 or later.
+  domain: automation
+  input:
+    proxy:
+      name: Bluetooth proxy
+      description: >-
+        The ESPHome name of the proxy that has knob_proxy.yaml (its "esphome: name:",
+        e.g. ble-proxy-kitchen).
+      selector:
+        text: {}
+    knob_id:
+      name: Knob id
+      description: The knob_id from knob_proxy.yaml.
+      default: knob
+      selector:
+        text: {}
+    targets:
+      name: Devices
+      description: In the order the knob shows them.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain:
+                - light
+                - cover
+                - fan
+                - media_player
+                - climate
+                - number
+                - input_number
+
+mode: queued
+max: 50
+max_exceeded: silent
+
+variables:
+  targets: !input targets
+  knob_id: !input knob_id
+  proxy: !input proxy
+  send_action: "esphome.{{ proxy | trim | lower | replace('-', '_') }}_{{ knob_id | trim }}_send"
+
+trigger:
+  - platform: event
+    event_type: esphome.knob_command
+    event_data:
+      knob: !input knob_id
+    id: command
+  - platform: state
+    entity_id: !input targets
+    id: state
+
+action:
+  - variables:
+      words: >-
+        {{ (trigger.event.data.payload | default('') | string).split(' ')
+           if trigger.id == 'command' else [] }}
+      verb: "{{ words[0] if words | count > 0 else '' }}"
+
+  - choose:
+      # ---- the knob was turned: "set <slot> <value>" ----
+      - conditions: "{{ verb == 'set' and words | count >= 3 and 0 <= (words[1] | int(-1)) < targets | count }}"
+        sequence:
+          - variables:
+              e: "{{ targets[words[1] | int] }}"
+              d: "{{ e.split('.')[0] }}"
+              v: "{{ words[2] | float(0) }}"
+          - choose:
+              - conditions: "{{ d == 'light' and v <= 0 }}"
+                sequence:
+                  - action: light.turn_off
+                    target: { entity_id: "{{ e }}" }
+              - conditions: "{{ d == 'light' }}"
+                sequence:
+                  - action: light.turn_on
+                    target: { entity_id: "{{ e }}" }
+                    data: { brightness_pct: "{{ v | round(0) | int }}" }
+              - conditions: "{{ d == 'cover' }}"
+                sequence:
+                  - action: cover.set_cover_position
+                    target: { entity_id: "{{ e }}" }
+                    data: { position: "{{ v | round(0) | int }}" }
+              - conditions: "{{ d == 'fan' }}"
+                sequence:
+                  - action: fan.set_percentage
+                    target: { entity_id: "{{ e }}" }
+                    data: { percentage: "{{ v | round(0) | int }}" }
+              - conditions: "{{ d == 'media_player' }}"
+                sequence:
+                  - action: media_player.volume_set
+                    target: { entity_id: "{{ e }}" }
+                    data: { volume_level: "{{ (v / 100) | round(2) }}" }
+              - conditions: "{{ d == 'climate' }}"
+                sequence:
+                  - action: climate.set_temperature
+                    target: { entity_id: "{{ e }}" }
+                    data: { temperature: "{{ v }}" }
+              - conditions: "{{ d in ['number', 'input_number'] }}"
+                sequence:
+                  - action: "{{ d }}.set_value"
+                    target: { entity_id: "{{ e }}" }
+                    data: { value: "{{ v }}" }
+
+      # ---- the knob (re)connected: "sync", or a device changed ----
+      - conditions: "{{ verb == 'sync' or trigger.id == 'state' }}"
+        sequence:
+          - if: "{{ verb == 'sync' }}"
+            then:
+              - action: "{{ send_action }}"
+                data: { msg: "L {{ targets | count }}" }
+          - repeat:
+              for_each: "{{ targets if verb == 'sync' else [trigger.entity_id] }}"
+              sequence:
+                - variables:
+                    e: "{{ repeat.item }}"
+                    i: "{{ targets.index(repeat.item) }}"
+                    d: "{{ repeat.item.split('.')[0] }}"
+                    st: "{{ states(repeat.item) }}"
+                    lo: >-
+                      {%- if d == 'climate' -%}{{ state_attr(e, 'min_temp') | float(7) }}
+                      {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'min') | float(0) }}
+                      {%- else -%}0{%- endif -%}
+                    hi: >-
+                      {%- if d == 'climate' -%}{{ state_attr(e, 'max_temp') | float(35) }}
+                      {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'max') | float(100) }}
+                      {%- else -%}100{%- endif -%}
+                    step: >-
+                      {%- if d == 'climate' -%}{{ state_attr(e, 'target_temp_step') | float(0.5) }}
+                      {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'step') | float(1) }}
+                      {%- else -%}1{%- endif -%}
+                    unit: >-
+                      {%- if d == 'climate' -%}°
+                      {%- elif d in ['number', 'input_number'] -%}{{ (state_attr(e, 'unit_of_measurement') or '-') | replace(' ', '') }}
+                      {%- else -%}%{%- endif -%}
+                    val: >-
+                      {%- if st in ['unavailable', 'unknown'] -%}-
+                      {%- elif d == 'light' -%}{{ ((state_attr(e, 'brightness') | float(255)) / 2.55) | round(0) | int if st == 'on' else 0 }}
+                      {%- elif d == 'cover' -%}{{ state_attr(e, 'current_position') | float(100 if st == 'open' else 0) | round(0) | int }}
+                      {%- elif d == 'fan' -%}{{ (state_attr(e, 'percentage') | float(100)) | round(0) | int if st == 'on' else 0 }}
+                      {%- elif d == 'media_player' -%}{{ ((state_attr(e, 'volume_level') | float(0)) * 100) | round(0) | int }}
+                      {%- elif d == 'climate' -%}{{ state_attr(e, 'temperature') | float('-') }}
+                      {%- else -%}{{ st | float('-') }}{%- endif -%}
+                    name: "{{ (state_attr(e, 'friendly_name') or e)[:24] | trim }}"
+                - if: "{{ verb == 'sync' }}"
+                  then:
+                    - action: "{{ send_action }}"
+                      data: { msg: "D {{ i }} {{ lo }} {{ hi }} {{ step }} {{ unit }} {{ name }}" }
+                - action: "{{ send_action }}"
+                  data: { msg: "S {{ i }} {{ val }}" }

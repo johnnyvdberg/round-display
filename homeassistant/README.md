@@ -1,0 +1,71 @@
+# Home Assistant
+
+The knob controls Home Assistant devices over **Bluetooth LE, through an ESPHome Bluetooth proxy**.
+Its Wi-Fi is off except while its setup screen is open. Tap the knob to switch between devices, and
+turn it to set the selected one.
+
+| file | goes to |
+|---|---|
+| `knob_proxy.yaml` | your ESPHome Bluetooth proxy (a `packages:` entry) |
+| `knob_blueprint.yaml` | Home Assistant, as an automation blueprint |
+
+The knob's setup page hands out both, with the knob's Bluetooth address already filled in.
+
+## Setup
+
+1. **Wi-Fi.** On first boot the knob shows a QR code. Scan it to join the knob's own Wi-Fi, and the
+   setup page opens. If it doesn't, scan the second QR code or open `http://192.168.4.1`. Pick your
+   network. Later, open the page again from *hold → Wi-Fi & setup*; the knob then shows a QR code
+   for `http://<its address>/?t=<one-time token>`.
+2. **Proxy.** Copy the proxy YAML from the page next to your proxy's config. Add the `packages:`
+   lines from its header to the proxy's YAML and install. Then, in Home Assistant, go to
+   *Settings → Devices & services → ESPHome → the proxy → Configure* and switch on
+   **Allow the device to perform Home Assistant actions**.
+3. **Blueprint.** On the setup page, use **Import blueprint**. Home Assistant fetches it from the
+   knob, so the page must be open. Or download it and put it in
+   `config/blueprints/automation/`. Create an automation from it:
+   - enter the proxy's ESPHome name (e.g. `ble-proxy-kitchen`);
+   - enter the knob id;
+   - pick the devices in the order you want them on the knob.
+
+When the proxy connects, the knob asks for the list (`sync`). The Bluetooth icon at the top turns
+blue, and the devices appear when you tap the knob.
+
+## Supported devices
+
+| domain | the knob sets | range |
+|---|---|---|
+| `light` | brightness (0 = off) | 0–100 % |
+| `cover` | position | 0–100 % |
+| `fan` | speed | 0–100 % |
+| `media_player` | volume | 0–100 % |
+| `climate` | target temperature | the entity's min–max and step |
+| `number`, `input_number` | value | the entity's min–max and step |
+
+The dial shows two values. The dim stripes and the big number are what you asked for. The bright
+stripes are what Home Assistant reports, for example a light that is still fading or a cover still
+moving. When a device is changed somewhere else, the knob follows once you stop turning.
+
+## How it works
+
+- **Knob:** a BLE peripheral with one service, `a988a8ea-ea25-4f5c-a89e-c591c9246a80`.
+- **Proxy:** connects to it with ESPHome's `ble_client`.
+- **Messages:** short text lines, defined in `knob_starter/main/targets.h` and `link.h`.
+  - **Knob → Home Assistant:** the knob sends `sync` and `set <slot> <value>` as notifications.
+    The proxy forwards them as `esphome.knob_command` events.
+  - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`
+    and `S <slot> <value>` through the proxy's `<proxy>_<knob_id>_send` action.
+- **One proxy only:** the knob remembers the first proxy that connects and refuses others. Use
+  *Forget the proxy* on the setup page to move it.
+- **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.
+  Asleep, it asks for 0.5–1 s, so the radio costs little battery.
+
+## Limits
+
+- **Connection slots:** the connection uses one of the proxy's connection slots (3 by default).
+- **Range:** the knob must be within range of that proxy. Unlike plain Bluetooth sensors, it isn't
+  relayed by any other proxy.
+- **Device count:** 16 at most. Names are cut at 24 bytes.
+- **Untested:** none of this has been tested on hardware. The ESPHome package passes
+  `esphome config` (2026.11). The blueprint's templates were rendered with sample states, but not
+  run inside Home Assistant.

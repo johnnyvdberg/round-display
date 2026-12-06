@@ -10,14 +10,18 @@
  * per refresh cycle what the device would send over QSPI (areas, pixels, flush calls). The
  * device timing model built on those numbers lives in web/index.html.
  *
- * The knob logic (acceleration, end stops, limit flash) and the tap handler are copied from
- * knob_starter/main/main.c, which cannot be compiled here because it is tied to ESP-IDF.
- * usbdisk.c is replaced by a simulation of its states (below), so the USB drive screen in
- * ui.c can be tried too.
+ * The knob logic is the firmware's own app.c and targets.c. What is tied to ESP-IDF is
+ * simulated below: the Bluetooth link to Home Assistant (link.h) with a fake Home Assistant
+ * that has a few devices, Wi-Fi setup (netcfg.h) and USB drive mode (usbdisk.h), so every
+ * screen in ui.c can be tried.
  */
 #include "lvgl.h"
 #include "ui.h"
 #include "usbdisk.h"
+#include "app.h"
+#include "link.h"
+#include "netcfg.h"
+#include "targets.h"
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 
@@ -87,29 +91,31 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     data->state = s_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
-/* ------------------------------------------------------- app (main.c) ---- */
+/* ------------------------------------------------- app.c platform hooks ---- */
+static uint32_t s_now;
 static bool s_haptics = true;
-static int s_value = UI_MIN, s_actual = UI_MIN;
-static bool s_at_limit;
 static uint32_t s_haptic_events;           /* JS polls this to play a click */
 
-static int accel(uint32_t dt_ms)
-{
-    if (dt_ms < 12) return 4;
-    if (dt_ms < 30) return 2;
-    return 1;
-}
+uint32_t plat_ms(void) { return s_now; }
+bool plat_lock(void) { return true; }
+void plat_unlock(void) {}
+void plat_haptic(plat_haptic_t h) { if (s_haptics) s_haptic_events++; }
 
-static void on_tap(void)
-{
-    s_haptics = !s_haptics;
-    if (s_haptics) s_haptic_events++;
-    ui_set_status(s_haptics ? "haptics on" : "haptics off");
-}
+static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_haptic_events++; return s_haptics; }
+static bool haptics_on(void) { return s_haptics; }
+static void welcome_done(void) {}
+
+static const ui_cb_t s_ui_cb = {
+    .on_tap = app_open_picker,
+    .on_select = app_select,
+    .toggle_haptics = toggle_haptics,
+    .haptics_on = haptics_on,
+    .on_welcome_done = welcome_done,
+};
 
 /* ------------------------------------------- usbdisk.c, simulated ---- */
 static usbdisk_state_t s_usb = USBDISK_OFF;
-static uint32_t s_usb_since, s_now;
+static uint32_t s_usb_since;
 static bool s_sd_present = true;
 
 esp_err_t usbdisk_start(void)
@@ -131,22 +137,160 @@ static void usb_sim(void)
     uint32_t t = s_now - s_usb_since;
     if (s_usb == USBDISK_STARTING && t > 400)   { s_usb = USBDISK_WAITING;   s_usb_since = s_now; }
     if (s_usb == USBDISK_WAITING && t > 1500)   { s_usb = USBDISK_CONNECTED; s_usb_since = s_now; }
-    if (s_usb == USBDISK_FINISHING && t > 1000) {
-        s_usb = USBDISK_OFF;
-        ui_set_status("tap: haptics  hold: stress test");
+    if (s_usb == USBDISK_FINISHING && t > 1000) s_usb = USBDISK_OFF;
+}
+
+/* ------------------------------------------- netcfg.c, simulated ---- */
+static net_info_t s_net = { .ap_ssid = "Knob-1A2B", .ap_pass = "k7m2qp9x" };
+static uint32_t s_net_since;
+static bool s_net_saved;
+
+static void net_set(net_state_t st, const char *url)
+{
+    s_net.state = st;
+    if (url) lv_strlcpy(s_net.url, url, sizeof s_net.url);
+    s_net.gen++;
+    s_net_since = s_now;
+}
+
+esp_err_t netcfg_start(bool setup)
+{
+    net_set(!setup && s_net_saved ? NET_CONNECTING : NET_STARTING, "");
+    return ESP_OK;
+}
+void netcfg_stop(void) { net_set(NET_OFF, ""); }
+void netcfg_get(net_info_t *out) { *out = s_net; }
+bool netcfg_has_wifi(void) { return s_net_saved; }
+
+/* starting -> setup (0.3 s) -> a phone joins (3 s); the page's Connect is the JS "phone saves
+ * Wi-Fi" button; connecting -> ready (1.5 s) */
+static void net_sim(void)
+{
+    uint32_t t = s_now - s_net_since;
+    if (s_net.state == NET_STARTING && t > 300) net_set(NET_SETUP, "http://192.168.4.1/");
+    else if (s_net.state == NET_SETUP && t > 3000) net_set(NET_SETUP_JOINED, NULL);
+    else if (s_net.state == NET_CONNECTING && t > 1500) {
+        s_net_saved = true;
+        net_set(NET_READY, "http://192.168.1.57/?t=k7m2qp9x");
     }
 }
 
-/* main.c demo_follow(): the controlled thing reaches the commanded value at ~17 units/s. */
-#define DEMO_FOLLOW_MS_PER_UNIT 60
-static void demo_follow(void)
+/* ------------------------------------------ link.c + Home Assistant, simulated ----
+ * A fake Home Assistant behind the proxy: answers "sync" with its devices, and "set" by moving
+ * the device there at its own pace, reporting states like the blueprint does. Messages take
+ * ~40 ms each way, as over a BLE connection. */
+typedef struct {
+    const char *name, *unit;
+    int min, max, step;       /* tenths */
+    int value, target;        /* tenths */
+    int rate;                 /* tenths per 100 ms */
+} ha_dev_t;
+
+static ha_dev_t s_ha[] = {
+    { "Living room",   "%",  0, 1000, 10, 450, 450, 120 },
+    { "Kitchen",       "%",  0, 1000, 10,   0,   0, 120 },
+    { "Hallway",       "\xC2\xB0", 70, 300, 5, 215, 215, 1000 },
+    { "Bedroom blind", "%",  0, 1000, 10, 800, 800, 30 },
+    { "Speaker",       "%",  0, 1000, 10, 250, 250, 1000 },
+};
+#define HA_N ((int)(sizeof s_ha / sizeof s_ha[0]))
+
+static bool s_ha_up, s_ha_paired;
+static uint32_t s_ha_tick;
+
+typedef struct { char text[LINK_LINE_MAX]; uint32_t due; } msg_t;
+static msg_t s_rx[64], s_out[8];           /* rx: HA -> knob, tx: knob -> HA */
+static int s_rx_n, s_out_n;
+
+static void tenths(char *buf, size_t n, int v)
 {
-    static uint32_t last;
-    if (s_actual == s_value) { last = s_now; return; }
-    if (s_now - last < DEMO_FOLLOW_MS_PER_UNIT) return;
-    last = s_now;
-    s_actual += s_value > s_actual ? 1 : -1;
-    ui_set_actual(s_actual);
+    if (v % 10) lv_snprintf(buf, n, "%d.%d", v / 10, v % 10 < 0 ? -(v % 10) : v % 10);
+    else lv_snprintf(buf, n, "%d", v / 10);
+}
+
+static void ha_send(const char *text)
+{
+    if (s_rx_n < (int)(sizeof s_rx / sizeof s_rx[0])) {
+        lv_strlcpy(s_rx[s_rx_n].text, text, LINK_LINE_MAX);
+        s_rx[s_rx_n++].due = s_now + 40;
+    }
+}
+
+static void ha_state(int i)
+{
+    char v[16], m[32];
+    tenths(v, sizeof v, s_ha[i].value);
+    lv_snprintf(m, sizeof m, "S %d %s", i, v);
+    ha_send(m);
+}
+
+static void ha_handle(const char *cmd)
+{
+    if (lv_strncmp(cmd, "sync", 4) == 0) {
+        char m[LINK_LINE_MAX], a[16], b[16], c[16];
+        lv_snprintf(m, sizeof m, "L %d", HA_N);
+        ha_send(m);
+        for (int i = 0; i < HA_N; i++) {
+            tenths(a, sizeof a, s_ha[i].min); tenths(b, sizeof b, s_ha[i].max); tenths(c, sizeof c, s_ha[i].step);
+            lv_snprintf(m, sizeof m, "D %d %s %s %s %s %s", i, a, b, c, s_ha[i].unit, s_ha[i].name);
+            ha_send(m);
+            ha_state(i);
+        }
+    } else if (lv_strncmp(cmd, "set ", 4) == 0) {
+        /* "set <slot> <value>": parse with the knob's own parser via a fake S line */
+        int slot = -1;
+        const char *p = cmd + 4;
+        while (*p >= '0' && *p <= '9') slot = (slot < 0 ? 0 : slot * 10) + (*p++ - '0');
+        if (slot < 0 || slot >= HA_N || *p != ' ') return;
+        p++;
+        int v = 0, frac = 0, neg = *p == '-';
+        if (neg) p++;
+        while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
+        if (*p == '.' && p[1] >= '0' && p[1] <= '9') frac = p[1] - '0';
+        v = v * 10 + frac;
+        s_ha[slot].target = neg ? -v : v;
+    }
+}
+
+static void ha_sim(void)
+{
+    /* knob -> HA */
+    for (int i = 0; i < s_out_n;) {
+        if (s_out[i].due > s_now) { i++; continue; }
+        if (s_ha_up) ha_handle(s_out[i].text);
+        s_out[i] = s_out[--s_out_n];
+    }
+    /* devices move towards their targets; HA reports each change */
+    if (s_now - s_ha_tick < 100) return;
+    s_ha_tick = s_now;
+    for (int i = 0; i < HA_N; i++) {
+        ha_dev_t *d = &s_ha[i];
+        if (d->value == d->target) continue;
+        int diff = d->target - d->value;
+        d->value += diff > d->rate ? d->rate : diff < -d->rate ? -d->rate : diff;
+        if (s_ha_up) ha_state(i);
+    }
+}
+
+bool link_connected(void) { return s_ha_up; }
+bool link_paired(void) { return s_ha_paired; }
+bool link_send(const char *text)
+{
+    if (!s_ha_up || s_out_n >= (int)(sizeof s_out / sizeof s_out[0])) return false;
+    lv_strlcpy(s_out[s_out_n].text, text, LINK_LINE_MAX);
+    s_out[s_out_n++].due = s_now + 40;
+    return true;
+}
+bool link_recv(char *line, size_t n)
+{
+    for (int i = 0; i < s_rx_n; i++) {
+        if (s_rx[i].due > s_now) return false;     /* in order */
+        lv_strlcpy(line, s_rx[0].text, n);
+        for (int k = 1; k < s_rx_n; k++) s_rx[k - 1] = s_rx[k];
+        s_rx_n--;
+        return true;
+    }
+    return false;
 }
 
 /* ---------------------------------------------------------------- exports ---- */
@@ -173,8 +317,9 @@ EXPORT(init) void init(uint32_t now_ms)
     lv_indev_set_display(indev, disp);
     lv_timer_set_period(lv_indev_get_read_timer(indev), 20);   /* display.c: LVGL_TOUCH_READ_MS */
 
-    ui_create(on_tap);
-    ui_set_status("tap: haptics  hold: stress test");   /* main.c, haptic driver present */
+    ui_create(&s_ui_cb);
+    ui_set_status("tap: devices  hold: settings");
+    app_init();
     s_last_ms = now_ms;
 }
 
@@ -187,8 +332,10 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     s_last_ms = now_ms;
     s_now = now_ms;
     usb_sim();
-    demo_follow();
+    net_sim();
+    ha_sim();
     s_tick_ms += dt;
+    app_tick();
     s_cyc_n = 0;
     lv_timer_handler();
     return s_cyc_n;
@@ -200,7 +347,6 @@ EXPORT(cycle_flushes) uint32_t *cycle_flushes(void)  { return s_cyc_flushes; }
 EXPORT(areas)         area16_t *areas(void)          { return s_last_area; }
 EXPORT(area_count)    uint32_t area_count(void)      { return s_last_areas; }
 EXPORT(haptic_events) uint32_t haptic_events(void)   { return s_haptic_events; }
-EXPORT(value)         int value(void)                { return s_value; }
 
 EXPORT(touch) void touch(int x, int y, int pressed)
 {
@@ -209,25 +355,8 @@ EXPORT(touch) void touch(int x, int y, int pressed)
     s_pressed = pressed != 0;
 }
 
-/* main.c apply_step(): one detent, dt_ms since the previous one. */
-EXPORT(knob) void knob(int delta, uint32_t dt_ms)
-{
-    int next = s_value + delta * accel(dt_ms);
-    if (next < UI_MIN) next = UI_MIN;
-    if (next > UI_MAX) next = UI_MAX;
-    if (next == s_value) {
-        if (!s_at_limit) {
-            if (s_haptics) s_haptic_events++;
-            s_at_limit = true;
-            ui_flash_limit();
-        }
-        return;
-    }
-    s_at_limit = false;
-    s_value = next;
-    if (s_haptics) s_haptic_events++;
-    ui_set_value(s_value);
-}
+/* one detent, dt_ms since the previous one (main.c -> app_knob) */
+EXPORT(knob) void knob(int delta, uint32_t dt_ms) { app_knob(delta, dt_ms); }
 
 /* main.c update_fps(): the device prints its own measured numbers; the preview shows the
  * model's estimate in the same format. */
@@ -259,3 +388,18 @@ EXPORT(usb_open)  int  usb_open(void)          { return ui_open_usb_drive(); }
 EXPORT(usb_state) int  usb_state(void)         { return s_usb; }
 EXPORT(usb_eject) void usb_eject(void)         { if (s_usb == USBDISK_CONNECTED) s_usb = USBDISK_EJECTED; }
 EXPORT(set_sd)    void set_sd(int present)     { s_sd_present = present != 0; }
+
+/* Home Assistant through the proxy: on = the proxy connects (and is remembered) */
+EXPORT(ha_connect) void ha_connect(int on) { s_ha_up = on != 0; if (on) s_ha_paired = true; }
+EXPORT(ha_connected) int ha_connected(void) { return s_ha_up; }
+
+/* Wi-Fi setup: what the phone does on the setup page */
+EXPORT(net_state) int net_state(void) { return s_net.state; }
+EXPORT(net_phone_save) void net_phone_save(void)
+{
+    if (s_net.state == NET_SETUP || s_net.state == NET_SETUP_JOINED || s_net.state == NET_FAILED) {
+        lv_strlcpy(s_net.ssid, "Home", sizeof s_net.ssid);
+        net_set(NET_CONNECTING, NULL);
+    }
+}
+EXPORT(welcome) void welcome(void) { ui_open_network(true); }
