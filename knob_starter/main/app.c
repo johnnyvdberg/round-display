@@ -16,7 +16,6 @@
 static int s_room;               /* room on the home screen */
 static int s_sel;                /* device on the dial */
 static int s_cmd;                /* its commanded step index (the knob's value) */
-static bool s_dial;              /* the dial is showing, else home */
 static int8_t s_last[ROOMS_MAX]; /* last device opened in each room, -1 = none */
 static bool s_at_limit;
 static uint32_t s_last_turn_ms, s_last_send_ms, s_demo_ms;
@@ -30,19 +29,17 @@ static int accel(uint32_t dt_ms, int steps)
     return k;
 }
 
-/* copy at most n-1 bytes without cutting a UTF-8 sequence */
-static void copy_text(char *dst, const char *src, size_t n)
-{
-    size_t len = strlen(src);
-    if (len > n - 1) {
-        len = n - 1;
-        while (len && ((unsigned char)src[len] & 0xC0) == 0x80) len--;
-    }
-    memcpy(dst, src, len);
-    dst[len] = 0;
-}
-
 /* ------------------------------------------------------------ wording ---- */
+static const struct { uint8_t icon; const char *group, *on; } KIND[DOM_COUNT] = {
+    [DOM_OTHER]   = { UI_ICON_OTHER,   NULL,       NULL },      /* no group: a row each */
+    [DOM_LIGHT]   = { UI_ICON_LIGHT,   "Lights",   "on" },
+    [DOM_COVER]   = { UI_ICON_COVER,   "Blinds",   "open" },
+    [DOM_FAN]     = { UI_ICON_FAN,     "Fans",     "on" },
+    [DOM_MEDIA]   = { UI_ICON_MEDIA,   "Speakers", "playing" },
+    [DOM_CLIMATE] = { UI_ICON_CLIMATE, "Heating",  "on" },
+    [DOM_NUMBER]  = { UI_ICON_NUMBER,  NULL,       NULL },
+};
+
 static int shown_index(int slot, const target_t *t) { return slot == s_sel ? s_cmd : t->actual; }
 
 static const char *cover_word(const target_t *t)
@@ -54,9 +51,7 @@ static const char *cover_word(const target_t *t)
 static void climate_sub(const target_t *t, int index, char *buf, size_t n)
 {
     char v[16];
-    int tenths = target_value(t, index);           /* "22°", "21.5°": no ".0" in a sentence */
-    target_format_tenths(tenths, tenths % 10 != 0, v, sizeof v - 8);
-    strncat(v, t->unit, sizeof v - strlen(v) - 1);
+    target_format_tenths(target_value(t, index), t->unit, v, sizeof v);
     if (!strcmp(t->state, "heating") || !strcmp(t->state, "cooling") || !strcmp(t->state, "drying"))
         snprintf(buf, n, "%s to %s", t->state, v);
     else if (!strcmp(t->state, "off"))
@@ -84,50 +79,24 @@ static void row_value(int slot, const target_t *t, char *buf, size_t n)
     }
 }
 
-/* the line under a device's number when nothing is moving */
-static void state_word(const target_t *t, char *buf, size_t n)
+/* The line under a device's number when nothing is moving. brief: for the menu's middle,
+ * without the room temperature. */
+static void state_word(const target_t *t, bool brief, char *buf, size_t n)
 {
-    char v[12];
-    buf[0] = 0;
+    char v[16];
     switch (t->dom) {
     case DOM_LIGHT:
-    case DOM_FAN:   if (!target_is_on(t)) snprintf(buf, n, "off"); break;
+    case DOM_FAN:   snprintf(buf, n, "%s", target_is_on(t) ? "" : "off"); break;
     case DOM_COVER: snprintf(buf, n, "%s", cover_word(t)); break;
     case DOM_CLIMATE:
-        if (t->has_current) {
-            target_format_tenths(t->current, t->current % 10 != 0, v, sizeof v);
-            if (t->state[0] && strcmp(t->state, "idle")) snprintf(buf, n, "%s \xC2\xB7 room %s%s", t->state, v, t->unit);
-            else snprintf(buf, n, "room %s%s", v, t->unit);
-        } else {
-            snprintf(buf, n, "%s", t->state);
+        if (!brief && t->has_current) {
+            target_format_tenths(t->current, t->unit, v, sizeof v);
+            if (t->state[0] && strcmp(t->state, "idle")) snprintf(buf, n, "%s \xC2\xB7 room %s", t->state, v);
+            else snprintf(buf, n, "room %s", v);
+            break;
         }
-        break;
+        /* fall through */
     default:        snprintf(buf, n, "%s", t->state); break;
-    }
-}
-
-static uint8_t dom_icon(uint8_t dom)
-{
-    switch (dom) {
-    case DOM_LIGHT:   return UI_ICON_LIGHT;
-    case DOM_COVER:   return UI_ICON_COVER;
-    case DOM_FAN:     return UI_ICON_FAN;
-    case DOM_MEDIA:   return UI_ICON_MEDIA;
-    case DOM_CLIMATE: return UI_ICON_CLIMATE;
-    case DOM_NUMBER:  return UI_ICON_NUMBER;
-    default:          return UI_ICON_OTHER;
-    }
-}
-
-static const char *dom_group(uint8_t dom)
-{
-    switch (dom) {
-    case DOM_LIGHT:   return "Lights";
-    case DOM_COVER:   return "Blinds";
-    case DOM_FAN:     return "Fans";
-    case DOM_MEDIA:   return "Speakers";
-    case DOM_CLIMATE: return "Heating";
-    default:          return "Other";
     }
 }
 
@@ -135,65 +104,72 @@ static const char *dom_group(uint8_t dom)
 static void build_room(int room, ui_room_t *r)
 {
     memset(r, 0, sizeof *r);
-    copy_text(r->room, targets_room_name(room), sizeof r->room);
+    copy_utf8(r->room, targets_room_name(room), sizeof r->room);
     int n = targets_count(), on = 0, total = 0, climate = -1;
+    int count[DOM_COUNT] = { 0 }, count_on[DOM_COUNT] = { 0 };
     for (int i = 0; i < n; i++) {
         target_t *t = targets_get(i);
         if (t->room != room) continue;
-        total++;
-        if (t->dom == DOM_CLIMATE) { if (climate < 0 && t->has_current) climate = i; }
-        else if (target_is_on(t)) on++;
+        if (t->dom == DOM_CLIMATE && climate < 0 && t->has_current) { climate = i; continue; }
+        total += t->dom != DOM_CLIMATE;
+        on += t->dom != DOM_CLIMATE && target_is_on(t);
+        count[t->dom]++;
+        count_on[t->dom] += target_is_on(t);
     }
 
     /* the big number: the room's temperature, else how many devices are on */
     if (climate >= 0) {
         target_t *t = targets_get(climate);
-        target_format_tenths(t->current, t->current % 10 != 0, r->value, sizeof r->value);
-        copy_text(r->unit, t->unit, sizeof r->unit);
+        target_format_tenths(t->current, "", r->value, sizeof r->value);
+        copy_utf8(r->unit, t->unit, sizeof r->unit);
         if (shown_index(climate, t) >= 0) climate_sub(t, shown_index(climate, t), r->sub, sizeof r->sub);
     } else if (on == 0) {
         snprintf(r->value, sizeof r->value, "Off");
     } else {
         snprintf(r->value, sizeof r->value, "%d", on);
-        int others = total;
-        snprintf(r->sub, sizeof r->sub, on == others ? (others == 1 ? "on" : "all on") : "of %d on", others);
+        snprintf(r->sub, sizeof r->sub, on == total ? (total == 1 ? "on" : "all on") : "of %d on", total);
     }
 
-    /* rows: one per kind of device, in list order; a kind with one device shows its name */
-    uint8_t done = 0;
+    /* rows in list order: a kind with several devices gets one row ("Lights  1 of 2 on"),
+     * a single device (or one without a kind) shows its own name */
+    uint8_t grouped = 0;
     for (int i = 0; i < n && r->rows < UI_ROWS; i++) {
         target_t *t = targets_get(i);
-        if (t->room != room || i == climate || (done & (1u << t->dom))) continue;
-        done |= (uint8_t)(1u << t->dom);
-        int count = 0, count_on = 0;
-        for (int k = 0; k < n; k++) {
-            target_t *o = targets_get(k);
-            if (o->room == room && o->dom == t->dom && k != climate) { count++; count_on += target_is_on(o); }
-        }
-        if (count == 1 || t->dom == DOM_OTHER || t->dom == DOM_NUMBER) {
-            copy_text(r->row[r->rows].key, target_short_name(t), sizeof r->row[0].key);
-            row_value(i, t, r->row[r->rows].val, sizeof r->row[0].val);
-            if (count > 1) done &= (uint8_t)~(1u << t->dom);   /* each one gets its own row */
+        if (t->room != room || i == climate) continue;
+        if (count[t->dom] > 1 && KIND[t->dom].group) {
+            if (grouped & (1u << t->dom)) continue;
+            grouped |= (uint8_t)(1u << t->dom);
+            copy_utf8(r->row[r->rows].key, KIND[t->dom].group, sizeof r->row[0].key);
+            snprintf(r->row[r->rows].val, sizeof r->row[0].val, "%d of %d %s",
+                     count_on[t->dom], count[t->dom], KIND[t->dom].on);
         } else {
-            copy_text(r->row[r->rows].key, dom_group(t->dom), sizeof r->row[0].key);
-            snprintf(r->row[r->rows].val, sizeof r->row[0].val, "%d of %d %s", count_on, count,
-                     t->dom == DOM_COVER ? "open" : t->dom == DOM_MEDIA ? "playing" : "on");
+            copy_utf8(r->row[r->rows].key, target_short_name(t), sizeof r->row[0].key);
+            row_value(i, t, r->row[r->rows].val, sizeof r->row[0].val);
         }
         r->rows++;
     }
 }
 
-static void show_home(void)
+/* The room's data; ui.c keeps it while the dial or the menu is up. */
+static void refresh_home(void)
 {
     static ui_room_t r;                      /* app task only */
     if (s_room >= targets_room_count()) s_room = 0;
     build_room(s_room, &r);
-    if (plat_lock()) {
-        ui_set_room(&r);
-        ui_show_home();
-        plat_unlock();
-    }
-    s_dial = false;
+    if (plat_lock()) { ui_set_room(&r); plat_unlock(); }
+}
+
+static void show_home(void)
+{
+    refresh_home();
+    if (plat_lock()) { ui_show_home(); plat_unlock(); }
+}
+
+static ui_view_t view(void)
+{
+    ui_view_t v = UI_VIEW_OTHER;
+    if (plat_lock()) { v = ui_view(); plat_unlock(); }
+    return v;
 }
 
 /* --------------------------------------------------------------- dial ---- */
@@ -209,7 +185,7 @@ static void show_actual(const target_t *t)
     char txt[24] = "", st[40];
     if (t->actual >= 0) target_format(t, t->actual, false, txt, sizeof txt);
     ui_set_actual(t->actual, txt);
-    state_word(t, st, sizeof st);
+    state_word(t, false, st, sizeof st);
     ui_set_state(st);
 }
 
@@ -236,17 +212,24 @@ static void show_link(void)
     }
 }
 
-/* a turn not sent yet goes out now, before the knob moves on to another device */
-static void flush_send(void)
+/* "set <slot> <value>" for the knob's value; false if the link can't take it now */
+static bool send_cmd(void)
 {
-    if (!s_send_pending) return;
-    s_send_pending = false;
     target_t *t = targets_get(s_sel);
-    if (!t || !link_connected()) return;
+    if (!t || !link_connected()) return false;
     char msg[32], v[16];
     target_format(t, s_cmd, false, v, sizeof v);
     snprintf(msg, sizeof msg, "set %d %s", s_sel, v);
-    if (link_send(msg)) s_last_send_ms = plat_ms();
+    if (!link_send(msg)) return false;
+    s_last_send_ms = plat_ms();
+    return true;
+}
+
+/* a turn not sent yet goes out now, before the knob moves on to another device */
+static void flush_send(void)
+{
+    if (s_send_pending) send_cmd();
+    s_send_pending = false;
 }
 
 static void open_device(int slot)
@@ -260,7 +243,6 @@ static void open_device(int slot)
     s_at_limit = false;
     show_target();
     if (plat_lock()) { ui_show_dial(); plat_unlock(); }
-    s_dial = true;
 }
 
 static int first_in_room(int room)
@@ -289,17 +271,15 @@ void app_home(void)
 {
     s_req = REQ_NONE;
     flush_send();
-    if (plat_lock()) { ui_close_settings(); plat_unlock(); }
-    show_home();
+    refresh_home();
+    if (plat_lock()) { ui_wake(); plat_unlock(); }
 }
 
 /* ------------------------------------------------------------------ knob ---- */
 void app_knob(int delta, uint32_t dt_ms)
 {
-    bool home = false, dial = false;
-    if (plat_lock()) { home = ui_home_active(); dial = ui_dial_active(); plat_unlock(); }
-
-    if (home) {                              /* through the rooms, round and round */
+    ui_view_t v = view();
+    if (v == UI_VIEW_HOME) {                              /* through the rooms, round and round */
         int n = targets_room_count();
         if (n < 2) {
             if (!s_at_limit) { s_at_limit = true; plat_haptic(PLAT_LIMIT); }
@@ -311,7 +291,7 @@ void app_knob(int delta, uint32_t dt_ms)
         show_home();
         return;
     }
-    if (!dial) return;                       /* menu, settings, Wi-Fi or USB screen */
+    if (v != UI_VIEW_DIAL) return;           /* menu, settings, Wi-Fi or USB screen */
 
     target_t *t = targets_get(s_sel);
     if (!t) return;
@@ -344,28 +324,26 @@ void app_on_menu_hover(int id) { plat_haptic(PLAT_TICK); }
 void app_on_menu(void)
 {
     static ui_menu_item_t items[UI_MENU_MAX];
-    int room = s_dial ? (targets_get(s_sel) ? targets_get(s_sel)->room : s_room) : s_room;
-    int count = 0;
+    int count = 0;                           /* s_room: the dial's device is in it too */
     for (int i = 0; i < targets_count() && count < UI_MENU_MAX - 1; i++) {
         target_t *t = targets_get(i);
-        if (t->room != room) continue;
+        if (t->room != s_room) continue;
         ui_menu_item_t *it = &items[count++];
         memset(it, 0, sizeof *it);
         it->id = (int16_t)i;
-        it->icon = dom_icon(t->dom);
-        copy_text(it->label, target_short_name(t), sizeof it->label);
+        it->icon = KIND[t->dom].icon;
+        copy_utf8(it->label, target_short_name(t), sizeof it->label);
         int idx = shown_index(i, t);
         if (idx >= 0) {
             target_format(t, idx, false, it->value, sizeof it->value);
-            copy_text(it->unit, t->unit, sizeof it->unit);
+            copy_utf8(it->unit, t->unit, sizeof it->unit);
         }
         char st[40];
-        if (t->dom == DOM_CLIMATE) snprintf(st, sizeof st, "%s", t->state);   /* room temp: too long here */
-        else state_word(t, st, sizeof st);
-        copy_text(it->state, st, sizeof it->state);
+        state_word(t, true, st, sizeof st);
+        copy_utf8(it->state, st, sizeof it->state);
     }
     plat_haptic(PLAT_SELECT);
-    ui_menu_show(targets_room_name(room), items, count);
+    ui_menu_show(targets_room_name(s_room), items, count);
 }
 
 /* ------------------------------------------------------------------ tick ---- */
@@ -400,8 +378,9 @@ static void handle_request(void)
     if (req == REQ_NONE) return;
     s_req = REQ_NONE;
     if (req == REQ_TAP) {
-        if (s_dial) { flush_send(); show_home(); return; }
-        int slot = first_in_room(s_room);
+        ui_view_t v = view();
+        if (v == UI_VIEW_DIAL) { flush_send(); show_home(); return; }
+        int slot = v == UI_VIEW_HOME ? first_in_room(s_room) : -1;
         if (slot >= 0) { plat_haptic(PLAT_SELECT); open_device(slot); }
         return;
     }
@@ -437,8 +416,7 @@ void app_tick(void)
             refresh = home_dirty = true;
             show_link();
             break;
-        case TGT_DEF:
-        case TGT_ROOM:
+        case TGT_DEF:                         /* D or R */
             if (slot == s_sel) refresh = true;
             home_dirty = true;
             break;
@@ -459,15 +437,9 @@ void app_tick(void)
     }
     if (locked) plat_unlock();
     if (refresh) show_target();
-    if (home_dirty && !s_dial) show_home();
+    if (home_dirty) refresh_home();
 
-    if (s_send_pending && up && now - s_last_send_ms >= SEND_EVERY_MS) {
-        target_t *t = targets_get(s_sel);
-        char msg[32], v[16];
-        target_format(t, s_cmd, false, v, sizeof v);
-        snprintf(msg, sizeof msg, "set %d %s", s_sel, v);
-        if (link_send(msg)) { s_send_pending = false; s_last_send_ms = now; }
-    }
+    if (s_send_pending && up && now - s_last_send_ms >= SEND_EVERY_MS && send_cmd()) s_send_pending = false;
 
     if (!targets_from_ha()) demo_follow(now);
 }

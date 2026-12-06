@@ -38,7 +38,7 @@
 #define ROOMS_MAX        8       /* more areas than this share the last room */
 #define ROOM_NAME_MAX    24
 
-typedef enum { DOM_OTHER, DOM_LIGHT, DOM_COVER, DOM_FAN, DOM_MEDIA, DOM_CLIMATE, DOM_NUMBER } target_dom_t;
+typedef enum { DOM_OTHER, DOM_LIGHT, DOM_COVER, DOM_FAN, DOM_MEDIA, DOM_CLIMATE, DOM_NUMBER, DOM_COUNT } target_dom_t;
 
 typedef struct {
     char name[TARGET_NAME_MAX + 1];
@@ -53,7 +53,7 @@ typedef struct {
     char area[ROOM_NAME_MAX + 1];
 } target_t;
 
-typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ROOM } tgt_change_t;
+typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE } tgt_change_t;   /* R lines: TGT_DEF */
 
 void         targets_demo(void);
 bool         targets_from_ha(void);     /* false while the demo device is shown */
@@ -70,7 +70,10 @@ int  target_value(const target_t *t, int index);      /* tenths */
 int  target_index(const target_t *t, int tenths);     /* nearest step, clamped */
 /* "42%", "21.5°C": decimals only when the step has them. with_unit = false for the protocol. */
 void target_format(const target_t *t, int index, bool with_unit, char *buf, size_t n);
-void target_format_tenths(int tenths, bool decimals, char *buf, size_t n);   /* "21.5" */
+/* "21.5°", "22°": decimals only when there are any (for sentences, not the dial) */
+void target_format_tenths(int tenths, const char *unit, char *buf, size_t n);
+/* copy into a buffer of size bytes without cutting a UTF-8 sequence */
+void copy_utf8(char *dst, const char *src, size_t size);
 /* Short name: the room's name taken off the front ("Living room Lamp" -> "Lamp"). */
 const char *target_short_name(const target_t *t);
 /* On, open or playing: from the state word if there is one, else the value. */

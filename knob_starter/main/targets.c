@@ -1,5 +1,6 @@
 #include "targets.h"
 #include <string.h>
+#include <strings.h>
 
 static target_t s_t[TARGETS_MAX];
 static int s_count;
@@ -19,14 +20,6 @@ static void set_default(target_t *t, const char *name)
     t->room = 0;
 }
 
-static bool same_text(const char *a, const char *b)     /* ASCII case-insensitive */
-{
-    for (; *a && *b; a++, b++) {
-        char x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
-        if (x != y) return false;
-    }
-    return *a == *b;
-}
 
 /* Rooms in the order their first device comes in the list. */
 static void rooms_rebuild(void)
@@ -35,7 +28,7 @@ static void rooms_rebuild(void)
     for (int i = 0; i < s_count; i++) {
         const char *name = s_t[i].area[0] ? s_t[i].area : ROOM_DEFAULT;
         int r = 0;
-        while (r < s_room_count && !same_text(s_rooms[r], name)) r++;
+        while (r < s_room_count && strcasecmp(s_rooms[r], name) != 0) r++;
         if (r == s_room_count) {
             if (s_room_count < ROOMS_MAX) {
                 strcpy(s_rooms[s_room_count++], name);
@@ -89,7 +82,7 @@ const char *target_short_name(const target_t *t)
         char head[ROOM_NAME_MAX + 1];
         memcpy(head, t->name, n);
         head[n] = 0;
-        if (same_text(head, room)) return t->name + n + 1;
+        if (strcasecmp(head, room) == 0) return t->name + n + 1;
     }
     return t->name;
 }
@@ -138,9 +131,11 @@ static size_t put_tenths(int v, bool decimals, char *buf, size_t n)
     return o;
 }
 
-void target_format_tenths(int tenths, bool decimals, char *buf, size_t n)
+void target_format_tenths(int tenths, const char *unit, char *buf, size_t n)
 {
-    if (n) put_tenths(tenths, decimals, buf, n);
+    if (!n) return;
+    size_t o = put_tenths(tenths, tenths % 10 != 0, buf, n);
+    strncat(buf + o, unit, n - o - 1);
 }
 
 void target_format(const target_t *t, int index, bool with_unit, char *buf, size_t n)
@@ -194,12 +189,11 @@ static size_t word(const char **p, char *out, size_t n)
     return o;
 }
 
-/* copy at most max bytes without cutting a UTF-8 sequence */
-static void copy_utf8(char *dst, const char *src, size_t max)
+void copy_utf8(char *dst, const char *src, size_t size)
 {
     size_t n = strlen(src);
-    if (n > max) {
-        n = max;
+    if (n > size - 1) {
+        n = size - 1;
         while (n && ((unsigned char)src[n] & 0xC0) == 0x80) n--;
     }
     memcpy(dst, src, n);
@@ -235,8 +229,8 @@ tgt_change_t targets_apply(const char *line, int *slot)
         if (st <= 0) st = 10;
         if ((mx - mn) / st > TARGET_STEPS_MAX) st = (mx - mn + TARGET_STEPS_MAX - 1) / TARGET_STEPS_MAX;
         t->min = mn; t->max = mx; t->step = st;
-        copy_utf8(t->unit, strcmp(unit, "-") ? unit : "", sizeof t->unit - 1);
-        copy_utf8(t->name, *p ? p : "?", TARGET_NAME_MAX);
+        copy_utf8(t->unit, strcmp(unit, "-") ? unit : "", sizeof t->unit);
+        copy_utf8(t->name, *p ? p : "?", sizeof t->name);
         if (t->actual > target_steps(t)) t->actual = -1;
         *slot = i;
         return TGT_DEF;
@@ -264,16 +258,16 @@ tgt_change_t targets_apply(const char *line, int *slot)
         t->dom = DOM_OTHER;
         for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
             if (strcmp(kind, kinds[k].word) == 0) t->dom = (uint8_t)kinds[k].dom;
-        copy_utf8(t->area, *p ? p : "", ROOM_NAME_MAX);
+        copy_utf8(t->area, *p ? p : "", sizeof t->area);
         rooms_rebuild();
         *slot = i;
-        return TGT_ROOM;
+        return TGT_DEF;
     }
     case 'X': {
         char st[TARGET_STATE_MAX * 2];
         if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;
         word(&p, st, sizeof st);
-        copy_utf8(s_t[i].state, st, TARGET_STATE_MAX);
+        copy_utf8(s_t[i].state, st, sizeof s_t[i].state);
         *slot = i;
         return TGT_STATE;
     }

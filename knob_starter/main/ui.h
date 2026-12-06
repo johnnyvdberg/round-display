@@ -8,9 +8,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define UI_MIN 0
-#define UI_MAX 100
-
 /* Menu items: the devices of a room and Settings. */
 typedef enum { UI_ICON_LIGHT, UI_ICON_COVER, UI_ICON_FAN, UI_ICON_MEDIA, UI_ICON_CLIMATE,
                UI_ICON_NUMBER, UI_ICON_OTHER, UI_ICON_SETTINGS } ui_icon_t;
@@ -51,8 +48,13 @@ typedef struct {
 } ui_room_t;
 
 void ui_show_home(void);
-void ui_set_room(const ui_room_t *r);
-bool ui_home_active(void);            /* home on screen, no menu, no other screen */
+void ui_set_room(const ui_room_t *r);   /* also while hidden: it shows when switched to */
+
+/* What has the user's attention: the knob and a tap act on HOME or DIAL only. */
+typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;
+ui_view_t ui_view(void);
+/* The screen woke up: close the menu and settings (setup and USB drive stay), show home. */
+void ui_wake(void);
 
 /* ------------------------------------------------------------- dial ----
  * Values are step indexes 0..steps; the text is the number without its unit ("21.5").
@@ -66,13 +68,11 @@ void ui_set_value(int index, const char *text);
 void ui_set_actual(int index, const char *text);
 void ui_set_state(const char *text);
 void ui_flash_limit(void);
-bool ui_dial_active(void);            /* the dial on screen, no menu, no other screen */
 
 /* ------------------------------------------------------------- menu ----
  * Called from on_menu (the long press). The item under the finger is lit; lifting on a
  * device calls on_menu_pick, on Settings opens the settings, in the middle closes it. */
 void ui_menu_show(const char *room, const ui_menu_item_t *items, int count);
-bool ui_menu_open(void);
 
 /* ------------------------------------------------------ status line ----
  * Bottom of the screen: Bluetooth, battery. ui_set_status() replaces it for a few seconds. */
@@ -82,11 +82,9 @@ void ui_set_battery(int soc, bool usb, bool charging);   /* soc < 0: hidden */
 void ui_set_status(const char *text);
 void ui_set_fps(const char *text);    /* shown during the stress test */
 bool ui_stress_running(void);
-bool ui_main_active(void);            /* home or dial on screen (no other screen open) */
 
 /* Settings (the menu's Settings item): Wi-Fi & setup, USB drive, haptics, stress test. */
 void ui_open_settings(void);
-void ui_close_settings(void);         /* waking up: back to the room */
 
 /* Wi-Fi setup / configuration with QR codes (netcfg.h). welcome = first-boot wording. */
 void ui_open_network(bool welcome);

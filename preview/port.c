@@ -210,11 +210,7 @@ typedef struct { char text[LINK_LINE_MAX]; uint32_t due; } msg_t;
 static msg_t s_rx[64], s_out[8];           /* rx: HA -> knob, tx: knob -> HA */
 static int s_rx_n, s_out_n;
 
-static void tenths(char *buf, size_t n, int v)
-{
-    if (v % 10) lv_snprintf(buf, n, "%d.%d", v / 10, v % 10 < 0 ? -(v % 10) : v % 10);
-    else lv_snprintf(buf, n, "%d", v / 10);
-}
+static void tenths(char *buf, size_t n, int v) { target_format_tenths(v, "", buf, n); }
 
 static void ha_send(const char *text)
 {
