@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Builds the web preview: knob_starter's ui.c + LVGL 8.4.0 -> web/knob.wasm.
+# Builds the web preview: knob_starter's ui.c + LVGL 9.6.0 -> web/knob.wasm.
 # Needs only clang and wasm-ld with the wasm32 target (apt: clang lld). No Emscripten.
-#   ./build.sh            build (fetches LVGL v8.4.0 into .lvgl/ on first run)
-#   LVGL_DIR=... ./build.sh   use an existing LVGL v8.4.0 checkout
+#   ./build.sh            build (fetches LVGL v9.6.0 into .lvgl/ on first run)
+#   LVGL_DIR=... ./build.sh   use an existing LVGL v9.6.0 checkout
 set -euo pipefail
 cd "$(dirname "$0")"
 
 LVGL_DIR=${LVGL_DIR:-.lvgl}
 if [ ! -f "$LVGL_DIR/lvgl.h" ]; then
-    git clone --depth 1 -b v8.4.0 https://github.com/lvgl/lvgl.git "$LVGL_DIR"
+    git clone --depth 1 -b v9.6.0 https://github.com/lvgl/lvgl.git "$LVGL_DIR"
 fi
 CC=${CC:-clang}
 OUT=build
@@ -16,13 +16,13 @@ mkdir -p "$OUT"
 
 CFLAGS=(
     --target=wasm32 -O2 -ffreestanding -nostdlib -fno-builtin-printf
-    -isystem libc -I . -I "$LVGL_DIR" -I ../knob_starter/main
+    -isystem libc -I . -I "$LVGL_DIR" -I "$LVGL_DIR/include" -I ../knob_starter/main
     -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE
     -Wno-incompatible-pointer-types-discards-qualifiers
 )
 
 SRCS=(port.c libc/libc.c ../knob_starter/main/ui.c)
-while IFS= read -r f; do SRCS+=("$f"); done < <(find "$LVGL_DIR/src" -name '*.c' | sort)
+while IFS= read -r f; do SRCS+=("$f"); done < <(find "$LVGL_DIR/src" -name "*.c" | sort)
 
 OBJS=()
 pids=()

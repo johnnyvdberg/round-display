@@ -1,4 +1,4 @@
-/* libc.c — the few libc functions LVGL 8.4 + ui.c need, for a freestanding wasm32 build.
+/* libc.c — the few libc functions LVGL 9.6 + ui.c need, for a freestanding wasm32 build.
  * LVGL is configured to use its own allocator (LV_MEM_CUSTOM 0) and printf (LV_SPRINTF_CUSTOM 0),
  * so malloc/printf here only satisfy references from code paths the preview never runs. */
 #include <string.h>

@@ -93,7 +93,7 @@
 
   <div class="panel">
     <div>
-      <h1>knob_starter · LVGL 8.4 preview</h1>
+      <h1>knob_starter · LVGL 9.6 preview</h1>
       <p class="sub">The firmware's <code>ui.c</code> compiled to WebAssembly with the device's LVGL settings:
         RGB565, 1/10-screen draw buffers, even-aligned areas, 16 ms refresh.</p>
     </div>
@@ -115,6 +115,7 @@
         <dt>Share of the screen</dt><dd id="lastPct">–</dd>
         <dt>Flush calls (areas × chunks)</dt><dd id="lastFlushes">–</dd>
         <dt>Bus time at 40 MHz QSPI</dt><dd id="lastMs">–</dd>
+        <dt>Device cycle (render + bus, calibrated)</dt><dd id="lastCycle">–</dd>
         <dt>Cycles over budget (last 5 s)</dt><dd id="overBudget">–</dd>
         <dt>Render in this browser (wasm)</dt><dd id="hostMs">–</dd>
       </dl>
@@ -127,6 +128,20 @@
     </div>
 
     <div class="card">
+      <h2>Device calibration</h2>
+      <p class="note">Build the firmware with <code>BOARD_PROFILE 1</code>, use the knob for a minute
+        (hold the screen for the stress test too), copy <code>profile/pNNNN.csv</code> off the SD card
+        with USB drive mode and load it here. The estimate then uses the device's measured render
+        and bus times instead of the bus-only model.</p>
+      <div class="row" style="margin-top:10px; gap:8px; display:flex; flex-wrap:wrap">
+        <label class="row" style="margin:0"><button id="calPick" type="button">Load device profile CSV</button>
+          <input type="file" id="calFile" accept=".csv,text/csv" hidden></label>
+        <button id="calReset" type="button" disabled>Use the default model</button>
+      </div>
+      <p class="note" id="calInfo" style="margin-top:8px">Not calibrated: bus time only, CPU assumed hidden.</p>
+    </div>
+
+    <div class="card">
       <h2>How the estimate works</h2>
       <p class="note">On the device every refresh cycle starts at the panel's V-blank (TE sync, ~60 Hz)
         and its dirty pixels go out over QSPI at 40 MHz × 4 lines = 20 MB/s: 0.1 µs per RGB565 pixel,
@@ -135,6 +150,8 @@
       <p class="note">Rendering overlaps the transfer (two draw buffers), so the bus is the limit for
         plain fills, labels and arcs. Shadows, opacity, gradients and image transforms cost CPU
         time that the bus figure does not include: keep them small or static.</p>
+      <p class="note">Load a device profile (Device calibration) to replace the guesswork with the
+        render and bus times your knob measured.</p>
     </div>
   </div>
 </main>
@@ -168,7 +185,67 @@ for (let c = 0; c < 65536; c++) {
   LUT[c] = 0xff000000 | (((b << 3) | (b >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((r << 3) | (r >> 2));
 }
 
-function cycleMs(px, flushes) { return px * MS_PER_PX + flushes * MS_PER_FLUSH; }
+/* Calibration from a BOARD_PROFILE CSV (display.c / profile.c on the device):
+ *   cpu_ms = a + b·px   (LVGL render time per refresh cycle)
+ *   bus_ms = c·px + d·flushes
+ * Two draw buffers let rendering of one chunk overlap the transfer of the previous, so a cycle
+ * takes the longer of the two plus one chunk's worth of the shorter one. */
+let CAL = null;
+try { CAL = JSON.parse(localStorage.getItem('knobCal') || 'null'); } catch (e) { CAL = null; }
+
+function busMs(px, flushes) {
+  return CAL && CAL.c != null ? px * CAL.c + flushes * CAL.d : px * MS_PER_PX + flushes * MS_PER_FLUSH;
+}
+function cycleMs(px, flushes) {
+  const bus = busMs(px, flushes);
+  if (!CAL) return bus;
+  const cpu = CAL.a + CAL.b * px;
+  return Math.max(cpu, bus) + Math.min(cpu, bus) / Math.max(1, flushes);
+}
+
+/* least squares y = k0·x0 + k1·x1 (2×2 normal equations); null if degenerate */
+function fit2(rows, f0, f1, fy) {
+  let s00 = 0, s01 = 0, s11 = 0, s0y = 0, s1y = 0;
+  for (const r of rows) {
+    const x0 = f0(r), x1 = f1(r), y = fy(r);
+    s00 += x0 * x0; s01 += x0 * x1; s11 += x1 * x1; s0y += x0 * y; s1y += x1 * y;
+  }
+  const det = s00 * s11 - s01 * s01;
+  if (!(Math.abs(det) > 1e-9 * (s00 * s11 || 1))) return null;
+  return [(s0y * s11 - s1y * s01) / det, (s1y * s00 - s0y * s01) / det];
+}
+
+function calibrate(text) {
+  const lines = text.trim().split(/\r?\n/);
+  const head = lines.shift().split(',').map(h => h.trim());
+  const col = name => { const i = head.indexOf(name); if (i < 0) throw new Error(`no "${name}" column`); return i; };
+  const ix = { px: col('px'), fl: col('flushes'), cpu: col('cpu_us'), bus: col('bus_us') };
+  const rows = [];
+  for (const l of lines) {
+    const v = l.split(',');
+    const r = { px: +v[ix.px], fl: +v[ix.fl], cpu: +v[ix.cpu] / 1000, bus: +v[ix.bus] / 1000 };
+    if (r.px > 0 && r.fl > 0 && isFinite(r.cpu) && isFinite(r.bus)) rows.push(r);
+  }
+  if (rows.length < 10) throw new Error(`only ${rows.length} usable cycles (need 10+)`);
+  const cpu = fit2(rows, () => 1, r => r.px, r => r.cpu);
+  if (!cpu) throw new Error('all cycles have the same size: turn the knob and run the stress test');
+  const bus = fit2(rows, r => r.px, r => r.fl, r => r.bus);
+  const cal = { a: Math.max(0, cpu[0]), b: Math.max(0, cpu[1]), n: rows.length,
+                maxPx: rows.reduce((m, r) => Math.max(m, r.px), 0) };
+  if (bus && bus[0] > 0 && bus[1] >= 0) { cal.c = bus[0]; cal.d = bus[1]; }
+  return cal;
+}
+
+function calText(cal) {
+  if (!cal) return 'Not calibrated: bus time only, CPU assumed hidden.';
+  const full = W * H;
+  let t = `${cal.n} device cycles. Render: ${cal.a.toFixed(2)} ms + ${(cal.b * 1e6).toFixed(0)} ns/px ` +
+          `(${(cal.a + cal.b * full).toFixed(1)} ms for a full screen).`;
+  t += cal.c != null ? ` Bus: ${(cal.c * 1e6).toFixed(0)} ns/px + ${(cal.d * 1000).toFixed(0)} µs/flush.`
+                     : ' Bus: default model (the CSV did not pin it down).';
+  if (cal.maxPx < full * 0.5) t += ' Few large cycles in the CSV: run the stress test for a better fit.';
+  return t;
+}
 function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e-9)); }
 
 (async () => {
@@ -216,13 +293,14 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     $('lastPx').textContent = c.px.toLocaleString();
     $('lastPct').textContent = (c.px / (W * H) * 100).toFixed(1) + ' %';
     $('lastFlushes').textContent = c.flushes;
-    $('lastMs').textContent = c.ms.toFixed(2) + ' ms';
+    $('lastMs').textContent = busMs(c.px, c.flushes).toFixed(2) + ' ms';
+    $('lastCycle').textContent = CAL ? c.ms.toFixed(2) + ' ms' : 'load a device profile';
     $('hostMs').textContent = hostMs.toFixed(2) + ' ms';
     const frac = c.ms / PANEL_PERIOD_MS;
     const bar = $('budgetBar');
     bar.style.width = Math.min(100, frac * 100) + '%';
     bar.style.background = frac > 1 ? 'var(--bad)' : frac > .85 ? 'var(--warn)' : 'var(--ok)';
-    $('budgetText').textContent = `QSPI time of the last frame: ${c.ms.toFixed(1)} ms`;
+    $('budgetText').textContent = `${CAL ? 'Device' : 'QSPI'} time of the last frame: ${c.ms.toFixed(1)} ms`;
   }
 
   function updateEstimate() {
@@ -394,6 +472,28 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   glass.addEventListener('pointercancel', release);
 
   /* ----------------------------------------------------------- buttons ---- */
+  $('calInfo').textContent = calText(CAL);
+  $('calReset').disabled = !CAL;
+  $('calPick').onclick = () => $('calFile').click();
+  $('calFile').onchange = async () => {
+    const f = $('calFile').files[0];
+    $('calFile').value = '';
+    if (!f) return;
+    try {
+      CAL = calibrate(await f.text());
+      try { localStorage.setItem('knobCal', JSON.stringify(CAL)); } catch (e) { /* private mode */ }
+      $('calInfo').textContent = calText(CAL);
+      $('calReset').disabled = false;
+    } catch (e) {
+      $('calInfo').textContent = `${f.name}: ${e.message}`;
+    }
+  };
+  $('calReset').onclick = () => {
+    CAL = null;
+    try { localStorage.removeItem('knobCal'); } catch (e) { /* private mode */ }
+    $('calInfo').textContent = calText(CAL);
+    $('calReset').disabled = true;
+  };
   $('hold').onclick = () => { X.touch(180, 180, 1); setTimeout(() => X.touch(180, 180, 0), 600); };
   $('spin').onclick = () => {
     const dir = X.value() >= 50 ? -1 : 1;

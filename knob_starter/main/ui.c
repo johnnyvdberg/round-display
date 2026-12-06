@@ -71,26 +71,25 @@ static void dial_update(void)
 
 static void dial_draw_cb(lv_event_t *e)
 {
-    lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
     lv_area_t c;
     lv_obj_get_coords(s_dial, &c);
     lv_draw_line_dsc_t d;
     lv_draw_line_dsc_init(&d);
     d.width = DIAL_W;
     d.round_start = d.round_end = 1;
+    /* lv_draw_line() drops stripes outside the layer's clip area itself, so a partial
+     * redraw only rasterises the stripes that changed. */
     for (int i = 0; i < DIAL_TICKS; i++) {
-        lv_area_t a, clip;
-        tick_area(i, &a);
-        if (!_lv_area_intersect(&clip, &a, ctx->clip_area)) continue;   /* not in this redraw */
         switch (s_tick_state[i]) {
         case TICK_ON:    d.color = COLOR_ACCENT; break;
         case TICK_DIM:   d.color = COLOR_DIM;    break;
         case TICK_FLASH: d.color = COLOR_LIMIT;  break;
         default:         d.color = COLOR_OFF;    break;
         }
-        lv_point_t p1 = { c.x1 + s_tick_in[i].x,  c.y1 + s_tick_in[i].y };
-        lv_point_t p2 = { c.x1 + s_tick_out[i].x, c.y1 + s_tick_out[i].y };
-        lv_draw_line(ctx, &d, &p1, &p2);
+        d.p1.x = c.x1 + s_tick_in[i].x;  d.p1.y = c.y1 + s_tick_in[i].y;
+        d.p2.x = c.x1 + s_tick_out[i].x; d.p2.y = c.y1 + s_tick_out[i].y;
+        lv_draw_line(layer, &d);
     }
 }
 
@@ -100,13 +99,14 @@ static void dial_create(lv_obj_t *parent)
     lv_obj_remove_style_all(s_dial);              /* no background: it draws only stripes */
     lv_obj_set_size(s_dial, 2 * DIAL_R_OUT + DIAL_W + 4, 2 * DIAL_R_OUT + DIAL_W + 4);
     lv_obj_center(s_dial);
-    lv_obj_clear_flag(s_dial, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_clickable(s_dial, false);
+    lv_obj_set_scrollable(s_dial, false);
     const float cx = (2 * DIAL_R_OUT + DIAL_W + 4) / 2.0f;
     for (int i = 0; i < DIAL_TICKS; i++) {
         float a = (DIAL_START + (float)DIAL_SPAN * i / (DIAL_TICKS - 1)) * (float)M_PI / 180.0f;
         float co = cosf(a), si = sinf(a);
-        s_tick_in[i]  = (lv_point_t){ (lv_coord_t)lroundf(cx + DIAL_R_IN * co),  (lv_coord_t)lroundf(cx + DIAL_R_IN * si) };
-        s_tick_out[i] = (lv_point_t){ (lv_coord_t)lroundf(cx + DIAL_R_OUT * co), (lv_coord_t)lroundf(cx + DIAL_R_OUT * si) };
+        s_tick_in[i]  = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_IN * co),  (int32_t)lroundf(cx + DIAL_R_IN * si) };
+        s_tick_out[i] = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_OUT * co), (int32_t)lroundf(cx + DIAL_R_OUT * si) };
         s_tick_state[i] = TICK_OFF;
     }
     lv_obj_add_event_cb(s_dial, dial_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
@@ -125,7 +125,7 @@ static void stress_exec(void *obj, int32_t v)
 
 static void long_press_cb(lv_event_t *e)
 {
-    lv_obj_t *scr = lv_scr_act();
+    lv_obj_t *scr = lv_screen_active();
     s_stress = !s_stress;
     if (s_stress) {
         lv_anim_t a;
@@ -133,12 +133,12 @@ static void long_press_cb(lv_event_t *e)
         lv_anim_set_var(&a, scr);
         lv_anim_set_exec_cb(&a, stress_exec);
         lv_anim_set_values(&a, 0, 359);
-        lv_anim_set_time(&a, 3000);
+        lv_anim_set_duration(&a, 3000);
         lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
         lv_anim_start(&a);
         ui_set_status("stress test: full-screen redraw");
     } else {
-        lv_anim_del(scr, stress_exec);
+        lv_anim_delete(scr, stress_exec);
         lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
         ui_set_status("stress test off");
     }
@@ -156,7 +156,7 @@ static void flash_end_cb(lv_timer_t *t)
 void ui_create(void (*on_tap)(void))
 {
     s_on_tap = on_tap;
-    lv_obj_t *scr = lv_scr_act();
+    lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
 
     dial_create(scr);
@@ -190,7 +190,7 @@ void ui_create(void (*on_tap)(void))
     lv_label_set_text(s_fps, "");
 
     /* Tap toggles haptics; long press toggles the full-screen stress test. */
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_clickable(scr, true);
     lv_obj_add_event_cb(scr, tap_cb, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(scr, long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
 
@@ -271,10 +271,10 @@ static void usb_refresh(lv_timer_t *t)
 {
     usbdisk_state_t st = usbdisk_state();
     if (st == USBDISK_OFF) {              /* the device restarts instead; the web preview gets here */
-        lv_timer_del(s_usb_timer);
+        lv_timer_delete(s_usb_timer);
         s_usb_timer = NULL;
-        lv_scr_load(s_main_scr);
-        lv_obj_del_async(s_usb_scr);
+        lv_screen_load(s_main_scr);
+        lv_obj_delete_async(s_usb_scr);
         s_usb_scr = NULL;
         return;
     }
@@ -304,7 +304,7 @@ bool ui_open_usb_drive(void)
     case ESP_ERR_NOT_SUPPORTED: ui_set_status("USB drive is off (BOARD_USB_DISK)"); return false;
     default:                    ui_set_status("USB drive: busy"); return false;
     }
-    s_main_scr = lv_scr_act();
+    s_main_scr = lv_screen_active();
     s_usb_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_usb_scr, lv_color_black(), 0);
 
@@ -326,7 +326,7 @@ bool ui_open_usb_drive(void)
     lv_obj_set_style_text_align(s_usb_text, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_usb_text, LV_ALIGN_CENTER, 0, 8);
 
-    lv_obj_t *btn = lv_btn_create(s_usb_scr);
+    lv_obj_t *btn = lv_button_create(s_usb_scr);
     lv_obj_set_size(btn, 120, 44);
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(btn, COLOR_ACCENT, 0);
@@ -341,6 +341,6 @@ bool ui_open_usb_drive(void)
     s_usb_shown = -1;
     usb_refresh(NULL);
     s_usb_timer = lv_timer_create(usb_refresh, 200, NULL);
-    lv_scr_load(s_usb_scr);
+    lv_screen_load(s_usb_scr);
     return true;
 }

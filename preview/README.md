@@ -1,6 +1,6 @@
 # LVGL preview in the browser
 
-`knob_starter`'s real UI (`knob_starter/main/ui.c`) running on LVGL 8.4 in WebAssembly, with a
+`knob_starter`'s real UI (`knob_starter/main/ui.c`) running on LVGL 9.6 in WebAssembly, with a
 model of what each frame costs on the ESP32-S3 so you can check a UI change against **60 fps**
 before you flash it.
 
@@ -31,6 +31,12 @@ A cycle over 16.7 ms misses a V-blank and that frame runs at 30 fps. Rendering o
 (shadows, opacity, gradients, image zoom/rotate), which can be slower than the bus on the S3. The
 "render in this browser" number is a relative hint only.
 
+**Calibrate it with your knob:** build the firmware with `BOARD_PROFILE 1`, copy
+`profile/pNNNN.csv` off the SD card and load it with **Load device profile CSV**. The page fits
+`render = a + b·pixels` and `bus = c·pixels + d·flushes` to the measured cycles and estimates each
+cycle as `max(render, bus) + min(render, bus) / flushes` (the two draw buffers overlap rendering and
+transfer). The fit is kept in the browser's local storage until you reset it.
+
 What keeps a UI at 60 fps on this panel:
 - Redraw small areas. A changing label redraws only its box; a moving full-screen background is the
   worst case (the stress test, ~13.5 ms: fits, with ~3 ms spare).
@@ -41,8 +47,10 @@ What keeps a UI at 60 fps on this panel:
 
 Needs only `clang` and `wasm-ld` with the wasm32 target (Ubuntu: `apt install clang lld`). No Emscripten.
 
-    ./build.sh                    # fetches LVGL v8.4.0 into .lvgl/ on the first run
+    ./build.sh                    # fetches LVGL v9.6.0 into .lvgl/ on the first run
     LVGL_DIR=/path/to/lvgl ./build.sh
 
-`libc/` is a tiny freestanding libc: LVGL uses its own allocator and printf here. Rebuild after
+`libc/` is a tiny freestanding libc: LVGL uses its own allocator, string functions and printf here
+(the device uses the C library: `LV_USE_CLIB_*`). The device renders `RGB565_SWAPPED` for the
+panel and the preview plain `RGB565` for the canvas: same pixels, other byte order. Rebuild after
 changing `ui.c`, then commit `web/knob.wasm`.

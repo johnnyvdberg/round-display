@@ -1,5 +1,5 @@
 /*
- * display.c — ST77916 (360x360, QSPI) + LVGL 8.4 port.
+ * display.c — ST77916 (360x360, QSPI) + LVGL 9.6 port.
  *
  * Based on Waveshare ESP-IDF/08_LVGL_Test, extended with items from the ST77916 datasheet V1.0:
  *   - Tearing-effect sync: TEON (35h, V-blank mode) is sent in init; the TE pin (GPIO48) is
@@ -17,8 +17,10 @@
  *   - QSPI clock stays at the driver's 40 MHz: the datasheet's 16 ns minimum write cycle caps the
  *     bus at ~62.5 MHz, and the S3's SPI clock divides from 80 MHz, so 40 MHz is the highest
  *     legal setting.
- *   - Draw buffers: 2 x 1/10 screen in internal DMA RAM.
- *   - CONFIG_LV_COLOR_16_SWAP=y: the panel expects big-endian RGB565.
+ *   - Draw buffers: 2 x 1/10 screen in internal DMA RAM, partial render mode.
+ *   - The panel expects big-endian RGB565: LVGL renders LV_COLOR_FORMAT_RGB565_SWAPPED directly,
+ *     so no byte-swap pass is needed in flush_cb.
+ *   - BOARD_PROFILE 1 times every refresh cycle (display_profile_take).
  */
 #include "display.h"
 #include "board_config.h"
@@ -41,7 +43,7 @@
 
 static const char *TAG = "display";
 
-#define LVGL_TICK_MS        2
+#define LVGL_TOUCH_READ_MS  20              /* was LV_INDEV_DEF_READ_PERIOD in LVGL 8 */
 #define LVGL_TASK_MIN_MS    5
 #define LVGL_TASK_MAX_MS    500
 #define LVGL_BUF_LINES      (BOARD_LCD_V_RES / 10)
@@ -49,6 +51,7 @@ static const char *TAG = "display";
 
 static SemaphoreHandle_t s_lvgl_mux;
 static esp_lcd_panel_io_handle_t s_io;
+static SemaphoreHandle_t s_flush_sem;      /* DMA done -> flush_wait_cb */
 static volatile int s_bl_pending = -1;     /* duty to apply once real frames are on the glass */
 static uint8_t s_bl_duty = 255;
 
@@ -60,6 +63,20 @@ static SemaphoreHandle_t s_te_sem;
 static volatile uint32_t s_te_count;
 static bool s_te_ok;
 static bool s_cycle_started;
+
+#if BOARD_PROFILE
+/* profiler (display_profile_take): per refresh cycle, where the time went */
+#define PROF_RING 256
+static display_prof_t s_prof[PROF_RING];
+static uint32_t s_prof_head, s_prof_tail;          /* head: next write; tail: next read  */
+static portMUX_TYPE s_prof_mux = portMUX_INITIALIZER_UNLOCKED;   /* lvgl task vs DMA ISR */
+static volatile int s_prof_pending = -1;          /* sample waiting for its last DMA     */
+static int64_t s_prof_start_us, s_pending_start_us;   /* lv_timer_handler() start        */
+static uint32_t s_cyc_te_us, s_cyc_wait_us, s_cyc_bus_us, s_cyc_px, s_cyc_flushes;
+static int64_t s_chunk_start_us, s_last_done_us;
+static volatile bool s_chunk_last, s_last_done;   /* chunk in flight is the cycle's last / it finished */
+static bool s_cyc_done;                           /* a refresh cycle ended in this handler */
+#endif
 
 /* sleep */
 static volatile bool s_asleep;
@@ -141,33 +158,121 @@ static void te_start(void)
 }
 
 /* --------------------------------------------------------- LVGL glue ---- */
-static bool flush_ready_cb(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *ctx)
+/* Flush handshake: one chunk is in flight at a time (two draw buffers). The DMA-done ISR gives
+ * s_flush_sem; LVGL blocks on it in flush_wait_cb before it hands over the next buffer. We never
+ * call lv_display_flush_ready(): LVGL clears its flag itself after flush_wait_cb returns, so
+ * every flush is matched by exactly one take, and the CPU sleeps instead of spinning. */
+static bool IRAM_ATTR flush_ready_cb(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *e, void *ctx)
 {
-    lv_disp_flush_ready((lv_disp_drv_t *)ctx);
-    return false;
+#if BOARD_PROFILE
+    int64_t now = esp_timer_get_time();
+    uint32_t dur = (uint32_t)(now - s_chunk_start_us);
+    portENTER_CRITICAL_ISR(&s_prof_mux);
+    s_cyc_bus_us += dur;
+    if (s_chunk_last) {
+        s_last_done = true;
+        s_last_done_us = now;
+        if (s_prof_pending >= 0) {                 /* handler already ended: finish its sample */
+            s_prof[s_prof_pending].bus_us += dur;
+            s_prof[s_prof_pending].frame_us = (uint32_t)(now - s_pending_start_us);
+            s_prof_pending = -1;
+        }
+    }
+    portEXIT_CRITICAL_ISR(&s_prof_mux);
+#endif
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(s_flush_sem, &woken);
+    return woken == pdTRUE;
 }
 
-static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px)
+static void flush_wait_cb(lv_display_t *disp)
 {
-    esp_lcd_panel_handle_t panel = (esp_lcd_panel_handle_t)drv->user_data;
+#if BOARD_PROFILE
+    int64_t t0 = esp_timer_get_time();
+#endif
+    if (xSemaphoreTake(s_flush_sem, pdMS_TO_TICKS(200)) != pdTRUE) {
+        ESP_LOGW(TAG, "flush timeout");            /* a lost DMA-done: carry on, don't hang */
+    }
+#if BOARD_PROFILE
+    s_cyc_wait_us += (uint32_t)(esp_timer_get_time() - t0);
+#endif
+}
+
+#if BOARD_PROFILE
+static void prof_handler_start(void)
+{
+    s_prof_start_us = esp_timer_get_time();
+    portENTER_CRITICAL(&s_prof_mux);
+    s_cyc_te_us = s_cyc_wait_us = s_cyc_bus_us = s_cyc_px = s_cyc_flushes = 0;
+    portEXIT_CRITICAL(&s_prof_mux);
+    s_cyc_done = false;
+}
+
+static void prof_handler_end(void)
+{
+    if (!s_cyc_done) return;                       /* timers only, nothing drawn */
+    uint32_t total = (uint32_t)(esp_timer_get_time() - s_prof_start_us);
+    uint32_t next = (s_prof_head + 1) % PROF_RING;
+    if (next == s_prof_tail) return;               /* reader is behind: drop */
+    display_prof_t *d = &s_prof[s_prof_head];
+    d->t_ms = (uint32_t)(s_prof_start_us / 1000);
+    d->px = s_cyc_px;
+    d->flushes = s_cyc_flushes;
+    d->te_us = s_cyc_te_us;
+    d->wait_us = s_cyc_wait_us;
+    d->cpu_us = total - s_cyc_te_us - s_cyc_wait_us;
+    portENTER_CRITICAL(&s_prof_mux);
+    d->bus_us = s_cyc_bus_us;                      /* the last chunk may still be in flight */
+    if (s_last_done) {
+        d->frame_us = (uint32_t)(s_last_done_us - s_prof_start_us);
+    } else {
+        d->frame_us = 0;
+        s_pending_start_us = s_prof_start_us;
+        s_prof_pending = (int)s_prof_head;         /* the ISR adds the last chunk and frame_us */
+    }
+    s_prof_head = next;
+    portEXIT_CRITICAL(&s_prof_mux);
+}
+#endif
+
+static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
+{
+    esp_lcd_panel_handle_t panel = (esp_lcd_panel_handle_t)lv_display_get_user_data(disp);
+    bool last = lv_display_flush_is_last(disp);
 #if BOARD_LCD_TE_SYNC
     if (s_te_ok && !s_cycle_started) {
+#if BOARD_PROFILE
+        int64_t t0 = esp_timer_get_time();
+#endif
         xSemaphoreTake(s_te_sem, 0);                         /* drop a stale pulse        */
         xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(25));         /* wait for the next V-blank */
+#if BOARD_PROFILE
+        s_cyc_te_us += (uint32_t)(esp_timer_get_time() - t0);
+#endif
     }
 #endif
-    s_cycle_started = true;
-    s_pixels += (uint32_t)(a->x2 - a->x1 + 1) * (uint32_t)(a->y2 - a->y1 + 1);
-    if (lv_disp_flush_is_last(drv)) {
-        s_cycle_started = false;
-        s_frames++;
+    uint32_t n = (uint32_t)(a->x2 - a->x1 + 1) * (uint32_t)(a->y2 - a->y1 + 1);
+#if BOARD_PROFILE
+    s_cyc_px += n;
+    s_cyc_flushes++;
+    if (last) {
+        s_cyc_done = true;
+        s_last_done = false;
     }
+    s_chunk_last = last;
+    s_chunk_start_us = esp_timer_get_time();
+#endif
+    s_cycle_started = !last;
+    s_pixels += n;
+    if (last) s_frames++;
+    /* The draw buffer is already big-endian RGB565 (LV_COLOR_FORMAT_RGB565_SWAPPED). */
     esp_lcd_panel_draw_bitmap(panel, a->x1, a->y1, a->x2 + 1, a->y2 + 1, px);
 }
 
 #if BOARD_LCD_EVEN_ALIGN
-static void rounder_cb(lv_disp_drv_t *drv, lv_area_t *a)
+static void rounder_event_cb(lv_event_t *e)        /* LVGL 9: the rounder is an event */
 {
+    lv_area_t *a = lv_event_get_invalidated_area(e);
     a->x1 = (a->x1 >> 1) << 1;
     a->y1 = (a->y1 >> 1) << 1;
     a->x2 = ((a->x2 >> 1) << 1) + 1;
@@ -175,7 +280,7 @@ static void rounder_cb(lv_disp_drv_t *drv, lv_area_t *a)
 }
 #endif
 
-static void touch_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
+static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     uint16_t x, y;
     if (touch_read(&x, &y)) {
@@ -192,7 +297,8 @@ static void touch_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
     }
 }
 
-static void tick_cb(void *arg) { lv_tick_inc(LVGL_TICK_MS); }
+/* LVGL 9 asks for the time instead of being ticked: no periodic timer interrupt needed. */
+static uint32_t tick_get_cb(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 bool display_lock(int timeout_ms)
 {
@@ -212,7 +318,13 @@ static void lvgl_task(void *arg)
             continue;
         }
         if (display_lock(-1)) {
+#if BOARD_PROFILE
+            prof_handler_start();
             delay = lv_timer_handler();
+            prof_handler_end();
+#else
+            delay = lv_timer_handler();
+#endif
             display_unlock();
         }
         /* The panel RAM holds noise after power-up. Keep the backlight off until LVGL has
@@ -233,11 +345,9 @@ static void lvgl_task(void *arg)
 /* ------------------------------------------------------------ start ---- */
 esp_err_t display_start(void)
 {
-    static lv_disp_draw_buf_t draw_buf;
-    static lv_disp_drv_t disp_drv;
-    static lv_indev_drv_t indev_drv;
-
     backlight_init(0);                            /* dark until the first frame */
+    s_flush_sem = xSemaphoreCreateBinary();
+    if (!s_flush_sem) return ESP_ERR_NO_MEM;
 
     const spi_bus_config_t bus = SH8601_PANEL_BUS_QSPI_CONFIG(
         BOARD_LCD_PIN_PCLK, BOARD_LCD_PIN_D0, BOARD_LCD_PIN_D1, BOARD_LCD_PIN_D2, BOARD_LCD_PIN_D3,
@@ -245,7 +355,7 @@ esp_err_t display_start(void)
     ESP_ERROR_CHECK(spi_bus_initialize(BOARD_LCD_HOST, &bus, SPI_DMA_CH_AUTO));
 
     const esp_lcd_panel_io_spi_config_t io_cfg =
-        SH8601_PANEL_IO_QSPI_CONFIG(BOARD_LCD_PIN_CS, flush_ready_cb, &disp_drv);
+        SH8601_PANEL_IO_QSPI_CONFIG(BOARD_LCD_PIN_CS, flush_ready_cb, NULL);
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)BOARD_LCD_HOST, &io_cfg, &s_io));
 
     sh8601_vendor_config_t vendor = {
@@ -270,39 +380,34 @@ esp_err_t display_start(void)
 #endif
 
     lv_init();
-    size_t buf_px = BOARD_LCD_H_RES * LVGL_BUF_LINES;
-    lv_color_t *b1 = heap_caps_malloc(buf_px * sizeof(lv_color_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    lv_color_t *b2 = heap_caps_malloc(buf_px * sizeof(lv_color_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    lv_tick_set_cb(tick_get_cb);
+    lv_display_t *disp = lv_display_create(BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    if (!disp) return ESP_ERR_NO_MEM;
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565_SWAPPED);   /* panel is big-endian */
+    const uint32_t buf_bytes = BOARD_LCD_H_RES * LVGL_BUF_LINES * 2;       /* LVGL 9: bytes */
+    void *b1 = heap_caps_aligned_alloc(64, buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    void *b2 = heap_caps_aligned_alloc(64, buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!b1 || !b2) return ESP_ERR_NO_MEM;
-    lv_disp_draw_buf_init(&draw_buf, b1, b2, buf_px);
-
-    lv_disp_drv_init(&disp_drv);
-    disp_drv.hor_res = BOARD_LCD_H_RES;
-    disp_drv.ver_res = BOARD_LCD_V_RES;
-    disp_drv.flush_cb = flush_cb;
+    lv_display_set_buffers(disp, b1, b2, buf_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(disp, flush_cb);
+    lv_display_set_flush_wait_cb(disp, flush_wait_cb);
+    lv_display_set_user_data(disp, panel);
 #if BOARD_LCD_EVEN_ALIGN
-    disp_drv.rounder_cb = rounder_cb;
+    lv_display_add_event_cb(disp, rounder_event_cb, LV_EVENT_INVALIDATE_AREA, NULL);
 #endif
-    disp_drv.draw_buf = &draw_buf;
-    disp_drv.user_data = panel;
-    lv_disp_t *disp = lv_disp_drv_register(&disp_drv);
 
-    lv_indev_drv_init(&indev_drv);
-    indev_drv.type = LV_INDEV_TYPE_POINTER;
-    indev_drv.disp = disp;
-    indev_drv.read_cb = touch_cb;
-    lv_indev_drv_register(&indev_drv);
-
-    const esp_timer_create_args_t ta = { .callback = tick_cb, .name = "lv_tick" };
-    esp_timer_handle_t tick;
-    ESP_ERROR_CHECK(esp_timer_create(&ta, &tick));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(tick, LVGL_TICK_MS * 1000));
+    lv_indev_t *indev = lv_indev_create();
+    lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(indev, touch_cb);
+    lv_indev_set_display(indev, disp);
+    lv_timer_set_period(lv_indev_get_read_timer(indev), LVGL_TOUCH_READ_MS);
 
     s_lvgl_mux = xSemaphoreCreateRecursiveMutex();
     if (!s_lvgl_mux) return ESP_ERR_NO_MEM;
     if (xTaskCreatePinnedToCore(lvgl_task, "lvgl", 6 * 1024, NULL, 2, NULL, 1) != pdPASS) return ESP_ERR_NO_MEM;
 
-    ESP_LOGI(TAG, "panel %dx%d up (backlight off until display_show())", BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+    ESP_LOGI(TAG, "panel %dx%d up, LVGL %d.%d.%d (backlight off until display_show())", BOARD_LCD_H_RES,
+             BOARD_LCD_V_RES, LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
     return ESP_OK;
 }
 
@@ -338,7 +443,7 @@ void display_wake(void)
     panel_cmd(0x29);                              /* DISPON */
     display_lock(-1);
     s_asleep = false;
-    lv_obj_invalidate(lv_scr_act());              /* redraw anything that changed meanwhile */
+    lv_obj_invalidate(lv_screen_active());              /* redraw anything that changed meanwhile */
     display_unlock();
     display_show(s_bl_duty);                      /* backlight once the frame is pushed */
     ESP_LOGI(TAG, "awake");
@@ -352,3 +457,19 @@ void display_stats(uint32_t *frames, uint32_t *pixels, bool *te_synced)
     if (pixels) *pixels = s_pixels;
     if (te_synced) *te_synced = s_te_ok;
 }
+
+#if BOARD_PROFILE
+size_t display_profile_take(display_prof_t *out, size_t max)
+{
+    size_t n = 0;
+    if (!display_lock(50)) return 0;
+    while (n < max && s_prof_tail != s_prof_head && (int)s_prof_tail != s_prof_pending) {
+        out[n++] = s_prof[s_prof_tail];
+        s_prof_tail = (s_prof_tail + 1) % PROF_RING;
+    }
+    display_unlock();
+    return n;
+}
+#else
+size_t display_profile_take(display_prof_t *out, size_t max) { return 0; }
+#endif

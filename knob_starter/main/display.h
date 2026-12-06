@@ -1,7 +1,8 @@
-/* display.h — backlight, ST77916 QSPI panel, LVGL 8.4 port with touch input. */
+/* display.h — backlight, ST77916 QSPI panel, LVGL 9.6 port with touch input. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "esp_err.h"
 
 esp_err_t display_start(void);              /* panel + LVGL + LVGL task */
@@ -20,3 +21,15 @@ bool      display_is_asleep(void);
 
 /* Running totals since boot: refresh cycles flushed, pixels sent, TE sync active. */
 void      display_stats(uint32_t *frames, uint32_t *pixels, bool *te_synced);
+
+/* Profiler (BOARD_PROFILE 1): one sample per refresh cycle. Times in microseconds.
+ *   cpu_us    lv_timer_handler() time that was not waiting: layout, timers, rendering
+ *   wait_us   LVGL waiting for a DMA transfer to free a draw buffer
+ *   te_us     waiting for the panel's V-blank (TE sync)
+ *   bus_us    total QSPI DMA time of the cycle's chunks
+ *   frame_us  handler start to the last pixel on the panel: the real cycle length */
+typedef struct {
+    uint32_t t_ms, px, flushes, cpu_us, wait_us, te_us, bus_us, frame_us;
+} display_prof_t;
+/* Copy out finished samples, oldest first (app task). Returns how many. */
+size_t    display_profile_take(display_prof_t *out, size_t max);

@@ -30,7 +30,7 @@ Read in December 2026.
 | Knob decoding | "bidi switch", 3 ms poll, counts on rising edge | same idea, 3 ms poll, atomic step counter | 1 ms poll, counts at pulse **end for either polarity** (rest level learned or from probe), plus a quadrature mode; queue with `dt` for acceleration |
 | Haptics | ERM open loop, effects played straight from callers | device reset, ERM closed loop (RATED_V 0x53, OD_CLAMP 0x89), unsynchronised I2C writes from any task | device reset, open loop (vendor) or closed loop (RostiMelk values) via `BOARD_HAPTIC_CLOSED_LOOP`; one task owns I2C, 1-slot mailbox coalesces fast spins, auto standby |
 | HAPTIC_EN (GPIO38) | never driven | never driven | probe determines wiring with pulls only; driven only if proven safe |
-| Display | SH8601 driver + ST77916 init, LVGL 8 | `esp_lcd_st77916`, 50 MHz, LVGL 9 + esp_lvgl_port | SH8601 driver + vendor init (known good), LVGL 8.4; **backlight held off until the first frame** (RostiMelk's "power-up noise" gotcha) |
+| Display | SH8601 driver + ST77916 init, LVGL 8 | `esp_lcd_st77916`, 50 MHz, LVGL 9 + esp_lvgl_port | SH8601 driver + vendor init (known good), LVGL 9.6; **backlight held off until the first frame** (RostiMelk's "power-up noise" gotcha) |
 | Audio | demo on 39/40/41 | 39/40/41 → PCM5100A | `audio.c` only on `BOARD_REV_S3_I2S`, no-op otherwise |
 
 ## What we took from the others

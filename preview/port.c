@@ -1,5 +1,5 @@
 /*
- * port.c — runs knob_starter's real UI (knob_starter/main/ui.c) on LVGL 8.4 in the browser.
+ * port.c — runs knob_starter's real UI (knob_starter/main/ui.c) on LVGL 9.6 in the browser.
  *
  * The display driver is set up like display.c on the ESP32-S3, so LVGL makes the same
  * decisions it makes on the device:
@@ -28,7 +28,7 @@
 #define MAX_CYCLES  16                      /* refresh cycles kept between two JS frames */
 
 static uint16_t s_fb[H_RES * V_RES];
-static lv_color_t s_buf1[H_RES * BUF_LINES], s_buf2[H_RES * BUF_LINES];
+static uint16_t s_buf1[H_RES * BUF_LINES], s_buf2[H_RES * BUF_LINES];
 
 /* ------------------------------------------------------------ cycle stats ---- */
 typedef struct { int16_t x1, y1, x2, y2; } area16_t;
@@ -42,18 +42,19 @@ static uint32_t s_cyc_n, s_cyc_px[MAX_CYCLES], s_cyc_flushes[MAX_CYCLES];
 static area16_t s_last_area[MAX_AREAS];
 static uint32_t s_last_areas;
 
-static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px)
+static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px_map)
 {
+    const uint16_t *px = (const uint16_t *)px_map;
     int w = a->x2 - a->x1 + 1;
     for (int y = a->y1; y <= a->y2; y++) {
-        lv_memcpy(&s_fb[y * H_RES + a->x1], px, (size_t)w * sizeof(lv_color_t));
+        lv_memcpy(&s_fb[y * H_RES + a->x1], px, (size_t)w * 2);
         px += w;
     }
     s_cur_px += (uint32_t)w * (uint32_t)(a->y2 - a->y1 + 1);
     s_cur_flushes++;
     if (s_cur_areas < MAX_AREAS) s_cur_area[s_cur_areas++] = (area16_t){ a->x1, a->y1, a->x2, a->y2 };
 
-    if (lv_disp_flush_is_last(drv)) {
+    if (lv_display_flush_is_last(disp)) {
         if (s_cyc_n < MAX_CYCLES) {
             s_cyc_px[s_cyc_n] = s_cur_px;
             s_cyc_flushes[s_cyc_n] = s_cur_flushes;
@@ -63,11 +64,12 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px)
         s_last_areas = s_cur_areas;
         s_cur_px = s_cur_flushes = s_cur_areas = 0;
     }
-    lv_disp_flush_ready(drv);              /* the copy is synchronous */
+    lv_display_flush_ready(disp);          /* the copy is synchronous */
 }
 
-static void rounder_cb(lv_disp_drv_t *drv, lv_area_t *a)   /* display.c, BOARD_LCD_EVEN_ALIGN */
+static void rounder_cb(lv_event_t *e)      /* display.c, BOARD_LCD_EVEN_ALIGN */
 {
+    lv_area_t *a = lv_event_get_invalidated_area(e);
     a->x1 = (a->x1 >> 1) << 1;
     a->y1 = (a->y1 >> 1) << 1;
     a->x2 = ((a->x2 >> 1) << 1) + 1;
@@ -78,7 +80,7 @@ static void rounder_cb(lv_disp_drv_t *drv, lv_area_t *a)   /* display.c, BOARD_L
 static int16_t s_tx, s_ty;
 static bool s_pressed;
 
-static void touch_cb(lv_indev_drv_t *drv, lv_indev_data_t *data)
+static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     data->point.x = s_tx;
     data->point.y = s_ty;
@@ -150,27 +152,26 @@ static void demo_follow(void)
 /* ---------------------------------------------------------------- exports ---- */
 static uint32_t s_last_ms;
 
+static uint32_t s_tick_ms;
+static uint32_t tick_cb(void) { return s_tick_ms; }
+
 EXPORT(init) void init(uint32_t now_ms)
 {
-    static lv_disp_draw_buf_t draw_buf;
-    static lv_disp_drv_t disp_drv;
-    static lv_indev_drv_t indev_drv;
-
     lv_init();
-    lv_disp_draw_buf_init(&draw_buf, s_buf1, s_buf2, H_RES * BUF_LINES);
-    lv_disp_drv_init(&disp_drv);
-    disp_drv.hor_res = H_RES;
-    disp_drv.ver_res = V_RES;
-    disp_drv.flush_cb = flush_cb;
-    disp_drv.rounder_cb = rounder_cb;
-    disp_drv.draw_buf = &draw_buf;
-    lv_disp_t *disp = lv_disp_drv_register(&disp_drv);
+    lv_tick_set_cb(tick_cb);
+    s_tick_ms = now_ms;
 
-    lv_indev_drv_init(&indev_drv);
-    indev_drv.type = LV_INDEV_TYPE_POINTER;
-    indev_drv.disp = disp;
-    indev_drv.read_cb = touch_cb;
-    lv_indev_drv_register(&indev_drv);
+    lv_display_t *disp = lv_display_create(H_RES, V_RES);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(disp, s_buf1, s_buf2, sizeof s_buf1, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(disp, flush_cb);
+    lv_display_add_event_cb(disp, rounder_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+
+    lv_indev_t *indev = lv_indev_create();
+    lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(indev, touch_cb);
+    lv_indev_set_display(indev, disp);
+    lv_timer_set_period(lv_indev_get_read_timer(indev), 20);   /* display.c: LVGL_TOUCH_READ_MS */
 
     ui_create(on_tap);
     ui_set_status("tap: haptics  hold: stress test");   /* main.c, haptic driver present */
@@ -187,7 +188,7 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     s_now = now_ms;
     usb_sim();
     demo_follow();
-    lv_tick_inc(dt);
+    s_tick_ms += dt;
     s_cyc_n = 0;
     lv_timer_handler();
     return s_cyc_n;

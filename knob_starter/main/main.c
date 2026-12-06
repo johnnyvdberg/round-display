@@ -22,6 +22,7 @@
 #include "battery.h"
 #include "sdcard.h"
 #include "usbdisk.h"
+#include "profile.h"
 #include "nvs_flash.h"
 #include "esp_timer.h"
 #include "lvgl.h"
@@ -161,6 +162,7 @@ static void app_task(void *arg)
         bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(moving ? 10 : 100)) == pdTRUE;
         usbdisk_service();                     /* USB drive mode switch-over, if requested */
         update_battery();
+        profile_service();                     /* BOARD_PROFILE: CSV to the SD card */
 
         if (display_is_asleep()) {
             uint16_t x, y;
@@ -186,7 +188,7 @@ static void app_task(void *arg)
         uint32_t touch_idle_ms = 0;
         bool animating = false;
         if (display_lock(20)) {
-            touch_idle_ms = lv_disp_get_inactive_time(NULL);
+            touch_idle_ms = lv_display_get_inactive_time(lv_display_get_default());
             animating = ui_stress_running();
             display_unlock();
         }

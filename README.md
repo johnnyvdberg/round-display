@@ -59,7 +59,7 @@ knob-flash backup <s3|esp32>
 
 Everything builds on one Linux machine; CI (`.github/workflows/build.yml`) runs the same steps on each push.
 
-**Firmware** (ESP-IDF 5.4.1, LVGL 8.4, `esp_lcd_sh8601` 1.0.1):
+**Firmware** (ESP-IDF 5.4.1, LVGL 9.6, `esp_lcd_sh8601` 1.0.1):
 
 ```
 cd knob_starter && idf.py set-target esp32s3 build    # likewise rev_probe (esp32s3), coproc_sleep (esp32)
@@ -147,6 +147,35 @@ computer, then tap Done; the knob restarts. `usbdisk.h` has the bare API (start,
   `monitor` can't see the S3 until Done. To flash anyway, hold BOOT while plugging in.
 - No drive on the computer? Flip the USB-C plug (it selects the chip). Full-speed USB, about 1 MB/s.
 - Try the screen in the browser: `preview/`, **USB drive** button.
+
+### What the SD card is for
+
+A FAT32 microSD card is optional; everything runs without one. With one in:
+- **Battery learning** (`/battlog/`): discharge logs and the fitted model for your cell (see Battery).
+- **Display profiling** (`/profile/`, `BOARD_PROFILE 1`): per-frame timing for calibrating the web preview (below).
+- **Your own files:** `sdcard.h` mounts the card at `/sdcard`, so plain `fopen`/`fprintf` work. Good uses are
+  settings or presets as text files, images and fonts for LVGL (enable an LVGL file system driver such as
+  `LV_USE_FS_STDIO` and load from `/sdcard`), and event logs. Open, append, close: a pulled card or flat battery then
+  costs at most the last line.
+- **Getting files on and off:** USB drive mode (above), or take the card out.
+
+### Display profiling (`BOARD_PROFILE`)
+
+Set `BOARD_PROFILE 1` in `board_config.h` to time every LVGL refresh cycle on the device. `display.c` measures:
+- **render CPU:** `lv_timer_handler` time minus the waits;
+- **waits:** for a free draw buffer, and for the panel's TE line;
+- **bus time:** of each QSPI chunk, from the DMA-done interrupt.
+
+Once a second `profile.c` logs a summary line to the console and appends the cycles to
+`/sdcard/profile/pNNNN.csv` (one file per boot, `t_ms,px,flushes,cpu_us,wait_us,te_us,bus_us,frame_us,scene`).
+
+To calibrate the preview with it:
+1. Use the knob for a minute, and hold the screen for the stress test so there are full-screen cycles too.
+2. Copy the CSV off with USB drive mode.
+3. In the web preview, use **Load device profile CSV**. The 60 fps estimate then uses your knob's measured render and
+   bus times instead of the bus-only model.
+
+Profiling costs a few µs per cycle; leave it off in normal builds.
 
 ### Co-processor
 

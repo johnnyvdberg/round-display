@@ -54,6 +54,10 @@
                                            datasheet states no such rule (it comes from SH8601
                                            AMOLED examples): try 0, keep 1 if artefacts appear */
 #define BOARD_SHOW_FPS          1       /* fps + flushed-pixel counter on screen and in the log */
+/* 1: time every LVGL refresh cycle (CPU render, waits, QSPI transfer) and write it to
+ * /sdcard/profile/pNNNN.csv once a second (profile.h). Copy the CSV off with USB drive mode and
+ * load it in the web preview to calibrate its timing model. Costs a few us per cycle. */
+#define BOARD_PROFILE           0
 #define BOARD_DISPLAY_SLEEP_S   30      /* panel + backlight sleep after this many idle seconds;
                                            0 = never. Wake: turn the knob or touch the screen */
 
