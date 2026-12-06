@@ -2,7 +2,7 @@
  * knob_starter — base firmware for the Waveshare ESP32-S3-Knob-Touch-LCD-1.8.
  *
  *   knob   ->  queue  ->  app task (app.c)  ->  haptic tick + dial + "set" to Home Assistant
- *   touch  ->  LVGL   ->  tap: pick a device   hold: settings
+ *   touch  ->  LVGL   ->  home (a room) / dial (a device), radial menu on a long press
  *   Home Assistant  <->  ESPHome Bluetooth proxy  <->  link.c (BLE)  <->  app.c
  *   Wi-Fi only while the setup screen is open (netcfg.c, QR codes)
  *
@@ -43,6 +43,8 @@ uint32_t plat_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 bool plat_lock(void) { return display_lock(50); }
 void plat_unlock(void) { display_unlock(); }
 
+void plat_poke(void) { knob_post(KNOB_SRC_POKE); }
+
 void plat_haptic(plat_haptic_t h)
 {
     switch (h) {
@@ -77,8 +79,10 @@ static void welcome_done(void)
 }
 
 static const ui_cb_t s_ui_cb = {
-    .on_tap = app_open_picker,
-    .on_select = app_select,
+    .on_tap = app_on_tap,
+    .on_menu = app_on_menu,
+    .on_menu_hover = app_on_menu_hover,
+    .on_menu_pick = app_on_menu_pick,
     .toggle_haptics = toggle_haptics,
     .haptics_on = haptics_on,
     .on_welcome_done = welcome_done,
@@ -140,7 +144,8 @@ static void wake_display(void)
 {
     power_screen_on();
     haptic_power(true);
-    display_wake();
+    app_home();                                /* waking up always shows the room, drawn */
+    display_wake();                            /* before the panel comes back on */
     link_set_awake(true);
     s_asleep_since_us = 0;
 }
@@ -170,15 +175,7 @@ static void update_battery(void)
 
     if (display_is_asleep() || now - last_ui_us < 5000000) return;
     last_ui_us = now;
-    char txt[32];
-    if (b.usb) {
-        snprintf(txt, sizeof txt, LV_SYMBOL_CHARGE " %s", b.charging ? "charging" : (b.soc >= 100 ? "full" : "USB"));
-    } else {
-        const char *sym = b.soc > 80 ? LV_SYMBOL_BATTERY_FULL : b.soc > 55 ? LV_SYMBOL_BATTERY_3 :
-                          b.soc > 30 ? LV_SYMBOL_BATTERY_2 : b.soc > 10 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
-        snprintf(txt, sizeof txt, "%s %d%%", sym, b.soc);
-    }
-    if (display_lock(20)) { ui_set_battery(txt); display_unlock(); }
+    if (display_lock(20)) { ui_set_battery(b.soc, b.usb, b.charging); display_unlock(); }
 }
 
 static void app_task(void *arg)
@@ -300,7 +297,7 @@ void app_main(void)
 
     if (display_lock(-1)) {
         ui_create(&s_ui_cb);
-        ui_set_status(haptic_ready() ? "tap: devices  hold: settings" : "no haptic driver");
+        if (!haptic_ready()) ui_set_status("no haptic driver");
         if (!set.onboarded) ui_open_network(true);   /* first boot: Wi-Fi setup QR code */
         display_unlock();
     }

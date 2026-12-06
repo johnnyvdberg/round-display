@@ -6,19 +6,166 @@
 #include "usbdisk.h"
 #include "netcfg.h"
 
-static const ui_cb_t *s_cb;
-static lv_obj_t *s_main_scr;
-static lv_obj_t *s_dial, *s_value, *s_actual, *s_status, *s_fps, *s_batt, *s_name, *s_link;
-static bool s_stress;
-static lv_timer_t *s_flash_timer;
-static char s_actual_text[24];
+/* fonts/: Jost (SIL Open Font License) and Material Symbols Rounded (Apache 2.0), converted
+ * with lv_font_conv; see fonts/README.md */
+LV_FONT_DECLARE(jost_14)
+LV_FONT_DECLARE(jost_16)
+LV_FONT_DECLARE(jost_20)
+LV_FONT_DECLARE(jost_medium_14)
+LV_FONT_DECLARE(jost_light_26)
+LV_FONT_DECLARE(jost_light_44)
+LV_FONT_DECLARE(jost_light_84)
+LV_FONT_DECLARE(icons_16)
+LV_FONT_DECLARE(icons_26)
+LV_FONT_DECLARE(icons_56)
 
-#define COLOR_ACCENT lv_color_hex(0x3DA5FF)
-#define COLOR_LIMIT  lv_color_hex(0xFF5A4F)
-#define COLOR_OFF    lv_color_hex(0x2A2A2A)
-#define COLOR_DIM    lv_color_mix(COLOR_ACCENT, lv_color_black(), 90)   /* ~35 % intensity */
-#define COLOR_MUTED  lv_color_hex(0x9A9A9A)
-#define COLOR_FAINT  lv_color_hex(0x5A5A5A)
+/* Material Symbols code points, UTF-8 */
+#define ICON_LIGHT      "\xEE\x83\xB0"   /* U+E0F0 lightbulb */
+#define ICON_BLINDS     "\xEE\x8A\x86"   /* U+E286 blinds */
+#define ICON_FAN        "\xEF\x85\xA8"   /* U+F168 mode_fan */
+#define ICON_SPEAKER    "\xEE\x8C\xAD"   /* U+E32D speaker */
+#define ICON_THERMO     "\xEF\x81\xB6"   /* U+F076 thermostat */
+#define ICON_TUNE       "\xEE\x90\xA9"   /* U+E429 tune */
+#define ICON_HOME       "\xEE\xA2\x8A"   /* U+E88A home */
+#define ICON_SETTINGS   "\xEE\xA2\xB8"   /* U+E8B8 settings */
+#define ICON_BT         "\xEE\x86\xA7"   /* U+E1A7 bluetooth */
+#define ICON_BATTERY    "\xEE\x86\xA4"   /* U+E1A4 battery_full */
+#define ICON_CHARGING   "\xEE\x86\xA3"   /* U+E1A3 battery_charging_full */
+#define ICON_BOLT       "\xEE\xA8\x8B"   /* U+EA0B bolt */
+#define ICON_USB        "\xEE\x87\xA0"   /* U+E1E0 usb */
+
+/* Palette: the housing is bright red, so the screen stays black with warm whites and greys
+ * and a single cool accent, teal, the complement of the red. */
+#define COLOR_ACCENT  lv_color_hex(0x5FD4CC)
+#define COLOR_ON_ACC  lv_color_hex(0x04110F)          /* text on the accent */
+#define COLOR_TEXT    lv_color_hex(0xF5F1EC)
+#define COLOR_MUTED   lv_color_hex(0x9C978F)
+#define COLOR_FAINT   lv_color_hex(0x5C5853)
+#define COLOR_LINE    lv_color_hex(0x1F1D1B)          /* dividers */
+#define COLOR_OFF     lv_color_hex(0x262422)          /* unlit stripes */
+#define COLOR_SEG     lv_color_hex(0x151413)          /* menu segments, buttons */
+#define COLOR_BUTTON  lv_color_hex(0x1C1B19)
+#define COLOR_LIMIT   lv_color_hex(0xFF7A5C)
+#define COLOR_DIM     lv_color_mix(COLOR_ACCENT, lv_color_black(), 90)   /* ~35 % intensity */
+
+static const ui_cb_t *s_cb;
+static lv_obj_t *s_main_scr, *s_home, *s_dialview;
+static bool s_stress;
+static lv_obj_t *s_set_scr;              /* settings screen, if open */
+
+/* --------------------------------------------------------------- helpers ---- */
+static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int y)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, color, 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(l, "");
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, y);
+    return l;
+}
+
+/* small capitals line: "LIVING ROOM", spaced */
+static lv_obj_t *caps_label(lv_obj_t *parent, int y, int width)
+{
+    lv_obj_t *l = label(parent, &jost_14, COLOR_MUTED, y);
+    lv_obj_set_style_text_letter_space(l, 3, 0);
+    lv_obj_set_width(l, width);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    return l;
+}
+
+/* lv_label_set_text() invalidates even when nothing changes; these are called periodically,
+ * so an unchanged text must not cost a redraw (and the CPU wake-up that comes with it). */
+static void set_text(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+}
+
+/* upper case for ASCII and Latin-1 ("Küche" -> "KÜCHE"); other letters stay as they are */
+static void set_caps(lv_obj_t *label, const char *text)
+{
+    char buf[48];
+    size_t i = 0;
+    for (; text[i] && i + 1 < sizeof buf; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c >= 'a' && c <= 'z') c -= 32;
+        else if (i > 0 && (unsigned char)text[i - 1] == 0xC3 && c >= 0xA0 && c <= 0xBE && c != 0xB7) c -= 32;
+        buf[i] = (char)c;
+    }
+    while (i && ((unsigned char)buf[i - 1] & 0xC0) == 0xC0) i--;   /* no half character at a cut */
+    buf[i] = 0;
+    set_text(label, buf);
+}
+
+static lv_obj_t *container(lv_obj_t *parent)
+{
+    lv_obj_t *c = lv_obj_create(parent);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_clickable(c, false);          /* touches go to the screen behind */
+    lv_obj_set_scrollable(c, false);
+    return c;
+}
+
+/* a number with its unit raised beside it: "21.5 °C" */
+static lv_obj_t *number_row(lv_obj_t *parent, int y, lv_obj_t **num, lv_obj_t **unit)
+{
+    lv_obj_t *row = container(parent);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(row, 4, 0);
+    lv_obj_align(row, LV_ALIGN_CENTER, 0, y);
+    *num = lv_label_create(row);
+    lv_obj_set_style_text_font(*num, &jost_light_84, 0);
+    lv_obj_set_style_text_color(*num, COLOR_TEXT, 0);
+    lv_obj_set_style_text_letter_space(*num, -2, 0);
+    lv_label_set_text(*num, "");
+    *unit = lv_label_create(row);
+    lv_obj_set_style_text_font(*unit, &jost_light_26, 0);
+    lv_obj_set_style_text_color(*unit, COLOR_MUTED, 0);
+    lv_obj_set_style_pad_top(*unit, 22, 0);   /* cap height of the unit level with the digits */
+    lv_label_set_text(*unit, "");
+    return row;
+}
+
+static lv_obj_t *pill(lv_obj_t *parent, const char *text, int w, lv_color_t bg, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, w, 40);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b, bg, 0);
+    lv_obj_set_style_bg_color(b, COLOR_OFF, LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(b, 0, 0);      /* a shadow costs CPU on every redraw */
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, &jost_16, 0);
+    lv_obj_set_style_text_color(l, COLOR_TEXT, 0);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+    return b;
+}
+
+static void pill_set_text(lv_obj_t *b, const char *text) { lv_label_set_text(lv_obj_get_child(b, 0), text); }
+
+static lv_obj_t *screen_new(void)
+{
+    lv_obj_t *scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+    lv_obj_set_style_text_font(scr, &jost_16, 0);
+    lv_obj_set_scrollable(scr, false);
+    return scr;
+}
+
+/* back to home or the dial, whichever was showing; the screen we leave is deleted once its
+ * event handling is over */
+static void screen_close(lv_obj_t **scr)
+{
+    if (!*scr) return;
+    if (lv_screen_active() == *scr) lv_screen_load(s_main_scr);
+    lv_obj_delete_async(*scr);
+    *scr = NULL;
+}
 
 /* ------------------------------------------------------------------ dial ----
  * Radial stripes on a 270-degree arc, open at the bottom. Two values, told apart by intensity:
@@ -30,17 +177,20 @@ static char s_actual_text[24];
 #define DIAL_TICKS    51                  /* one stripe per 2 % of the range             */
 #define DIAL_R_OUT    168                 /* stripe ends, px from the centre (screen r = 180) */
 #define DIAL_R_IN     146
-#define DIAL_W        4                   /* stripe width, round caps                */
+#define DIAL_W        2                   /* stripe width, round caps                */
 #define DIAL_START    135                 /* degrees, LVGL convention: 0 = 3 o'clock, clockwise */
 #define DIAL_SPAN     270
 
 enum { TICK_OFF, TICK_DIM, TICK_ON, TICK_FLASH, TICK_UNSET = 0xFF };
 
+static lv_obj_t *s_dial, *s_d_room, *s_d_name, *s_d_value, *s_d_unit, *s_d_state;
 static lv_point_t s_tick_in[DIAL_TICKS], s_tick_out[DIAL_TICKS];  /* relative to the dial */
 static uint8_t s_tick_state[DIAL_TICKS];
 static int s_steps = UI_MAX - UI_MIN;     /* range of the selected device: 0..s_steps */
 static int s_cmd, s_act = -1;             /* step indexes; s_act -1 = unknown */
 static bool s_flash;
+static lv_timer_t *s_flash_timer;
+static char s_actual_text[24], s_state_text[24], s_unit_text[12];
 
 static int ticks_for(int v)               /* how many stripes a value fills */
 {
@@ -120,61 +270,453 @@ static void dial_create(lv_obj_t *parent)
     lv_obj_add_event_cb(s_dial, dial_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 }
 
-/* --------------------------------------------------------------- helpers ---- */
-static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int y)
+static void flash_end_cb(lv_timer_t *t)
 {
-    lv_obj_t *l = lv_label_create(parent);
-    lv_obj_set_style_text_font(l, font, 0);
-    lv_obj_set_style_text_color(l, color, 0);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(l, "");
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, y);
-    return l;
+    s_flash = false;
+    dial_update();
+    s_flash_timer = NULL;               /* one-shot timer deletes itself (repeat count 1) */
 }
 
-static lv_obj_t *pill(lv_obj_t *parent, const char *text, int w, lv_color_t bg, lv_event_cb_t cb)
+/* the accent line: "now 21" while the device catches up, else its state word */
+static void state_line_update(void)
 {
-    lv_obj_t *b = lv_button_create(parent);
-    lv_obj_set_size(b, w, 38);
-    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(b, bg, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);      /* a shadow costs CPU on every redraw */
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l = lv_label_create(b);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
-    lv_label_set_text(l, text);
-    lv_obj_center(l);
-    return b;
+    char buf[48];
+    if (s_act >= 0 && s_act != s_cmd) {
+        lv_snprintf(buf, sizeof buf, "now %s%s", s_actual_text, s_unit_text);
+        set_text(s_d_state, buf);
+    } else {
+        set_text(s_d_state, s_state_text);
+    }
 }
 
-static void pill_set_text(lv_obj_t *b, const char *text) { lv_label_set_text(lv_obj_get_child(b, 0), text); }
-
-static lv_obj_t *screen_new(void)
+void ui_set_target(const char *room, const char *name, const char *unit, int steps)
 {
-    lv_obj_t *scr = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
-    lv_obj_set_scrollable(scr, false);
-    return scr;
+    set_caps(s_d_room, room);
+    set_text(s_d_name, name);
+    lv_strlcpy(s_unit_text, unit, sizeof s_unit_text);
+    set_text(s_d_unit, unit);
+    s_steps = steps > 0 ? steps : 1;
+    s_flash = false;
+    s_state_text[0] = 0;
+    dial_update();
 }
 
-/* back to the dial; the screen we leave is deleted once its event handling is over */
-static void screen_close(lv_obj_t **scr)
+void ui_set_value(int index, const char *text)
 {
-    if (!*scr) return;
-    if (lv_screen_active() == *scr) lv_screen_load(s_main_scr);
-    lv_obj_delete_async(*scr);
-    *scr = NULL;
+    s_cmd = index;
+    set_text(s_d_value, text);
+    state_line_update();
+    dial_update();
+}
+
+void ui_set_actual(int index, const char *text)
+{
+    s_act = index;
+    lv_strlcpy(s_actual_text, text, sizeof s_actual_text);
+    state_line_update();
+    dial_update();
+}
+
+void ui_set_state(const char *text)
+{
+    lv_strlcpy(s_state_text, text, sizeof s_state_text);
+    state_line_update();
+}
+
+void ui_flash_limit(void)
+{
+    s_flash = true;
+    dial_update();
+    if (s_flash_timer) {
+        lv_timer_reset(s_flash_timer);
+    } else {
+        s_flash_timer = lv_timer_create(flash_end_cb, 180, NULL);
+        lv_timer_set_repeat_count(s_flash_timer, 1);
+    }
+}
+
+/* ------------------------------------------------------------------ home ---- */
+#define ROW_W     204
+#define ROW_STEP  30
+
+static lv_obj_t *s_h_room, *s_h_numrow, *s_h_value, *s_h_unit, *s_h_sub;
+static lv_obj_t *s_h_row[UI_ROWS], *s_h_key[UI_ROWS], *s_h_val[UI_ROWS], *s_h_div[UI_ROWS - 1];
+static int s_h_rows = -1;
+
+/* Everything moves down by half a row for each row missing, so the block stays centred. */
+static void home_layout(int rows)
+{
+    if (rows == s_h_rows) return;
+    s_h_rows = rows;
+    int dy = (UI_ROWS - rows) * ROW_STEP / 2;
+    lv_obj_align(s_h_room, LV_ALIGN_CENTER, 0, -112 + dy);
+    lv_obj_align(s_h_numrow, LV_ALIGN_CENTER, 0, -48 + dy);
+    lv_obj_align(s_h_sub, LV_ALIGN_CENTER, 0, 4 + dy);
+    for (int i = 0; i < UI_ROWS; i++) {
+        lv_obj_align(s_h_row[i], LV_ALIGN_CENTER, 0, 40 + i * ROW_STEP + dy);
+        lv_obj_set_hidden(s_h_row[i], i >= rows);
+    }
+    for (int i = 0; i < UI_ROWS - 1; i++) {
+        lv_obj_align(s_h_div[i], LV_ALIGN_CENTER, 0, 40 + i * ROW_STEP + ROW_STEP / 2 + dy);
+        lv_obj_set_hidden(s_h_div[i], i + 1 >= rows);
+    }
+}
+
+static void home_create(lv_obj_t *parent)
+{
+    s_home = container(parent);
+    lv_obj_set_size(s_home, LV_PCT(100), LV_PCT(100));
+    s_h_room = caps_label(s_home, -112, 240);
+    s_h_numrow = number_row(s_home, -48, &s_h_value, &s_h_unit);
+    s_h_sub = label(s_home, &jost_16, COLOR_ACCENT, 4);
+    for (int i = 0; i < UI_ROWS; i++) {
+        lv_obj_t *row = container(s_home);
+        lv_obj_set_size(row, ROW_W, 24);
+        s_h_key[i] = lv_label_create(row);
+        lv_obj_set_style_text_font(s_h_key[i], &jost_16, 0);
+        lv_obj_set_style_text_color(s_h_key[i], COLOR_MUTED, 0);
+        lv_obj_set_width(s_h_key[i], ROW_W / 2 - 4);
+        lv_label_set_long_mode(s_h_key[i], LV_LABEL_LONG_MODE_DOTS);
+        lv_label_set_text(s_h_key[i], "");
+        lv_obj_align(s_h_key[i], LV_ALIGN_LEFT_MID, 0, 0);
+        s_h_val[i] = lv_label_create(row);
+        lv_obj_set_style_text_font(s_h_val[i], &jost_16, 0);
+        lv_obj_set_style_text_color(s_h_val[i], COLOR_TEXT, 0);
+        lv_obj_set_style_text_align(s_h_val[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_width(s_h_val[i], ROW_W / 2 + 20);
+        lv_label_set_long_mode(s_h_val[i], LV_LABEL_LONG_MODE_DOTS);
+        lv_label_set_text(s_h_val[i], "");
+        lv_obj_align(s_h_val[i], LV_ALIGN_RIGHT_MID, 0, 0);
+        s_h_row[i] = row;
+    }
+    for (int i = 0; i < UI_ROWS - 1; i++) {
+        lv_obj_t *d = container(s_home);
+        lv_obj_set_size(d, ROW_W, 1);
+        lv_obj_set_style_bg_color(d, COLOR_LINE, 0);
+        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+        s_h_div[i] = d;
+    }
+    home_layout(0);
+}
+
+void ui_set_room(const ui_room_t *r)
+{
+    set_caps(s_h_room, r->room);
+    set_text(s_h_value, r->value);
+    set_text(s_h_unit, r->unit);
+    set_text(s_h_sub, r->sub);
+    int rows = r->rows < 0 ? 0 : r->rows > UI_ROWS ? UI_ROWS : r->rows;
+    for (int i = 0; i < rows; i++) {
+        set_text(s_h_key[i], r->row[i].key);
+        set_text(s_h_val[i], r->row[i].val);
+    }
+    home_layout(rows);
+}
+
+void ui_show_home(void)
+{
+    lv_obj_set_hidden(s_dialview, true);
+    lv_obj_set_hidden(s_home, false);
+}
+
+void ui_show_dial(void)
+{
+    lv_obj_set_hidden(s_home, true);
+    lv_obj_set_hidden(s_dialview, false);
+}
+
+/* ------------------------------------------------------------ radial menu ----
+ * Opened by a long press anywhere on home or the dial. While the same finger stays down, the
+ * segment under it lights up and the middle shows what it is; lifting picks it. Settings is
+ * always at the bottom, the devices follow it clockwise. One object draws the ring; a hover
+ * change redraws the two segments involved. */
+#define MENU_R_OUT   172
+#define MENU_R_IN    94
+#define MENU_R_HIT   64                   /* nearer the middle than this: nothing */
+#define MENU_GAP     3                    /* degrees between segments */
+
+static lv_obj_t *s_menu, *s_menu_ring, *s_m_title, *s_m_value, *s_m_state;
+static lv_obj_t *s_m_icon[UI_MENU_MAX], *s_m_label[UI_MENU_MAX];
+static ui_menu_item_t s_m_items[UI_MENU_MAX];  /* [0] = Settings, then the devices */
+static int s_m_count, s_m_hover = -1;
+static char s_m_room[28];
+
+static float deg360(float d) { d = fmodf(d, 360.0f); return d < 0 ? d + 360.0f : d; }
+static float seg_center_deg(int k) { return 90.0f + 360.0f * (float)k / (float)s_m_count; }
+
+static void seg_area(int k, lv_area_t *a)   /* bounding box of segment k, absolute */
+{
+    lv_area_t c;
+    lv_obj_get_coords(s_menu_ring, &c);
+    int cx = (c.x1 + c.x2) / 2, cy = (c.y1 + c.y2) / 2;
+    float half = 180.0f / (float)s_m_count;
+    a->x1 = a->y1 = INT16_MAX;
+    a->x2 = a->y2 = INT16_MIN;
+    for (int s = 0; s <= 8; s++) {        /* sample the outline */
+        float deg = seg_center_deg(k) - half + 2.0f * half * (float)s / 8.0f;
+        float co = cosf(deg * (float)M_PI / 180.0f), si = sinf(deg * (float)M_PI / 180.0f);
+        for (int r = MENU_R_IN; r <= MENU_R_OUT; r += MENU_R_OUT - MENU_R_IN) {
+            int x = cx + (int)lroundf(r * co), y = cy + (int)lroundf(r * si);
+            a->x1 = LV_MIN(a->x1, x - 2); a->x2 = LV_MAX(a->x2, x + 2);
+            a->y1 = LV_MIN(a->y1, y - 2); a->y2 = LV_MAX(a->y2, y + 2);
+        }
+    }
+}
+
+static void ring_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(s_menu_ring, &c);
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.center.x = (c.x1 + c.x2) / 2;
+    d.center.y = (c.y1 + c.y2) / 2;
+    d.radius = MENU_R_OUT;
+    d.width = MENU_R_OUT - MENU_R_IN;
+    float half = 180.0f / (float)s_m_count;
+    for (int k = 0; k < s_m_count; k++) {
+        float mid = seg_center_deg(k);
+        /* lv_draw_arc() wraps through 0 when the start is past the end */
+        d.start_angle = (lv_value_precise_t)deg360(mid - half + MENU_GAP / 2.0f);
+        d.end_angle = (lv_value_precise_t)deg360(mid + half - MENU_GAP / 2.0f);
+        d.color = k == s_m_hover ? COLOR_ACCENT : COLOR_SEG;
+        lv_draw_arc(layer, &d);
+    }
+}
+
+static void menu_center_update(void)
+{
+    if (s_m_hover < 0) {
+        set_caps(s_m_title, s_m_room);
+        lv_obj_align(s_m_title, LV_ALIGN_CENTER, 0, 0);
+        set_text(s_m_value, "");
+        set_text(s_m_state, "");
+        return;
+    }
+    const ui_menu_item_t *it = &s_m_items[s_m_hover];
+    set_caps(s_m_title, it->label);
+    char v[24];
+    lv_snprintf(v, sizeof v, "%s%s", it->value, it->value[0] ? it->unit : "");
+    set_text(s_m_value, v);
+    set_text(s_m_state, it->state);
+    lv_obj_align(s_m_title, LV_ALIGN_CENTER, 0, v[0] ? -36 : 0);
+}
+
+static void menu_hover(int k)
+{
+    if (k == s_m_hover) return;
+    lv_area_t a;
+    if (s_m_hover >= 0) {
+        seg_area(s_m_hover, &a);
+        lv_obj_invalidate_area(s_menu_ring, &a);
+        lv_obj_set_style_text_color(s_m_icon[s_m_hover], COLOR_TEXT, 0);
+        lv_obj_set_style_text_color(s_m_label[s_m_hover], s_m_hover == 0 ? COLOR_MUTED : COLOR_TEXT, 0);
+        lv_obj_set_style_text_font(s_m_label[s_m_hover], &jost_14, 0);
+    }
+    s_m_hover = k;
+    if (k >= 0) {
+        seg_area(k, &a);
+        lv_obj_invalidate_area(s_menu_ring, &a);
+        lv_obj_set_style_text_color(s_m_icon[k], COLOR_ON_ACC, 0);
+        lv_obj_set_style_text_color(s_m_label[k], COLOR_ON_ACC, 0);
+        lv_obj_set_style_text_font(s_m_label[k], &jost_medium_14, 0);
+        if (s_cb && s_cb->on_menu_hover) s_cb->on_menu_hover(s_m_items[k].id);
+    }
+    menu_center_update();
+}
+
+static int menu_hit(const lv_point_t *p)
+{
+    lv_area_t c;
+    lv_obj_get_coords(s_menu_ring, &c);
+    float dx = (float)(p->x - (c.x1 + c.x2) / 2), dy = (float)(p->y - (c.y1 + c.y2) / 2);
+    if (dx * dx + dy * dy < (float)(MENU_R_HIT * MENU_R_HIT)) return -1;
+    float deg = atan2f(dy, dx) * 180.0f / (float)M_PI - 90.0f;   /* 0 = bottom, clockwise */
+    float seg = 360.0f / (float)s_m_count;
+    int k = (int)lroundf(deg / seg);
+    return ((k % s_m_count) + s_m_count) % s_m_count;
+}
+
+static const char *icon_text(uint8_t icon)
+{
+    switch (icon) {
+    case UI_ICON_LIGHT:    return ICON_LIGHT;
+    case UI_ICON_COVER:    return ICON_BLINDS;
+    case UI_ICON_FAN:      return ICON_FAN;
+    case UI_ICON_MEDIA:    return ICON_SPEAKER;
+    case UI_ICON_CLIMATE:  return ICON_THERMO;
+    case UI_ICON_NUMBER:   return ICON_TUNE;
+    case UI_ICON_SETTINGS: return ICON_SETTINGS;
+    default:               return ICON_HOME;
+    }
+}
+
+static void menu_close(void)
+{
+    if (!s_menu) return;
+    lv_obj_delete(s_menu);
+    s_menu = NULL;
+    s_m_hover = -1;
+}
+
+bool ui_menu_open(void) { return s_menu != NULL; }
+
+void ui_menu_show(const char *room, const ui_menu_item_t *items, int count)
+{
+    menu_close();
+    if (count > UI_MENU_MAX - 1) count = UI_MENU_MAX - 1;
+    s_m_items[0] = (ui_menu_item_t){ .id = UI_MENU_SETTINGS, .icon = UI_ICON_SETTINGS, .label = "Settings" };
+    for (int i = 0; i < count; i++) s_m_items[i + 1] = items[i];
+    s_m_count = count + 1;
+    lv_strlcpy(s_m_room, room, sizeof s_m_room);
+
+    /* On the top layer, opaque: covers home or the dial and the status line. The finger
+     * stays on the screen object underneath, which keeps getting the PRESSING events. */
+    s_menu = container(lv_layer_top());
+    lv_obj_set_size(s_menu, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_menu, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_menu, LV_OPA_COVER, 0);
+
+    s_menu_ring = container(s_menu);
+    lv_obj_set_size(s_menu_ring, 2 * MENU_R_OUT + 4, 2 * MENU_R_OUT + 4);
+    lv_obj_center(s_menu_ring);
+    lv_obj_add_event_cb(s_menu_ring, ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    const int r_mid = (MENU_R_OUT + MENU_R_IN) / 2;
+    for (int k = 0; k < s_m_count; k++) {
+        float rad = seg_center_deg(k) * (float)M_PI / 180.0f;
+        int x = (int)lroundf(r_mid * cosf(rad)), y = (int)lroundf(r_mid * sinf(rad));
+        s_m_icon[k] = label(s_menu, &icons_26, COLOR_TEXT, y - 10);
+        lv_obj_set_x(s_m_icon[k], x);
+        lv_label_set_text(s_m_icon[k], icon_text(s_m_items[k].icon));
+        s_m_label[k] = label(s_menu, &jost_14, k == 0 ? COLOR_MUTED : COLOR_TEXT, y + 16);
+        lv_obj_set_x(s_m_label[k], x);
+        lv_obj_set_width(s_m_label[k], 84);
+        lv_label_set_long_mode(s_m_label[k], LV_LABEL_LONG_MODE_DOTS);
+        lv_label_set_text(s_m_label[k], s_m_items[k].label);
+    }
+    s_m_title = caps_label(s_menu, 0, 140);
+    s_m_value = label(s_menu, &jost_light_44, COLOR_ACCENT, 2);
+    s_m_state = label(s_menu, &jost_14, COLOR_MUTED, 38);
+    lv_obj_set_width(s_m_state, 140);
+    lv_label_set_long_mode(s_m_state, LV_LABEL_LONG_MODE_DOTS);
+    s_m_hover = -1;
+    menu_center_update();
+}
+
+static void menu_release(void)
+{
+    int k = s_m_hover;
+    ui_menu_item_t it = k >= 0 ? s_m_items[k] : (ui_menu_item_t){ .id = -1 };
+    menu_close();
+    if (k < 0) return;
+    if (it.id == UI_MENU_SETTINGS) ui_open_settings();
+    else if (s_cb && s_cb->on_menu_pick) s_cb->on_menu_pick(it.id);
+}
+
+/* ------------------------------------------------------------ status line ----
+ * Bottom centre, in the dial's open gap: Bluetooth and battery. A status text replaces it
+ * for a few seconds. On the main screen above home and the dial; the menu covers it. */
+#define STATUS_Y      140
+#define STATUS_SHOW_MS 4000
+
+static lv_obj_t *s_info, *s_link, *s_batt_icon, *s_batt, *s_status, *s_fps;
+static lv_timer_t *s_status_timer;
+
+static void status_end_cb(lv_timer_t *t)
+{
+    s_status_timer = NULL;
+    set_text(s_status, "");
+    lv_obj_set_hidden(s_info, false);
+}
+
+void ui_set_status(const char *text)
+{
+    set_text(s_status, text);
+    lv_obj_set_hidden(s_info, text[0] != 0);
+    if (s_status_timer) { lv_timer_delete(s_status_timer); s_status_timer = NULL; }
+    if (!text[0]) return;
+    s_status_timer = lv_timer_create(status_end_cb, STATUS_SHOW_MS, NULL);
+    lv_timer_set_repeat_count(s_status_timer, 1);
+}
+
+void ui_set_fps(const char *text) { set_text(s_fps, s_stress ? text : ""); }
+
+void ui_set_link(ui_link_t state)
+{
+    lv_obj_set_hidden(s_link, state == UI_LINK_NONE);
+    lv_obj_set_style_text_color(s_link, state == UI_LINK_UP ? COLOR_ACCENT : COLOR_FAINT, 0);
+    lv_obj_set_style_text_color(s_d_name, state == UI_LINK_DOWN ? COLOR_MUTED : COLOR_TEXT, 0);
+}
+
+void ui_set_battery(int soc, bool usb, bool charging)
+{
+    if (soc < 0) {
+        lv_obj_set_hidden(s_batt_icon, true);
+        set_text(s_batt, "");
+        return;
+    }
+    lv_obj_set_hidden(s_batt_icon, false);
+    set_text(s_batt_icon, usb ? (charging ? ICON_CHARGING : ICON_BOLT) : ICON_BATTERY);
+    lv_obj_set_style_text_color(s_batt_icon, !usb && soc <= 10 ? COLOR_LIMIT : COLOR_MUTED, 0);
+    char txt[8];
+    lv_snprintf(txt, sizeof txt, "%d%%", soc > 100 ? 100 : soc);
+    set_text(s_batt, txt);
+}
+
+static void status_create(lv_obj_t *top)
+{
+    s_info = container(top);
+    lv_obj_set_size(s_info, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_info, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_info, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_info, 3, 0);
+    lv_obj_align(s_info, LV_ALIGN_CENTER, 0, STATUS_Y);
+    s_link = lv_label_create(s_info);
+    lv_obj_set_style_text_font(s_link, &icons_16, 0);
+    lv_obj_set_style_pad_right(s_link, 6, 0);
+    lv_label_set_text(s_link, ICON_BT);
+    lv_obj_set_hidden(s_link, true);
+    s_batt_icon = lv_label_create(s_info);
+    lv_obj_set_style_text_font(s_batt_icon, &icons_16, 0);
+    lv_obj_set_style_text_color(s_batt_icon, COLOR_MUTED, 0);
+    lv_label_set_text(s_batt_icon, ICON_BATTERY);
+    lv_obj_set_hidden(s_batt_icon, true);
+    s_batt = lv_label_create(s_info);
+    lv_obj_set_style_text_font(s_batt, &jost_14, 0);
+    lv_obj_set_style_text_color(s_batt, COLOR_MUTED, 0);
+    lv_label_set_text(s_batt, "");
+
+    s_status = label(top, &jost_14, COLOR_MUTED, STATUS_Y);
+    lv_obj_set_width(s_status, 190);
+    lv_label_set_long_mode(s_status, LV_LABEL_LONG_MODE_DOTS);
+    s_fps = label(top, &jost_14, COLOR_MUTED, -150);
 }
 
 /* ------------------------------------------------------------ main screen ---- */
 static void tap_cb(lv_event_t *e)
 {
-    if (s_cb && s_cb->on_tap) s_cb->on_tap();
+    if (!s_menu && s_cb && s_cb->on_tap) s_cb->on_tap();
 }
 
-static void long_press_cb(lv_event_t *e)
+static void press_cb(lv_event_t *e)
 {
-    ui_open_settings();
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_LONG_PRESSED) {
+        if (!s_menu && s_cb && s_cb->on_menu) s_cb->on_menu();
+        return;
+    }
+    if (!s_menu) return;
+    if (code == LV_EVENT_PRESSING) {
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_active(), &p);
+        menu_hover(menu_hit(&p));
+    } else if (code == LV_EVENT_RELEASED) {
+        menu_release();
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        menu_close();
+    }
 }
 
 /* Stress test: repaint the whole screen every frame (worst case for the display path). */
@@ -199,19 +741,15 @@ static void stress_toggle(void)
     } else {
         lv_anim_delete(s_main_scr, stress_exec);
         lv_obj_set_style_bg_color(s_main_scr, lv_color_black(), 0);
+        set_text(s_fps, "");
         ui_set_status("stress test off");
     }
 }
 
 bool ui_stress_running(void) { return s_stress; }
 bool ui_main_active(void) { return lv_screen_active() == s_main_scr; }
-
-static void flash_end_cb(lv_timer_t *t)
-{
-    s_flash = false;
-    dial_update();
-    s_flash_timer = NULL;               /* one-shot timer deletes itself (repeat count 1) */
-}
+bool ui_home_active(void) { return ui_main_active() && !s_menu && !lv_obj_is_hidden(s_home); }
+bool ui_dial_active(void) { return ui_main_active() && !s_menu && !lv_obj_is_hidden(s_dialview); }
 
 void ui_create(const ui_cb_t *cb)
 {
@@ -219,175 +757,40 @@ void ui_create(const ui_cb_t *cb)
     s_main_scr = lv_screen_active();
     lv_obj_t *scr = s_main_scr;
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+    lv_obj_set_style_text_font(scr, &jost_16, 0);
     lv_obj_set_scrollable(scr, false);
 
-    dial_create(scr);
-    s_link   = label(scr, &lv_font_montserrat_16, COLOR_FAINT, -128);   /* Bluetooth icon */
-    s_batt   = label(scr, &lv_font_montserrat_16, COLOR_MUTED, -100);
-    s_name   = label(scr, &lv_font_montserrat_16, lv_color_white(), -64);
-    s_value  = label(scr, &lv_font_montserrat_48, lv_color_white(), 0);
-    s_actual = label(scr, &lv_font_montserrat_16, COLOR_ACCENT, 40);     /* "now 42%" */
-    s_status = label(scr, &lv_font_montserrat_16, COLOR_MUTED, 72);
-    s_fps    = label(scr, &lv_font_montserrat_16, COLOR_FAINT, 100);
-    lv_obj_set_width(s_name, 220);
-    lv_label_set_long_mode(s_name, LV_LABEL_LONG_MODE_DOTS);
+    home_create(scr);
 
-    /* Tap: pick a device; long press: settings. */
+    s_dialview = container(scr);
+    lv_obj_set_size(s_dialview, LV_PCT(100), LV_PCT(100));
+    dial_create(s_dialview);
+    s_d_room = caps_label(s_dialview, -92, 200);
+    s_d_name = label(s_dialview, &jost_20, COLOR_TEXT, -64);
+    lv_obj_set_width(s_d_name, 230);
+    lv_label_set_long_mode(s_d_name, LV_LABEL_LONG_MODE_DOTS);
+    number_row(s_dialview, -2, &s_d_value, &s_d_unit);
+    s_d_state = label(s_dialview, &jost_16, COLOR_ACCENT, 58);
+    lv_obj_set_width(s_d_state, 220);
+    lv_label_set_long_mode(s_d_state, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_hidden(s_dialview, true);
+
+    status_create(scr);
+
+    /* Tap: home <-> device; long press: the menu, which follows the same finger. */
     lv_obj_set_clickable(scr, true);
     lv_obj_add_event_cb(scr, tap_cb, LV_EVENT_SHORT_CLICKED, NULL);
-    lv_obj_add_event_cb(scr, long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_add_event_cb(scr, press_cb, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_add_event_cb(scr, press_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(scr, press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(scr, press_cb, LV_EVENT_PRESS_LOST, NULL);
     dial_update();
-}
-
-void ui_set_target(const char *name, int steps)
-{
-    lv_label_set_text(s_name, name);
-    s_steps = steps > 0 ? steps : 1;
-    s_flash = false;
-    dial_update();
-}
-
-static void actual_label_update(void)
-{
-    if (s_act < 0 || s_act == s_cmd) lv_label_set_text(s_actual, "");
-    else lv_label_set_text_fmt(s_actual, "now %s", s_actual_text);
-}
-
-void ui_set_value(int index, const char *text)
-{
-    s_cmd = index;
-    lv_label_set_text(s_value, text);
-    actual_label_update();
-    dial_update();
-}
-
-void ui_set_actual(int index, const char *text)
-{
-    s_act = index;
-    strncpy(s_actual_text, text, sizeof s_actual_text - 1);
-    actual_label_update();
-    dial_update();
-}
-
-void ui_set_link(ui_link_t state)
-{
-    lv_label_set_text(s_link, state == UI_LINK_NONE ? "" : LV_SYMBOL_BLUETOOTH);
-    lv_obj_set_style_text_color(s_link, state == UI_LINK_UP ? COLOR_ACCENT : COLOR_FAINT, 0);
-    lv_obj_set_style_text_color(s_name, state == UI_LINK_DOWN ? COLOR_MUTED : lv_color_white(), 0);
-}
-
-void ui_flash_limit(void)
-{
-    s_flash = true;
-    dial_update();
-    if (s_flash_timer) {
-        lv_timer_reset(s_flash_timer);
-    } else {
-        s_flash_timer = lv_timer_create(flash_end_cb, 180, NULL);
-        lv_timer_set_repeat_count(s_flash_timer, 1);
-    }
-}
-
-/* lv_label_set_text() invalidates even when nothing changes; these are called periodically,
- * so an unchanged text must not cost a redraw (and the CPU wake-up that comes with it). */
-static void set_text(lv_obj_t *label, const char *text)
-{
-    if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
-}
-
-void ui_set_status(const char *text) { set_text(s_status, text); }
-void ui_set_fps(const char *text)    { set_text(s_fps, text); }
-void ui_set_battery(const char *text) { set_text(s_batt, text); }
-
-/* ----------------------------------------------------------------- picker ----
- * Five rows, the selection in the middle. The knob moves it, a tap picks it, and it picks
- * itself after a few idle seconds. */
-#define PICK_ROWS     5
-#define PICK_IDLE_MS  6000
-
-static lv_obj_t *s_pick_scr, *s_pick_row[PICK_ROWS], *s_pick_hint;
-static lv_timer_t *s_pick_timer;
-static char s_pick_names[16][25];          /* copies: the list can change while open */
-static int s_pick_count, s_pick_sel;
-
-static void pick_refresh(void)
-{
-    for (int r = 0; r < PICK_ROWS; r++) {
-        int i = s_pick_sel + r - PICK_ROWS / 2;
-        lv_label_set_text(s_pick_row[r], i >= 0 && i < s_pick_count ? s_pick_names[i] : "");
-    }
-}
-
-static void pick_done(int slot)
-{
-    if (s_pick_timer) { lv_timer_delete(s_pick_timer); s_pick_timer = NULL; }
-    screen_close(&s_pick_scr);
-    if (slot >= 0 && s_cb && s_cb->on_select) s_cb->on_select(slot);
-}
-
-static void pick_timeout_cb(lv_timer_t *t) { pick_done(s_pick_sel); }
-static void pick_tap_cb(lv_event_t *e) { pick_done(s_pick_sel); }
-
-static void pick_row_cb(lv_event_t *e)
-{
-    int i = s_pick_sel + (int)(intptr_t)lv_event_get_user_data(e) - PICK_ROWS / 2;
-    if (i >= 0 && i < s_pick_count) pick_done(i);
-}
-
-void ui_open_picker(const char *const *names, int count, int selected, const char *hint)
-{
-    if (s_pick_scr) return;
-    if (count > 16) count = 16;
-    for (int i = 0; i < count; i++) lv_strlcpy(s_pick_names[i], names[i], sizeof s_pick_names[i]);
-    s_pick_count = count;
-    s_pick_sel = selected < count ? selected : 0;
-    s_pick_scr = screen_new();
-    lv_obj_t *title = label(s_pick_scr, &lv_font_montserrat_16, COLOR_MUTED, -130);
-    lv_label_set_text(title, "Devices");
-
-    lv_obj_t *band = lv_obj_create(s_pick_scr);      /* the selection */
-    lv_obj_remove_style_all(band);
-    lv_obj_set_size(band, 250, 40);
-    lv_obj_set_style_radius(band, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(band, lv_color_hex(0x10324D), 0);
-    lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
-    lv_obj_center(band);
-    lv_obj_set_clickable(band, false);
-
-    for (int r = 0; r < PICK_ROWS; r++) {
-        int d = r - PICK_ROWS / 2;
-        lv_obj_t *l = label(s_pick_scr, &lv_font_montserrat_16,
-                            d == 0 ? lv_color_white() : (d == -1 || d == 1) ? COLOR_MUTED : COLOR_FAINT, d * 44);
-        lv_obj_set_width(l, 230 - (d < 0 ? -d : d) * 30);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_clickable(l, true);
-        lv_obj_set_ext_click_area(l, 10);
-        lv_obj_add_event_cb(l, pick_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)r);
-        s_pick_row[r] = l;
-    }
-    s_pick_hint = label(s_pick_scr, &lv_font_montserrat_16, COLOR_FAINT, 128);
-    if (hint) lv_label_set_text(s_pick_hint, hint);
-    lv_obj_align(s_pick_hint, LV_ALIGN_CENTER, 0, hint ? 120 : 128);
-
-    lv_obj_set_clickable(s_pick_scr, true);
-    lv_obj_add_event_cb(s_pick_scr, pick_tap_cb, LV_EVENT_SHORT_CLICKED, NULL);
-    pick_refresh();
-    s_pick_timer = lv_timer_create(pick_timeout_cb, PICK_IDLE_MS, NULL);
-    lv_screen_load(s_pick_scr);
-}
-
-bool ui_picker_open(void) { return s_pick_scr != NULL; }
-
-void ui_picker_step(int delta)
-{
-    if (!s_pick_scr) return;
-    int next = s_pick_sel + (delta > 0 ? 1 : -1);
-    if (next >= 0 && next < s_pick_count) { s_pick_sel = next; pick_refresh(); }
-    if (s_pick_timer) lv_timer_reset(s_pick_timer);
 }
 
 /* --------------------------------------------------------------- settings ---- */
-static lv_obj_t *s_set_scr, *s_set_haptics;
+static lv_obj_t *s_set_haptics;
+
+void ui_close_settings(void) { screen_close(&s_set_scr); }
 
 static void set_close(void) { screen_close(&s_set_scr); }
 static void set_back_cb(lv_event_t *e) { set_close(); }
@@ -398,15 +801,15 @@ static void set_stress_cb(lv_event_t *e) { set_close(); stress_toggle(); }
 static void set_haptics_cb(lv_event_t *e)
 {
     bool on = s_cb && s_cb->toggle_haptics ? s_cb->toggle_haptics() : false;
-    pill_set_text(s_set_haptics, on ? "Haptics: on" : "Haptics: off");
+    pill_set_text(s_set_haptics, on ? "Haptics on" : "Haptics off");
 }
 
 void ui_open_settings(void)
 {
     if (s_set_scr) return;
     s_set_scr = screen_new();
-    lv_obj_t *title = label(s_set_scr, &lv_font_montserrat_16, COLOR_MUTED, -134);
-    lv_label_set_text(title, "Settings");
+    lv_obj_t *title = caps_label(s_set_scr, -128, 200);
+    lv_label_set_text(title, "SETTINGS");
     static const struct { const char *text; lv_event_cb_t cb; } items[] = {
         { "Wi-Fi & setup", set_net_cb },
         { "USB drive",     set_usb_cb },
@@ -415,12 +818,17 @@ void ui_open_settings(void)
         { "Back",          set_back_cb },
     };
     for (int i = 0; i < 5; i++) {
-        lv_obj_t *b = pill(s_set_scr, items[i].text, 210, i == 4 ? lv_color_hex(0x2A2A2A) : lv_color_hex(0x1C3B57), items[i].cb);
-        lv_obj_align(b, LV_ALIGN_CENTER, 0, -92 + i * 48);
+        lv_obj_t *b = pill(s_set_scr, items[i].text, 200, i == 4 ? lv_color_black() : COLOR_BUTTON, items[i].cb);
+        if (i == 4) {
+            lv_obj_set_style_border_color(b, COLOR_OFF, 0);
+            lv_obj_set_style_border_width(b, 1, 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(b, 0), COLOR_MUTED, 0);
+        }
+        lv_obj_align(b, LV_ALIGN_CENTER, 0, -88 + i * 48);
         if (items[i].cb == set_haptics_cb) s_set_haptics = b;
     }
     bool on = s_cb && s_cb->haptics_on ? s_cb->haptics_on() : false;
-    pill_set_text(s_set_haptics, on ? "Haptics: on" : "Haptics: off");
+    pill_set_text(s_set_haptics, on ? "Haptics on" : "Haptics off");
     lv_screen_load(s_set_scr);
 }
 
@@ -502,7 +910,7 @@ static void net_refresh(lv_timer_t *t)
     }
     case NET_FAILED:
         net_show_qr(NULL, -10);
-        lv_label_set_text_fmt(s_net_text, "Could not join\n%s.\n\nTap New Wi-Fi to set it\nup again.", ni.ssid);
+        lv_label_set_text_fmt(s_net_text, "Could not join\n%s.", ni.ssid);
         break;
     default:
         net_show_qr(NULL, -10);
@@ -525,8 +933,8 @@ void ui_open_network(bool welcome)
     s_net_welcome = welcome;
     s_net_seen_on = false;
     s_net_scr = screen_new();
-    s_net_title = label(s_net_scr, &lv_font_montserrat_16, COLOR_MUTED, -136);
-    lv_label_set_text(s_net_title, welcome ? "Welcome! Set up with your phone" : "Wi-Fi & setup");
+    s_net_title = caps_label(s_net_scr, -132, 200);
+    lv_label_set_text(s_net_title, welcome ? "WELCOME" : "WI-FI & SETUP");
 
     s_net_qr = lv_qrcode_create(s_net_scr);
     lv_qrcode_set_size(s_net_qr, 136);
@@ -535,9 +943,9 @@ void ui_open_network(bool welcome)
     lv_qrcode_set_quiet_zone(s_net_qr, true);
     lv_obj_align(s_net_qr, LV_ALIGN_CENTER, 0, -36);
 
-    s_net_text = label(s_net_scr, &lv_font_montserrat_16, lv_color_white(), 64);
-    s_net_done = pill(s_net_scr, welcome ? "Skip" : "Done", 104, lv_color_hex(0x2A2A2A), net_done_cb);
-    s_net_new = pill(s_net_scr, "New Wi-Fi", 104, lv_color_hex(0x1C3B57), net_new_cb);
+    s_net_text = label(s_net_scr, &jost_16, COLOR_TEXT, 64);
+    s_net_done = pill(s_net_scr, welcome ? "Skip" : "Done", 104, COLOR_BUTTON, net_done_cb);
+    s_net_new = pill(s_net_scr, "New Wi-Fi", 104, COLOR_BUTTON, net_new_cb);
     lv_obj_align(s_net_new, LV_ALIGN_CENTER, 58, 112);
 
     netcfg_start(welcome || !netcfg_has_wifi());
@@ -558,10 +966,10 @@ static const char *usb_text(usbdisk_state_t st)
     switch (st) {
     case USBDISK_STARTING:  return "Switching the SD card\nto USB...";
     case USBDISK_WAITING:   return "Connect the knob to a\ncomputer with USB-C.\n\nNo drive showing?\nFlip the plug.";
-    case USBDISK_CONNECTED: return "The SD card is on\nyour computer.\n\nEject it there,\nthen tap Done.";
-    case USBDISK_EJECTED:   return "Ejected.\n\nTap Done to restart\nthe knob.";
+    case USBDISK_CONNECTED: return "The SD card is on\nyour computer.\n\nEject it there first.";
+    case USBDISK_EJECTED:   return "Ejected.\n\nDone restarts the knob.";
     case USBDISK_FINISHING: return "Restarting...";
-    case USBDISK_FAILED:    return "USB drive mode\ndid not start.\n\nTap Done to restart.";
+    case USBDISK_FAILED:    return "USB drive mode\ndid not start.";
     default:                return "";
     }
 }
@@ -585,7 +993,7 @@ static void usb_done_cb(lv_event_t *e)
 {
     if (usbdisk_state() == USBDISK_CONNECTED && !s_usb_confirm) {
         s_usb_confirm = true;             /* the computer may still be writing */
-        lv_label_set_text(s_usb_text, "Not ejected yet:\nfiles being copied\nmay be lost.\n\nTap Done again\nto restart anyway.");
+        lv_label_set_text(s_usb_text, "Not ejected yet:\nfiles being copied\nmay be lost.");
         return;
     }
     usbdisk_finish();
@@ -603,13 +1011,14 @@ bool ui_open_usb_drive(void)
     }
     s_usb_scr = screen_new();
 
-    lv_obj_t *icon = label(s_usb_scr, &lv_font_montserrat_48, COLOR_ACCENT, -112);
-    lv_label_set_text(icon, LV_SYMBOL_USB);
-    lv_obj_t *title = label(s_usb_scr, &lv_font_montserrat_16, COLOR_MUTED, -72);
-    lv_label_set_text(title, "USB drive");
-    s_usb_text = label(s_usb_scr, &lv_font_montserrat_16, lv_color_white(), 8);
+    lv_obj_t *icon = label(s_usb_scr, &icons_56, COLOR_ACCENT, -112);
+    lv_label_set_text(icon, ICON_USB);
+    lv_obj_t *title = caps_label(s_usb_scr, -72, 200);
+    lv_label_set_text(title, "USB DRIVE");
+    s_usb_text = label(s_usb_scr, &jost_16, COLOR_TEXT, 8);
 
     lv_obj_t *btn = pill(s_usb_scr, "Done", 120, COLOR_ACCENT, usb_done_cb);
+    lv_obj_set_style_text_color(lv_obj_get_child(btn, 0), COLOR_ON_ACC, 0);
     lv_obj_set_height(btn, 44);
     lv_obj_align(btn, LV_ALIGN_CENTER, 0, 112);
 

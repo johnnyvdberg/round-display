@@ -100,14 +100,17 @@ uint32_t plat_ms(void) { return s_now; }
 bool plat_lock(void) { return true; }
 void plat_unlock(void) {}
 void plat_haptic(plat_haptic_t h) { if (s_haptics) s_haptic_events++; }
+void plat_poke(void) {}                    /* app_tick() runs every frame */
 
 static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_haptic_events++; return s_haptics; }
 static bool haptics_on(void) { return s_haptics; }
 static void welcome_done(void) {}
 
 static const ui_cb_t s_ui_cb = {
-    .on_tap = app_open_picker,
-    .on_select = app_select,
+    .on_tap = app_on_tap,
+    .on_menu = app_on_menu,
+    .on_menu_hover = app_on_menu_hover,
+    .on_menu_pick = app_on_menu_pick,
     .toggle_haptics = toggle_haptics,
     .haptics_on = haptics_on,
     .on_welcome_done = welcome_done,
@@ -180,23 +183,28 @@ static void net_sim(void)
  * the device there at its own pace, reporting states like the blueprint does. Messages take
  * ~40 ms each way, as over a BLE connection. */
 typedef struct {
-    const char *name, *unit;
+    const char *name, *unit, *kind, *area;
     int min, max, step;       /* tenths */
     int value, target;        /* tenths */
     int rate;                 /* tenths per 100 ms */
+    int current;              /* climate: room temperature, tenths */
 } ha_dev_t;
 
+/* What the blueprint sends: friendly names usually start with the area's name. */
 static ha_dev_t s_ha[] = {
-    { "Living room",   "%",  0, 1000, 10, 450, 450, 120 },
-    { "Kitchen",       "%",  0, 1000, 10,   0,   0, 120 },
-    { "Hallway",       "\xC2\xB0", 70, 300, 5, 215, 215, 1000 },
-    { "Bedroom blind", "%",  0, 1000, 10, 800, 800, 30 },
-    { "Speaker",       "%",  0, 1000, 10, 250, 250, 1000 },
+    { "Living Room Ceiling",    "%", "light",        "Living Room", 0, 1000, 10, 700, 700, 120 },
+    { "Living Room Floor lamp", "%", "light",        "Living Room", 0, 1000, 10,   0,   0, 120 },
+    { "Living Room Blinds",     "%", "cover",        "Living Room", 0, 1000, 10, 700, 700, 30 },
+    { "Thermostat",  "\xC2\xB0", "climate",          "Living Room", 70, 300, 5, 220, 220, 1000, 208 },
+    { "Living Room Speaker",    "%", "media_player", "Living Room", 0, 1000, 10, 250, 250, 1000 },
+    { "Kitchen Lights",         "%", "light",        "Kitchen",     0, 1000, 10, 1000, 1000, 120 },
+    { "Bedroom Blind",          "%", "cover",        "Bedroom",     0, 1000, 10, 0, 0, 30 },
+    { "Bedroom Fan",            "%", "fan",          "Bedroom",     0, 1000, 10, 0, 0, 120 },
 };
 #define HA_N ((int)(sizeof s_ha / sizeof s_ha[0]))
 
 static bool s_ha_up, s_ha_paired;
-static uint32_t s_ha_tick;
+static uint32_t s_ha_tick, s_ha_warm;
 
 typedef struct { char text[LINK_LINE_MAX]; uint32_t due; } msg_t;
 static msg_t s_rx[64], s_out[8];           /* rx: HA -> knob, tx: knob -> HA */
@@ -218,10 +226,23 @@ static void ha_send(const char *text)
 
 static void ha_state(int i)
 {
+    const ha_dev_t *d = &s_ha[i];
     char v[16], m[32];
-    tenths(v, sizeof v, s_ha[i].value);
+    tenths(v, sizeof v, d->value);
     lv_snprintf(m, sizeof m, "S %d %s", i, v);
     ha_send(m);
+    const char *word = d->value > 0 ? "on" : "off";
+    if (!lv_strcmp(d->kind, "cover")) word = d->value != d->target ? (d->target > d->value ? "opening" : "closing")
+                                         : d->value > 0 ? "open" : "closed";
+    else if (!lv_strcmp(d->kind, "media_player")) word = "paused";
+    else if (!lv_strcmp(d->kind, "climate")) word = d->value > d->current ? "heating" : "idle";
+    lv_snprintf(m, sizeof m, "X %d %s", i, word);
+    ha_send(m);
+    if (d->current) {
+        tenths(v, sizeof v, d->current);
+        lv_snprintf(m, sizeof m, "C %d %s", i, v);
+        ha_send(m);
+    }
 }
 
 static void ha_handle(const char *cmd)
@@ -233,6 +254,8 @@ static void ha_handle(const char *cmd)
         for (int i = 0; i < HA_N; i++) {
             tenths(a, sizeof a, s_ha[i].min); tenths(b, sizeof b, s_ha[i].max); tenths(c, sizeof c, s_ha[i].step);
             lv_snprintf(m, sizeof m, "D %d %s %s %s %s %s", i, a, b, c, s_ha[i].unit, s_ha[i].name);
+            ha_send(m);
+            lv_snprintf(m, sizeof m, "R %d %s %s", i, s_ha[i].kind, s_ha[i].area);
             ha_send(m);
             ha_state(i);
         }
@@ -268,6 +291,15 @@ static void ha_sim(void)
         if (d->value == d->target) continue;
         int diff = d->target - d->value;
         d->value += diff > d->rate ? d->rate : diff < -d->rate ? -d->rate : diff;
+        if (s_ha_up) ha_state(i);
+    }
+    /* the room warms up towards the thermostat, slowly */
+    if (s_now - s_ha_warm < 3000) return;
+    s_ha_warm = s_now;
+    for (int i = 0; i < HA_N; i++) {
+        ha_dev_t *d = &s_ha[i];
+        if (!d->current || d->current == d->value) continue;
+        d->current += d->value > d->current ? 1 : -1;
         if (s_ha_up) ha_state(i);
     }
 }
@@ -318,7 +350,6 @@ EXPORT(init) void init(uint32_t now_ms)
     lv_timer_set_period(lv_indev_get_read_timer(indev), 20);   /* display.c: LVGL_TOUCH_READ_MS */
 
     ui_create(&s_ui_cb);
-    ui_set_status("tap: devices  hold: settings");
     app_init();
     s_last_ms = now_ms;
 }
@@ -367,21 +398,14 @@ EXPORT(set_fps) void set_fps(uint32_t fps, uint32_t screens_pct, int te)
     ui_set_fps(txt);
 }
 
-/* main.c update_battery(), without the ADC. soc < 0 hides the label. */
+/* main.c update_battery(), without the ADC. soc < 0 hides it. */
 EXPORT(set_battery) void set_battery(int soc, int usb, int charging)
 {
-    char txt[32];
-    if (soc < 0) {
-        txt[0] = 0;
-    } else if (usb) {
-        lv_snprintf(txt, sizeof txt, LV_SYMBOL_CHARGE " %s", charging ? "charging" : (soc >= 100 ? "full" : "USB"));
-    } else {
-        const char *sym = soc > 80 ? LV_SYMBOL_BATTERY_FULL : soc > 55 ? LV_SYMBOL_BATTERY_3 :
-                          soc > 30 ? LV_SYMBOL_BATTERY_2 : soc > 10 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
-        lv_snprintf(txt, sizeof txt, "%s %d%%", sym, soc);
-    }
-    ui_set_battery(txt);
+    ui_set_battery(soc, usb != 0, charging != 0);
 }
+
+/* main.c wake_display(): the screen comes back on the room summary */
+EXPORT(wake) void wake(void) { app_home(); }
 
 /* USB drive: what a settings button would call, and the computer's side. */
 EXPORT(usb_open)  int  usb_open(void)          { return ui_open_usb_drive(); }

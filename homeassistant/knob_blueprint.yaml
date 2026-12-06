@@ -3,8 +3,9 @@ blueprint:
   description: >-
     Control the devices you pick here with a round knob (round-display, knob_starter firmware)
     that talks to Home Assistant through an ESPHome Bluetooth proxy with knob_proxy.yaml.
-    Tap the knob to switch between the devices. Lights (brightness), covers (position),
-    fans (speed), media players (volume), climate (target temperature) and numbers.
+    The knob groups them by area: its home screen sums up one room, a long press lists the
+    room's devices. Lights (brightness), covers (position), fans (speed), media players
+    (volume), climate (target temperature) and numbers.
     Needs Home Assistant 2024.8 or later.
   domain: automation
   input:
@@ -23,7 +24,9 @@ blueprint:
         text: {}
     targets:
       name: Devices
-      description: In the order the knob shows them.
+      description: >-
+        In the order the knob shows them. Give them areas in Home Assistant; devices without
+        one go to a room called Home.
       selector:
         entity:
           multiple: true
@@ -148,9 +151,24 @@ action:
                       {%- elif d == 'climate' -%}{{ state_attr(e, 'temperature') | float('-') }}
                       {%- else -%}{{ st | float('-') }}{%- endif -%}
                     name: "{{ (state_attr(e, 'friendly_name') or e)[:24] | trim }}"
+                    area: "{{ (area_name(e) or 'Home')[:24] | trim }}"
+                    word: >-
+                      {%- set w = (state_attr(e, 'hvac_action') or st) if d == 'climate' else st -%}
+                      {{ (w | string | replace(' ', '_'))[:12] }}
+                    cur: >-
+                      {%- if d == 'climate' -%}{{ state_attr(e, 'current_temperature') | float('-') }}
+                      {%- else -%}-{%- endif -%}
                 - if: "{{ verb == 'sync' }}"
                   then:
                     - action: "{{ send_action }}"
                       data: { msg: "D {{ i }} {{ lo }} {{ hi }} {{ step }} {{ unit }} {{ name }}" }
+                    - action: "{{ send_action }}"
+                      data: { msg: "R {{ i }} {{ d }} {{ area }}" }
                 - action: "{{ send_action }}"
                   data: { msg: "S {{ i }} {{ val }}" }
+                - action: "{{ send_action }}"
+                  data: { msg: "X {{ i }} {{ word }}" }
+                - if: "{{ d == 'climate' }}"
+                  then:
+                    - action: "{{ send_action }}"
+                      data: { msg: "C {{ i }} {{ cur }}" }

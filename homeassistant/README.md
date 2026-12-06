@@ -1,8 +1,9 @@
 # Home Assistant
 
 The knob controls Home Assistant devices over **Bluetooth LE, through an ESPHome Bluetooth proxy**.
-Its Wi-Fi is off except while its setup screen is open. Tap the knob to switch between devices, and
-turn it to set the selected one.
+Its Wi-Fi is off except while its setup screen is open. The knob groups the devices by their
+areas: its home screen sums up one room, turning goes to the next room, and a long press opens a
+radial menu of the room's devices.
 
 | file | goes to |
 |---|---|
@@ -15,7 +16,7 @@ The knob's setup page hands out both, with the knob's Bluetooth address already 
 
 1. **Wi-Fi.** On first boot the knob shows a QR code. Scan it to join the knob's own Wi-Fi, and the
    setup page opens. If it doesn't, scan the second QR code or open `http://192.168.4.1`. Pick your
-   network. Later, open the page again from *hold → Wi-Fi & setup*; the knob then shows a QR code
+   network. Later, open the page again from *menu → Settings → Wi-Fi & setup*; the knob then shows a QR code
    for `http://<its address>/?t=<one-time token>`.
 2. **Proxy.** Copy the proxy YAML from the page next to your proxy's config. Add the `packages:`
    lines from its header to the proxy's YAML and install. Then, in Home Assistant, go to
@@ -27,9 +28,14 @@ The knob's setup page hands out both, with the knob's Bluetooth address already 
    - enter the proxy's ESPHome name (e.g. `ble-proxy-kitchen`);
    - enter the knob id;
    - pick the devices in the order you want them on the knob.
+4. **Areas.** Give the devices (or their entities) areas in Home Assistant: the knob makes a room
+   of each area, in the order its first device has in the list. Devices without an area go to a
+   room called *Home*. A name that starts with its area's name is shortened on the knob
+   ("Living Room Lamp" shows as "Lamp" in the Living Room). 8 rooms at most; more areas share the
+   last one.
 
-When the proxy connects, the knob asks for the list (`sync`). The Bluetooth icon at the top turns
-blue, and the devices appear when you tap the knob.
+When the proxy connects, the knob asks for the list (`sync`). The Bluetooth icon in the status
+line turns teal and the rooms replace the demo ones.
 
 ## Supported devices
 
@@ -53,8 +59,12 @@ moving. When a device is changed somewhere else, the knob follows once you stop 
 - **Messages:** short text lines, defined in `knob_starter/main/targets.h` and `link.h`.
   - **Knob → Home Assistant:** the knob sends `sync` and `set <slot> <value>` as notifications.
     The proxy forwards them as `esphome.knob_command` events.
-  - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`
-    and `S <slot> <value>` through the proxy's `<proxy>_<knob_id>_send` action.
+  - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`,
+    `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>` and, for climate,
+    `C <slot> <room temperature>` through the proxy's `<proxy>_<knob_id>_send` action. `R`, `X` and
+    `C` came with the room screens; a knob with older firmware ignores them, and newer firmware
+    works with an older blueprint (everything in one room, *Home*). Re-import the blueprint to get
+    the rooms.
 - **Captive portal DNS:** `knob_starter/components/dns_server` is ESP-IDF's captive-portal example
   component, with two parser bugs fixed (marked in the file).
 - **One proxy only:** the knob remembers the first proxy that connects and refuses others. Use

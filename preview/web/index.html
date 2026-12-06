@@ -73,14 +73,16 @@
       </div>
     </div>
     <div class="hint">
-      Turn: drag the ring, scroll, or <kbd>←</kbd> <kbd>→</kbd> · Tap the screen: pick a device ·
-      Hold the screen: settings (Wi-Fi &amp; setup, USB drive, haptics, stress test)
+      Turn: drag the ring, scroll, or <kbd>←</kbd> <kbd>→</kbd> (home: the next room; a device: its value) ·
+      Tap the screen: the room's device, and back · Hold the screen, slide to a segment and let go:
+      a device, or Settings at the bottom (Wi-Fi &amp; setup, USB drive, haptics, stress test)
     </div>
     <div class="btns">
-      <label class="row toggle" title="The ESPHome Bluetooth proxy connects; a fake Home Assistant with five devices answers">
+      <label class="row toggle" title="The ESPHome Bluetooth proxy connects; a fake Home Assistant with eight devices in three rooms answers">
         <input type="checkbox" id="ha"> Home Assistant via proxy</label>
       <button id="spin">Spin to the end stop</button>
-      <button id="hold">Hold (settings)</button>
+      <button id="hold">Settings</button>
+      <button id="wake" title="main.c wake_display(): the screen comes back on the room">Wake</button>
       <button id="stress">Stress test</button>
       <button id="welcome" title="The first-boot setup screen">Wi-Fi setup</button>
       <button id="phone" title="On the setup page: pick the network and Connect" disabled>Phone: save Wi-Fi</button>
@@ -502,9 +504,15 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     $('calReset').disabled = true;
   };
   const press = (x, y, ms) => new Promise(r => { X.touch(x, y, 1); setTimeout(() => { X.touch(x, y, 0); setTimeout(r, 120); }, ms); });
-  $('hold').onclick = () => press(180, 180, 600);
-  /* settings opens on a long press; "Stress test" is its fourth button */
-  $('stress').onclick = async () => { await press(180, 180, 600); await press(180, 232, 60); };
+  /* the menu opens on a long press and follows the finger; Settings is the bottom segment */
+  const toSettings = () => new Promise(r => {
+    X.touch(180, 180, 1);
+    setTimeout(() => { X.touch(180, 320, 1); setTimeout(() => { X.touch(180, 320, 0); setTimeout(r, 120); }, 120); }, 600);
+  });
+  $('hold').onclick = toSettings;
+  $('wake').onclick = () => X.wake();
+  /* "Stress test" is the settings' fourth button */
+  $('stress').onclick = async () => { await toSettings(); await press(180, 236, 60); };
   let spinDir = 1;
   $('spin').onclick = () => {
     const dir = spinDir; spinDir = -spinDir;

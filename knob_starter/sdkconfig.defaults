@@ -25,8 +25,6 @@ CONFIG_LV_DEF_REFR_PERIOD=16
 # LV_ATTRIBUTE_FAST_MEM_USE_IRAM stays off: in 9.6 it puts ~110 KB of LVGL into IRAM, which
 # pushes the exception vectors' "j xt_debugexception" out of branch range and the link fails.
 # main/lvgl_fast.lf places only the software-render inner loops there (~34 KB) instead.
-CONFIG_LV_FONT_MONTSERRAT_16=y
-CONFIG_LV_FONT_MONTSERRAT_48=y
 CONFIG_LV_USE_QRCODE=y
 
 # Bluetooth LE peripheral for the Home Assistant link (link.c): NimBLE, one connection

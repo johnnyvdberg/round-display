@@ -115,6 +115,20 @@ float sinf(float x)
 }
 float cosf(float x) { return sinf(x + (float)M_PI / 2); }
 long lroundf(float x) { return (long)(x < 0 ? x - 0.5f : x + 0.5f); }
+float fmodf(float x, float y) { return x - y * (float)(long)(x / y); }
+
+/* atan2f for the radial menu's hit test: octant reduction + a polynomial, error < 0.01 deg */
+float atan2f(float y, float x)
+{
+    const float pi = (float)M_PI;
+    if (x == 0 && y == 0) return 0;
+    float ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    float a = ax > ay ? ay / ax : ax / ay, s = a * a;
+    float r = ((-0.0464964749f * s + 0.15931422f) * s - 0.327622764f) * s * a + a;
+    if (ay > ax) r = pi / 2 - r;
+    if (x < 0) r = pi - r;
+    return y < 0 ? -r : r;
+}
 
 char *strncat(char *d, const char *s, size_t n)
 {

@@ -4,6 +4,10 @@
 static target_t s_t[TARGETS_MAX];
 static int s_count;
 static bool s_from_ha;
+static char s_rooms[ROOMS_MAX][ROOM_NAME_MAX + 1];
+static int s_room_count;
+
+#define ROOM_DEFAULT "Home"
 
 static void set_default(target_t *t, const char *name)
 {
@@ -12,14 +16,93 @@ static void set_default(target_t *t, const char *name)
     strcpy(t->unit, "%");
     t->min = 0; t->max = 1000; t->step = 10;
     t->actual = -1;
+    t->room = 0;
+}
+
+static bool same_text(const char *a, const char *b)     /* ASCII case-insensitive */
+{
+    for (; *a && *b; a++, b++) {
+        char x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
+        if (x != y) return false;
+    }
+    return *a == *b;
+}
+
+/* Rooms in the order their first device comes in the list. */
+static void rooms_rebuild(void)
+{
+    s_room_count = 0;
+    for (int i = 0; i < s_count; i++) {
+        const char *name = s_t[i].area[0] ? s_t[i].area : ROOM_DEFAULT;
+        int r = 0;
+        while (r < s_room_count && !same_text(s_rooms[r], name)) r++;
+        if (r == s_room_count) {
+            if (s_room_count < ROOMS_MAX) {
+                strcpy(s_rooms[s_room_count++], name);
+            } else {
+                r = ROOMS_MAX - 1;                 /* too many areas: they share the last room */
+                strcpy(s_rooms[r], "Other");
+            }
+        }
+        s_t[i].room = (int8_t)r;
+    }
+    if (s_room_count == 0) { strcpy(s_rooms[0], ROOM_DEFAULT); s_room_count = 1; }
+}
+
+static void demo(int i, const char *room, const char *name, target_dom_t dom, int pct, const char *state)
+{
+    target_t *t = &s_t[i];
+    set_default(t, name);
+    strcpy(t->area, room);
+    t->dom = (uint8_t)dom;
+    t->actual = pct / (t->step / 10);
+    strcpy(t->state, state);
 }
 
 void targets_demo(void)
 {
-    s_count = 1;
+    s_count = 6;
     s_from_ha = false;
-    set_default(&s_t[0], "Demo");
-    s_t[0].actual = 0;
+    demo(0, "Living room", "Lamp",    DOM_LIGHT,   60, "on");
+    demo(1, "Living room", "Blinds",  DOM_COVER,   70, "open");
+    demo(2, "Living room", "Heating", DOM_CLIMATE, 0,  "heating");
+    demo(3, "Living room", "Speaker", DOM_MEDIA,   34, "paused");
+    demo(4, "Bedroom",     "Lamp",    DOM_LIGHT,   0,  "off");
+    demo(5, "Bedroom",     "Fan",     DOM_FAN,     0,  "off");
+    target_t *h = &s_t[2];
+    strcpy(h->unit, "°");
+    h->min = 70; h->max = 300; h->step = 5;
+    h->actual = target_index(h, 220);
+    h->has_current = true;
+    h->current = 215;
+    rooms_rebuild();
+}
+
+int targets_room_count(void) { return s_room_count; }
+const char *targets_room_name(int room) { return room >= 0 && room < s_room_count ? s_rooms[room] : ""; }
+
+const char *target_short_name(const target_t *t)
+{
+    const char *room = s_rooms[t->room >= 0 && t->room < s_room_count ? t->room : 0];
+    size_t n = strlen(room);
+    if (n && strlen(t->name) > n + 1 && t->name[n] == ' ') {
+        char head[ROOM_NAME_MAX + 1];
+        memcpy(head, t->name, n);
+        head[n] = 0;
+        if (same_text(head, room)) return t->name + n + 1;
+    }
+    return t->name;
+}
+
+bool target_is_on(const target_t *t)
+{
+    static const char *const off[] = { "off", "closed", "paused", "idle", "standby", "unavailable", "unknown" };
+    if (t->state[0]) {
+        for (size_t i = 0; i < sizeof off / sizeof off[0]; i++)
+            if (strcmp(t->state, off[i]) == 0) return false;
+        return true;
+    }
+    return t->actual > 0;
 }
 
 bool targets_from_ha(void) { return s_from_ha; }
@@ -53,6 +136,11 @@ static size_t put_tenths(int v, bool decimals, char *buf, size_t n)
     while (len && o + 1 < n) buf[o++] = tmp[--len];
     buf[o] = 0;
     return o;
+}
+
+void target_format_tenths(int tenths, bool decimals, char *buf, size_t n)
+{
+    if (n) put_tenths(tenths, decimals, buf, n);
 }
 
 void target_format(const target_t *t, int index, bool with_unit, char *buf, size_t n)
@@ -132,6 +220,7 @@ tgt_change_t targets_apply(const char *line, int *slot)
         s_count = n;
         s_from_ha = true;
         if (n == 0) targets_demo();            /* nothing picked in Home Assistant yet */
+        else rooms_rebuild();
         return TGT_LIST;
     }
     case 'D': {
@@ -158,6 +247,41 @@ tgt_change_t targets_apply(const char *line, int *slot)
         target_t *t = &s_t[i];
         skip_ws(&p);
         t->actual = parse_tenths(&p, &v) ? target_index(t, v) : -1;
+        *slot = i;
+        return TGT_STATE;
+    }
+    case 'R': {
+        static const struct { const char *word; target_dom_t dom; } kinds[] = {
+            { "light", DOM_LIGHT }, { "cover", DOM_COVER }, { "fan", DOM_FAN },
+            { "media_player", DOM_MEDIA }, { "climate", DOM_CLIMATE },
+            { "number", DOM_NUMBER }, { "input_number", DOM_NUMBER },
+        };
+        char kind[16];
+        if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;
+        word(&p, kind, sizeof kind);
+        skip_ws(&p);
+        target_t *t = &s_t[i];
+        t->dom = DOM_OTHER;
+        for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+            if (strcmp(kind, kinds[k].word) == 0) t->dom = (uint8_t)kinds[k].dom;
+        copy_utf8(t->area, *p ? p : "", ROOM_NAME_MAX);
+        rooms_rebuild();
+        *slot = i;
+        return TGT_ROOM;
+    }
+    case 'X': {
+        char st[TARGET_STATE_MAX * 2];
+        if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;
+        word(&p, st, sizeof st);
+        copy_utf8(s_t[i].state, st, TARGET_STATE_MAX);
+        *slot = i;
+        return TGT_STATE;
+    }
+    case 'C': {
+        int v;
+        if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;
+        s_t[i].has_current = parse_tenths(&p, &v);
+        s_t[i].current = s_t[i].has_current ? v : 0;
         *slot = i;
         return TGT_STATE;
     }

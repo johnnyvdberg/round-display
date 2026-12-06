@@ -7,12 +7,14 @@ before you flash it.
 Open `web/index.html` over HTTP (`python3 -m http.server` in `web/`), or open
 `build/knob-preview.html` straight from disk after a build (the wasm is inlined).
 
-- **Turn the knob:** drag the bezel ring, scroll, or use the arrow keys. Same acceleration, end stops
-  and limit flash as `main.c`.
-- **Touch:** tap the screen to pick a device, or hold it for settings (Wi-Fi & setup, USB drive,
-  haptics, stress test).
-- **Home Assistant via proxy:** connects a simulated Home Assistant with five devices (lights, a
-  thermostat, a blind and a speaker) that move at their own pace, so both dial values show.
+- **Turn the knob:** drag the bezel ring, scroll, or use the arrow keys. On the room summary it
+  goes through the rooms; on a device, same acceleration, end stops and limit flash as `main.c`.
+- **Touch:** tap the screen to open the room's device, and again to go back. Hold it and the radial
+  menu opens under the pointer: slide onto a device and let go, or onto Settings at the bottom
+  (Wi-Fi & setup, USB drive, haptics, stress test). **Settings** and **Wake** do that for you.
+- **Home Assistant via proxy:** connects a simulated Home Assistant with eight devices in three
+  rooms (lights, a thermostat, blinds, a speaker, a fan) that move at their own pace, so both dial
+  values show.
 - **Wi-Fi setup:** the first-boot QR screens. *Phone: save Wi-Fi* does what the setup page does.
 - **Redrawn areas** flash pink: what LVGL invalidated and the device would send over QSPI.
 

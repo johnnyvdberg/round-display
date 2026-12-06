@@ -9,7 +9,7 @@ chips**: an ESP32-S3 (display, knob, touch, haptics, Wi-Fi) and a classic ESP32 
 |---|---|
 | `flasher/` | `knob-flash`: fool-proof flasher for **both** chips, shipped as one binary per OS |
 | `rev_probe/` | ESP-IDF app that works out your board revision, knob type and haptic wiring, without driving any pin |
-| `knob_starter/` | ESP-IDF app: round LVGL dial controlling Home Assistant devices over Bluetooth, knob with haptic detents, touch, Wi-Fi setup by QR code |
+| `knob_starter/` | ESP-IDF app: room summaries, a radial menu and a round LVGL dial controlling Home Assistant devices over Bluetooth, knob with haptic detents, touch, Wi-Fi setup by QR code |
 | `homeassistant/` | ESPHome proxy package and automation blueprint for the knob (see its README) |
 | `preview/` | `knob_starter`'s LVGL UI in the browser (WebAssembly), with a 60 fps budget check for the S3 |
 | `coproc_sleep/` | ESP-IDF app for the classic ESP32 co-processor: deep sleep forever (battery saver) |
@@ -104,7 +104,7 @@ at boot, haptics open-loop). Rebuild it after pasting the probe output.
 | `BOARD_LCD_TE_SYNC` | 1 | Starts every frame at the panel's V-blank pulse on GPIO48 (TEON 35h), so no tear line. Turns itself off with a log warning if no pulses arrive. |
 | `BOARD_DISPLAY_SLEEP_S` | 30 | Backlight off + panel DISPOFF/SLPIN (~8 mA → ~0.03 mA for the panel) after this many idle seconds. Turning the knob or touching wakes it, and that first input only wakes. 0 = never. |
 | `BOARD_LCD_EVEN_ALIGN` | 1 | Even-coordinate rounder from the vendor demo. The datasheet has no such rule, so try 0 and keep it if nothing glitches (it sends a bit less data). |
-| `BOARD_SHOW_FPS` | 1 | Shows `fps`, `% of the screen sent per second` and `TE` on screen and in the log. *Hold → Stress test* runs a full-screen stress test. |
+| `BOARD_SHOW_FPS` | 1 | Logs `fps`, `% of the screen sent per second` and `TE`, and shows them on screen during *Settings → Stress test* (a full-screen stress test). |
 
 The init table also sets COLMOD to RGB565 explicitly; the panel's power-on default is 18-bit.
 The QSPI clock stays at 40 MHz. The datasheet's 16 ns minimum write cycle caps it at about 62.5 MHz,
@@ -132,16 +132,27 @@ For an absolute reference, measure the battery with a multimeter once and set `B
 ### Home Assistant
 
 The knob controls Home Assistant devices (lights, covers, fans, media players, climate, numbers)
-over Bluetooth LE through an ESPHome Bluetooth proxy. Tap the knob to switch devices, and turn it
-to set one. Setup is done from your phone: the knob shows a QR code for its own Wi-Fi on first
-boot, or later from *hold → Wi-Fi & setup*, and then opens a setup page. See
+over Bluetooth LE through an ESPHome Bluetooth proxy, grouped by their Home Assistant areas.
+Setup is done from your phone: the knob shows a QR code for its own Wi-Fi on first boot, or later
+from *menu → Settings → Wi-Fi & setup*, and then opens a setup page. See
 [`homeassistant/README.md`](homeassistant/README.md).
 
-On the knob:
-- **Tap:** device picker. The knob moves the selection, and a tap picks it.
-- **Hold:** settings: Wi-Fi & setup, USB drive, haptics, and the stress test.
-- **Bluetooth icon:** blue when Home Assistant is connected, grey when not, hidden when no proxy
-  was ever paired. Before Home Assistant sends a device list, the dial controls a local "Demo" value.
+On the knob (the screens carry no gesture hints; this is the whole vocabulary):
+- **Home:** a summary of one room: its temperature if it has a thermostat (else how many devices
+  are on) and a line per kind of device. Waking the screen always comes back here.
+  **Turn:** the next room. **Tap:** the room's last-used device.
+- **Device:** the dial. **Turn:** set it. **Tap:** back to the room.
+- **Long press** anywhere: the radial menu, the room's devices around the edge (7 at most) and
+  Settings at the bottom. Keep the finger down, slide onto an item (a tick for each one, the
+  middle shows its value) and let go. Let go in the middle to close it.
+- **Settings:** Wi-Fi & setup, USB drive, haptics, and the stress test.
+- **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
+  when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
+  device list, the knob shows two demo rooms.
+- **Look:** the housing is bright red, so the screen is black with warm whites and one cool
+  accent, teal (`#5FD4CC`), the red's complement. Type is Jost, a geometric sans, light for the
+  numbers; icons are Material Symbols Rounded. Both are converted in `main/fonts/`
+  (`make_fonts.sh`, licences in `fonts/README.md`).
 
 Wi-Fi is on only while the setup screen is open (10 minutes at most without a request). The setup
 page needs the one-time token from the QR code, so only someone who can see the screen can change
@@ -150,7 +161,7 @@ settings.
 ### USB drive mode (SD card on your computer)
 
 `BOARD_USB_DISK 1` (default) lets the knob show its SD card to a computer as a USB stick, so you can read the
-battery logs or drop files on it without taking the card out. It's in *hold → USB drive*, or hook it to your own button:
+battery logs or drop files on it without taking the card out. It's in *menu → Settings → USB drive*, or hook it to your own button:
 
 ```c
 static void usb_btn_cb(lv_event_t *e) { ui_open_usb_drive(); }
@@ -189,7 +200,7 @@ Once a second `profile.c` logs a summary line to the console and appends the cyc
 `/sdcard/profile/pNNNN.csv` (one file per boot, `t_ms,px,flushes,cpu_us,wait_us,te_us,bus_us,frame_us,scene`).
 
 To calibrate the preview with it:
-1. Use the knob for a minute, and run *hold → Stress test* so there are full-screen cycles too.
+1. Use the knob for a minute, and run *Settings → Stress test* so there are full-screen cycles too.
 2. Copy the CSV off with USB drive mode.
 3. In the web preview, use **Load device profile CSV**. The 60 fps estimate then uses your knob's measured render and
    bus times instead of the bus-only model.

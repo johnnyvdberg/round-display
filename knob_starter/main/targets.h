@@ -7,36 +7,60 @@
  *   L <count>                                   a new list of <count> devices follows
  *   D <slot> <min> <max> <step> <unit> <name>   describes one device ("-" = no unit)
  *   S <slot> <value>                            its current value ("-" = unavailable)
+ *   R <slot> <kind> <room>                      what it is (light, cover, fan, media_player,
+ *                                               climate, number...) and its area
+ *   X <slot> <word>                             its state in a word (on, open, paused, heating)
+ *   C <slot> <value>                            climate: the room temperature ("-" = none)
  *
- *   D 0 0 100 1 % Living room
- *   D 1 7 30 0.5 °C Hallway
+ *   D 0 0 100 1 % Living room Lamp
+ *   R 0 light Living room
+ *   S 0 60
+ *   X 0 on
+ *   D 1 7 30 0.5 ° Hallway
  *   S 1 21.5
+ *   C 1 20.8
  *
- * The knob answers with "sync" (send me everything) and "set <slot> <value>" (link.h).
- * Until the first list arrives there is one local "Demo" device (0..100 %).
- * Only app.c changes it, from the app task, holding the display lock (the picker shows names).
+ * R, X and C are optional (an older blueprint sends none): devices without an area go to a
+ * room called "Home". The knob answers with "sync" (send me everything) and
+ * "set <slot> <value>" (link.h). Until the first list arrives there are two local demo rooms.
+ * Only app.c changes them, from the app task, holding the display lock (ui.c callbacks read
+ * them to build the menu).
  */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define TARGETS_MAX      16
 #define TARGET_NAME_MAX  24      /* bytes of UTF-8 */
 #define TARGET_STEPS_MAX 1000    /* a finer range gets a coarser step */
+#define TARGET_STATE_MAX 12
+#define ROOMS_MAX        8       /* more areas than this share the last room */
+#define ROOM_NAME_MAX    24
+
+typedef enum { DOM_OTHER, DOM_LIGHT, DOM_COVER, DOM_FAN, DOM_MEDIA, DOM_CLIMATE, DOM_NUMBER } target_dom_t;
 
 typedef struct {
     char name[TARGET_NAME_MAX + 1];
     char unit[8];
     int  min, max, step;         /* tenths */
     int  actual;                 /* step index 0..target_steps(), -1 = unknown or unavailable */
+    uint8_t dom;                 /* target_dom_t */
+    int8_t  room;                /* index for targets_room_name() */
+    bool has_current;
+    int  current;                /* climate: room temperature, tenths */
+    char state[TARGET_STATE_MAX + 1];  /* "" = not sent */
+    char area[ROOM_NAME_MAX + 1];
 } target_t;
 
-typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE } tgt_change_t;
+typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ROOM } tgt_change_t;
 
 void         targets_demo(void);
 bool         targets_from_ha(void);     /* false while the demo device is shown */
 int          targets_count(void);
 target_t    *targets_get(int slot);     /* NULL if out of range */
+int          targets_room_count(void);  /* at least 1 */
+const char  *targets_room_name(int room);
 
 /* Apply one line from Home Assistant. Returns what changed; *slot is the device it was about. */
 tgt_change_t targets_apply(const char *line, int *slot);
@@ -46,3 +70,8 @@ int  target_value(const target_t *t, int index);      /* tenths */
 int  target_index(const target_t *t, int tenths);     /* nearest step, clamped */
 /* "42%", "21.5°C": decimals only when the step has them. with_unit = false for the protocol. */
 void target_format(const target_t *t, int index, bool with_unit, char *buf, size_t n);
+void target_format_tenths(int tenths, bool decimals, char *buf, size_t n);   /* "21.5" */
+/* Short name: the room's name taken off the front ("Living room Lamp" -> "Lamp"). */
+const char *target_short_name(const target_t *t);
+/* On, open or playing: from the state word if there is one, else the value. */
+bool target_is_on(const target_t *t);

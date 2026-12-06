@@ -7,3 +7,5 @@
 float sinf(float x);
 float cosf(float x);
 long  lroundf(float x);
+float fmodf(float x, float y);
+float atan2f(float y, float x);
