@@ -22,6 +22,16 @@ esp_err_t touch_init(i2c_master_bus_handle_t bus)
     return ESP_OK;
 }
 
+/* CST816 IrqCtl (0xFA): EnTouch (bit 6) + EnChange (bit 5): INT pulses low while a finger is
+ * down, also from the chip's own auto-sleep (which is left on: it needs no TP_RST to leave).
+ * The chip NACKs while it sleeps, so this is retried at every screen-off; false if not ACKed. */
+bool touch_enable_int(void)
+{
+    if (!s_dev) return false;
+    uint8_t b[2] = { 0xFA, 0x60 };
+    return i2c_master_transmit(s_dev, b, sizeof b, 20) == ESP_OK;
+}
+
 bool touch_read(uint16_t *x, uint16_t *y)
 {
     if (!s_dev) return false;

@@ -16,6 +16,8 @@ typedef struct {
 static line_t s_a, s_b;
 static uint8_t s_idle_a = 1, s_idle_b = 1;   /* level of each line while resting in a detent */
 static QueueHandle_t s_q;
+static esp_timer_handle_t s_timer;
+static bool s_paused;
 static volatile int32_t s_count;
 static int64_t s_last_step_us;
 #if BOARD_KNOB_MODE == KNOB_MODE_QUAD
@@ -45,7 +47,7 @@ static void emit(int8_t d)
     int64_t dt = (now - s_last_step_us) / 1000;
     s_last_step_us = now;
     s_count += d;
-    knob_event_t ev = { .delta = d, .dt_ms = dt > 65535 ? 65535 : (uint32_t)dt };
+    knob_event_t ev = { .delta = d, .src = KNOB_SRC_TURN, .dt_ms = dt > 65535 ? 65535 : (uint32_t)dt };
     xQueueSend(s_q, &ev, 0);            /* drop if the consumer is badly behind */
 }
 
@@ -102,14 +104,13 @@ esp_err_t knob_start(void)
     s_q = xQueueCreate(32, sizeof(knob_event_t));
     if (!s_q) return ESP_ERR_NO_MEM;
 
-    esp_timer_handle_t t;
     const esp_timer_create_args_t a = {
         .callback = sample_cb,
         .name = "knob",
         .dispatch_method = ESP_TIMER_TASK,
     };
-    ESP_ERROR_CHECK(esp_timer_create(&a, &t));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(t, KNOB_SAMPLE_US));
+    ESP_ERROR_CHECK(esp_timer_create(&a, &s_timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(s_timer, KNOB_SAMPLE_US));
     ESP_LOGI(TAG, "mode=%s A=GPIO%d B=GPIO%d rest level A=%d B=%d",
              BOARD_KNOB_MODE == KNOB_MODE_BIDI ? "BIDI" : "QUAD",
              BOARD_KNOB_PIN_A, BOARD_KNOB_PIN_B, s_idle_a, s_idle_b);
@@ -118,3 +119,42 @@ esp_err_t knob_start(void)
 
 QueueHandle_t knob_queue(void) { return s_q; }
 int32_t knob_count(void) { return s_count; }
+
+void knob_pause(void)
+{
+    if (s_paused || !s_timer) return;
+    esp_timer_stop(s_timer);
+    s_paused = true;
+}
+
+void knob_resume(void)
+{
+    if (!s_paused) return;
+    /* Start from the lines as they are now. A detent that is half way through its pulse still
+     * completes and is counted; the app task ignores turns just after a wake. */
+    s_a.stable = (uint8_t)gpio_get_level(BOARD_KNOB_PIN_A);
+    s_b.stable = (uint8_t)gpio_get_level(BOARD_KNOB_PIN_B);
+    s_a.cnt = s_b.cnt = 0;
+#if BOARD_KNOB_MODE == KNOB_MODE_QUAD
+    s_quad_prev = (uint8_t)((s_a.stable << 1) | s_b.stable);
+    s_quad_acc = 0;
+#endif
+    s_last_step_us = esp_timer_get_time();
+    esp_timer_start_periodic(s_timer, KNOB_SAMPLE_US);
+    s_paused = false;
+}
+
+void knob_post(uint8_t src)
+{
+    if (!s_q) return;
+    if (src == KNOB_SRC_POKE && uxQueueMessagesWaiting(s_q)) return;
+    knob_event_t ev = { .src = src };
+    xQueueSend(s_q, &ev, 0);
+}
+
+void knob_post_isr(uint8_t src, BaseType_t *woken)
+{
+    if (!s_q) return;
+    knob_event_t ev = { .src = src };
+    xQueueSendFromISR(s_q, &ev, woken);
+}

@@ -28,11 +28,27 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
+/* The queue also wakes the app task for things that aren't turns (power.h, link.c). */
+enum {
+    KNOB_SRC_TURN,         /* one detent: delta and dt_ms are set                            */
+    KNOB_SRC_WAKE,         /* screen off: the knob moved or the screen was touched           */
+    KNOB_SRC_POKE,         /* something else needs the app task (e.g. a line from HA)        */
+};
+
 typedef struct {
     int8_t   delta;        /* +1 clockwise (after BOARD_KNOB_INVERT), -1 counter-clockwise */
+    uint8_t  src;          /* KNOB_SRC_*                                                    */
     uint32_t dt_ms;        /* ms since the previous step, saturates at 65535 (for acceleration) */
 } knob_event_t;
 
 esp_err_t     knob_start(void);
 QueueHandle_t knob_queue(void);
 int32_t       knob_count(void);         /* running total, for polling-style use */
+
+/* Screen off: stop the 1 kHz sampling timer (power.c wakes on the pins instead). */
+void          knob_pause(void);
+void          knob_resume(void);
+/* Wake the app task without a turn. A POKE is dropped when the queue isn't empty: the app
+ * task runs then anyway. */
+void          knob_post(uint8_t src);
+void          knob_post_isr(uint8_t src, BaseType_t *woken);

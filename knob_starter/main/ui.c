@@ -288,9 +288,16 @@ void ui_flash_limit(void)
     }
 }
 
-void ui_set_status(const char *text) { lv_label_set_text(s_status, text); }
-void ui_set_fps(const char *text)    { lv_label_set_text(s_fps, text); }
-void ui_set_battery(const char *text) { lv_label_set_text(s_batt, text); }
+/* lv_label_set_text() invalidates even when nothing changes; these are called periodically,
+ * so an unchanged text must not cost a redraw (and the CPU wake-up that comes with it). */
+static void set_text(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+}
+
+void ui_set_status(const char *text) { set_text(s_status, text); }
+void ui_set_fps(const char *text)    { set_text(s_fps, text); }
+void ui_set_battery(const char *text) { set_text(s_batt, text); }
 
 /* ----------------------------------------------------------------- picker ----
  * Five rows, the selection in the middle. The knob moves it, a tap picks it, and it picks

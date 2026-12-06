@@ -23,8 +23,8 @@ CONFIG_LV_USE_CLIB_MALLOC=y
 CONFIG_LV_USE_CLIB_STRING=y
 CONFIG_LV_DEF_REFR_PERIOD=16
 # LV_ATTRIBUTE_FAST_MEM_USE_IRAM stays off: in 9.6 it puts ~110 KB of LVGL into IRAM, which
-# with Bluetooth and Wi-Fi no longer links (and costs that much internal RAM). The drawing
-# loops run from the 32 KB instruction cache instead; BOARD_PROFILE shows the effect.
+# pushes the exception vectors' "j xt_debugexception" out of branch range and the link fails.
+# main/lvgl_fast.lf places only the software-render inner loops there (~34 KB) instead.
 CONFIG_LV_FONT_MONTSERRAT_16=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
 CONFIG_LV_USE_QRCODE=y
@@ -45,3 +45,32 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 CONFIG_LWIP_IRAM_OPTIMIZATION=n
+
+# Power (power.c, board_config.h "power" section): DFS, automatic light sleep while the screen
+# is off, BLE controller sleeping between connection events on the main crystal (the board has
+# no 32 kHz crystal: GPIO15/16 are LCD data lines; the internal RC is too inaccurate for a BLE
+# connection). While a computer is on the USB-Serial/JTAG port, light sleep is held off so the
+# console keeps working; on battery nothing is connected and it doesn't block.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_BT_CTRL_MODEM_SLEEP=y
+CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
+CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
+CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
+
+# Internal RAM (README, "Memory"). LVGL's draw hot paths go to IRAM through main/lvgl_fast.lf
+# (Kconfig BOARD_LVGL_FAST_IRAM). These two give ~6.6 KB of it back: nothing here posts events
+# from an IRAM ISR, and the SPI (LCD) DMA-done interrupt may wait while the flash cache is off.
+# FREERTOS/HEAP/RINGBUF_PLACE_FUNCTIONS_INTO_FLASH would free ~17 KB more, but the BT
+# controller's IRAM interrupt calls into them during flash writes (NVS): left off.
+CONFIG_ESP_EVENT_POST_FROM_IRAM_ISR=n
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+# Wi-Fi only serves the setup page: fewer buffers, no aggregation. With PSRAM the TX buffers
+# are the static kind (DYNAMIC_TX_BUFFER_NUM does not apply); most of these live in PSRAM
+# (SPIRAM_TRY_ALLOCATE_WIFI_LWIP), so the internal-RAM gain is small.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
+CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n

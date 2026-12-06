@@ -19,6 +19,7 @@
 #include "tusb.h"
 #include "sdcard.h"
 #include "batlearn.h"
+#include "power.h"
 
 static const char *TAG = "usbdisk";
 
@@ -66,6 +67,7 @@ static esp_err_t usb_up(void)
 void usbdisk_service(void)
 {
     if (s_state == USBDISK_STARTING) {
+        power_keep_awake(true);               /* USB can't work in light sleep; until restart */
         batlearn_sd_detach();                 /* stop logging before the file system goes */
         esp_err_t err = sdcard_release();
         if (err == ESP_OK) {

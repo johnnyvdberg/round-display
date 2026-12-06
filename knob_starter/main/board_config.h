@@ -58,6 +58,11 @@
  * /sdcard/profile/pNNNN.csv once a second (profile.h). Copy the CSV off with USB drive mode and
  * load it in the web preview to calibrate its timing model. Costs a few us per cycle. */
 #define BOARD_PROFILE           0
+/* Lines per LVGL draw buffer (two buffers, internal DMA RAM, 720 B per line each). More lines,
+ * fewer flushes per frame. 36 = 1/10 screen (52 KB for both); 45 = 1/8 (65 KB). The boot log
+ * and the fps line print the internal RAM left ("int free/min"): keep min above ~30 KB with
+ * Wi-Fi setup open before going higher. */
+#define BOARD_LCD_BUF_LINES     45
 #define BOARD_DISPLAY_SLEEP_S   30      /* default screen timeout (the setup page changes it): panel + backlight sleep after this many idle seconds;
                                            0 = never. Wake: turn the knob or touch the screen */
 
@@ -85,10 +90,41 @@
 #define BOARD_BATT_DIVIDER        2.0f    /* resistor divider ratio (vendor demo uses x2)     */
 #define BOARD_BATT_CAL            1.000f  /* multimeter volts / reported volts, set once      */
 #define BOARD_BATT_RINT_MOHM      150     /* cell + wiring resistance, for load-sag correction */
-#define BOARD_BATT_MA_SCREEN_ON   90      /* ESTIMATED average draw; replace with the value    */
-#define BOARD_BATT_MA_SCREEN_OFF  45      /*   tools/batt-curve.mjs prints from a discharge log */
+#define BOARD_BATT_MA_SCREEN_ON   90      /* ESTIMATED average draw (before the power work);   */
+#define BOARD_BATT_MA_SCREEN_OFF  45      /*   replace with a USB-meter reading, or the fit in the
+                                             card's battlog/model.txt (node tools/batt-sd.mjs)  */
 #define BOARD_BATT_LEARN          1       /* log every discharge to the SD card and learn from it */
 #define BOARD_USB_DISK            1       /* "USB drive" mode: the SD card as a USB stick (usbdisk.h) */
+
+/* ---------------------------------------------------------------------------- power ----
+ * Each switch can be turned off on its own, so every step can be measured (README, "Power").
+ * power.c applies them; nothing here changes what the board's pins are wired to. */
+#define BOARD_PM_ENABLE           1     /* esp_pm: CPU 240 MHz while LVGL renders, BOARD_PM_MIN_MHZ
+                                           otherwise (needs CONFIG_PM_ENABLE in sdkconfig)       */
+#define BOARD_PM_MIN_MHZ          80    /* 80 keeps APB at 80 MHz, so SPI/I2C/LEDC clocks never move */
+#define BOARD_PM_LIGHT_SLEEP      1     /* automatic light sleep while the screen is off; wake on
+                                           a knob edge (GPIO8/7) or touch INT (GPIO9). Needs
+                                           BOARD_PM_ENABLE and CONFIG_FREERTOS_USE_TICKLESS_IDLE */
+#define BOARD_TOUCH_INT_WAKE      1     /* screen off: wake on the CST816's INT line instead of
+                                           polling it over I2C every 100 ms                      */
+#define BOARD_SLEEP_POLL_MS       5000  /* screen off: the app task wakes at least this often
+                                           (battery, Home Assistant link state)                 */
+#define BOARD_BATT_REST_SAMPLE_S  60    /* screen off: battery ADC reading interval (was 10 s)  */
+#define BOARD_BLE_SLEEP_LATENCY   4     /* screen off: BLE slave latency. The radio may skip this
+                                           many 0.5-1 s connection events while it has nothing
+                                           to send (HA's pushes then wait up to ~5 s)           */
+#define BOARD_BACKLIGHT_DUTY      200   /* default backlight, 0-255 (was 255)                   */
+#define BOARD_DIM_AFTER_S         15    /* dim to BOARD_BACKLIGHT_DIM_DUTY after this many idle
+                                           seconds, before the screen turns off; 0 = no dim step */
+#define BOARD_BACKLIGHT_DIM_DUTY  40
+/* Classic ESP32 co-processor (UART_LINK revision): hold it in reset through GPIO41 -> R65 ->
+ * ESP32_EN while its Bluetooth audio isn't used. Set to 1 ONLY when rev_probe printed
+ * "GPIO41 -> ESP32_EN: connected" (R65 is marked not fitted on the schematic). EN is active
+ * high with a pull-up on the ESP32 side, so driving GPIO41 low holds the chip in reset.
+ * While it is held, the ESP32 can't be flashed: flip the plug to the S3 first and flash
+ * knob_starter with this at 0, or use `knob-flash coproc-sleep` instead (no wiring needed). */
+#define BOARD_COPRO_EN_DRIVE      0
+#define BOARD_COPRO_PIN_EN        41
 
 /* TF card (SDMMC 4-bit, pins from the vendor 02_SD_Card demo). GPIO3 is also a strapping pin
  * (JTAG source); used as SD CMD exactly like the vendor demo. */
@@ -122,6 +158,15 @@
 #endif
 #if BOARD_REV != BOARD_REV_UART_LINK && BOARD_REV != BOARD_REV_S3_I2S
 #error "BOARD_REV must be BOARD_REV_UART_LINK or BOARD_REV_S3_I2S"
+#endif
+
+#if BOARD_COPRO_EN_DRIVE
+/* GPIO41 stays in the RESERVED list; this switch is the one explicit exception to it. */
+_Static_assert(BOARD_REV == BOARD_REV_UART_LINK, "BOARD_COPRO_EN_DRIVE needs BOARD_REV_UART_LINK");
+_Static_assert(BOARD_PIN_IS_RESERVED(BOARD_COPRO_PIN_EN), "BOARD_COPRO_PIN_EN must be the reserved ESP32_EN line");
+#endif
+#if BOARD_PM_LIGHT_SLEEP && !BOARD_PM_ENABLE
+#error "BOARD_PM_LIGHT_SLEEP needs BOARD_PM_ENABLE"
 #endif
 
 #define BOARD_ASSERT_FREE(p) _Static_assert(!BOARD_PIN_IS_RESERVED(p), "pin " #p " is reserved on this board")

@@ -12,6 +12,8 @@
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "board_config.h"
+#include "knob.h"
 
 static const char *TAG = "link";
 
@@ -53,6 +55,7 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         if (len == sizeof l.text - 1)              /* NimBLE truncates silently: maybe cut */
             while (len && ((unsigned char)l.text[len - 1] & 0xC0) == 0x80) l.text[--len] = 0;
         if (xQueueSend(s_rx, &l, 0) != pdTRUE) ESP_LOGW(TAG, "rx queue full, dropped \"%s\"", l.text);
+        knob_post(KNOB_SRC_POKE);                  /* the app task may be in a long wait */
         return 0;
     }
     default:
@@ -116,12 +119,14 @@ bool link_paired(void) { return s_have_peer; }
 static void request_params(void)
 {
     if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
-    /* units: interval 1.25 ms, timeout 10 ms */
+    /* units: interval 1.25 ms, timeout 10 ms. Asleep, slave latency lets the radio skip
+     * events while it has nothing to send; the timeout must exceed (1 + latency) x interval
+     * x 2 (BLE spec), so 12 s covers latency 4 at 1 s. */
     struct ble_gap_upd_params p = {
         .itvl_min = s_awake ? 24 : 400,             /* 30 ms  / 500 ms */
         .itvl_max = s_awake ? 40 : 800,             /* 50 ms  / 1 s    */
-        .latency = 0,
-        .supervision_timeout = s_awake ? 400 : 600, /* 4 s    / 6 s    */
+        .latency = s_awake ? 0 : BOARD_BLE_SLEEP_LATENCY,
+        .supervision_timeout = s_awake ? 400 : 200 + 200 * BOARD_BLE_SLEEP_LATENCY,   /* 4 s / 12 s */
     };
     int rc = ble_gap_update_params(s_conn, &p);
     if (rc) ESP_LOGD(TAG, "update params: %d", rc);
@@ -155,8 +160,10 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         advertise();
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
-        if (ev->subscribe.attr_handle == s_cmd_handle && ev->subscribe.conn_handle == s_conn)
+        if (ev->subscribe.attr_handle == s_cmd_handle && ev->subscribe.conn_handle == s_conn) {
             s_subscribed = ev->subscribe.cur_notify;
+            knob_post(KNOB_SRC_POKE);              /* the app task sends "sync" */
+        }
         break;
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "MTU %d", ev->mtu.value);

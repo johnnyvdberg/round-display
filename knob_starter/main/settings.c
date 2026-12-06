@@ -22,6 +22,7 @@ void settings_load(void)
     if (nvs_get_u8(h, "haptics", &u8) == ESP_OK) s_set.haptics = u8;
     if (nvs_get_u16(h, "sleep_s", &u16) == ESP_OK) s_set.sleep_s = u16;
     if (nvs_get_u8(h, "onboarded", &u8) == ESP_OK) s_set.onboarded = u8;
+    if (nvs_get_u8(h, "deep_h", &u8) == ESP_OK) s_set.deep_h = u8;
     nvs_close(h);
 }
 
@@ -42,6 +43,7 @@ void settings_put(const settings_t *in)
     if (strcmp(s.name, s_set.name)) s_changes |= SET_CHG_NAME;
     if (s.haptics != s_set.haptics) s_changes |= SET_CHG_HAPTICS;
     if (s.sleep_s != s_set.sleep_s) s_changes |= SET_CHG_SLEEP;
+    if (s.deep_h != s_set.deep_h) s_changes |= SET_CHG_DEEP;
     s_set = s;
     nvs_handle_t h;
     if (nvs_open("knob", NVS_READWRITE, &h) == ESP_OK) {
@@ -49,6 +51,7 @@ void settings_put(const settings_t *in)
         nvs_set_u8(h, "haptics", s.haptics);
         nvs_set_u16(h, "sleep_s", s.sleep_s);
         nvs_set_u8(h, "onboarded", s.onboarded);
+        nvs_set_u8(h, "deep_h", s.deep_h);
         nvs_commit(h);
         nvs_close(h);
     }

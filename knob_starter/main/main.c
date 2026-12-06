@@ -6,8 +6,9 @@
  *   Home Assistant  <->  ESPHome Bluetooth proxy  <->  link.c (BLE)  <->  app.c
  *   Wi-Fi only while the setup screen is open (netcfg.c, QR codes)
  *
- * The classic ESP32 co-processor is left alone: its Bluetooth speaker / BLE remote firmware
- * keeps running, and the UART link pins (39/40) are reserved in board_config.h.
+ * The classic ESP32 co-processor is left alone (its Bluetooth speaker / BLE remote firmware
+ * keeps running, the UART link pins 39/40 are reserved) unless BOARD_COPRO_EN_DRIVE holds it
+ * in reset. Power: power.h (CPU clock, light sleep while the screen is off, wake sources).
  */
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
@@ -29,8 +30,10 @@
 #include "link.h"
 #include "netcfg.h"
 #include "settings.h"
+#include "power.h"
 #include "nvs_flash.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "lvgl.h"
 
 static const char *TAG = "app";
@@ -115,16 +118,31 @@ static void update_fps(void)
     char txt[48];
     snprintf(txt, sizeof txt, "%u fps  %u%% scr/s%s", fps, screens, te ? "  TE" : "");
     if (display_lock(20)) { ui_set_fps(txt); display_unlock(); }
-    ESP_LOGI(TAG, "%s", txt);
+    /* internal RAM headroom, for sizing BOARD_LCD_BUF_LINES */
+    ESP_LOGI(TAG, "%s  int free/min %u/%u", txt, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 }
 #endif
 
 static int64_t s_asleep_since_us;          /* when the display went to sleep, 0 = awake */
 
+/* Screen off: panel + backlight, slow BLE intervals, haptics off, then light sleep allowed. */
 static void sleep_display(void)
 {
     display_sleep();
     s_asleep_since_us = esp_timer_get_time();
+    link_set_awake(false);
+    haptic_power(false);
+    power_screen_off();
+}
+
+static void wake_display(void)
+{
+    power_screen_on();
+    haptic_power(true);
+    display_wake();
+    link_set_awake(true);
+    s_asleep_since_us = 0;
 }
 
 /* Battery icon + percentage, low / critical handling. Called every loop. */
@@ -167,12 +185,19 @@ static void app_task(void *arg)
 {
     QueueHandle_t q = knob_queue();
     int64_t last_knob_us = esp_timer_get_time();
+    int64_t ignore_turns_until_us = 0;
     app_init();
     for (;;) {
         knob_event_t ev;
-        /* 10 ms while something moves on screen or waits to be sent, so it is smooth; else 100 ms. */
-        bool busy = app_busy() && !display_is_asleep();
-        bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(busy ? 10 : 100)) == pdTRUE;
+        /* Awake: 10 ms while something moves on screen or waits to be sent, so it is smooth;
+         * else 100 ms. Asleep: the queue wakes us (knob/touch edge, a line from HA), so only
+         * an occasional look at the battery and link is needed. Without the touch INT, touch
+         * is polled every 100 ms as before. */
+        bool asleep = display_is_asleep();
+        uint32_t wait_ms = !asleep ? (app_busy() ? 10 : 100)
+                         : power_touch_wake_armed() ? BOARD_SLEEP_POLL_MS : 100;
+        bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
+        bool user = got && ev.src != KNOB_SRC_POKE;          /* a turn, or a wake edge */
         usbdisk_service();                     /* USB drive mode switch-over, if requested */
         update_battery();
         profile_service();                     /* BOARD_PROFILE: CSV to the SD card */
@@ -180,32 +205,41 @@ static void app_task(void *arg)
         app_tick();                            /* Home Assistant traffic, also while asleep */
 
         if (display_is_asleep()) {
+            /* Long idle: deep sleep (setting deep_h), not on USB, nothing being sent. */
+            uint8_t deep_h = settings_get().deep_h;
+            if (deep_h && !battery_get().usb && !usbdisk_active() && s_asleep_since_us &&
+                esp_timer_get_time() - s_asleep_since_us > deep_h * 3600LL * 1000000LL) {
+                power_deep_sleep();
+                s_asleep_since_us = esp_timer_get_time();   /* not possible: try again later */
+            }
             uint16_t x, y;
-            if ((got || touch_read(&x, &y)) && !battery_get().critical) {
-                /* The first detent or touch only wakes the screen; it doesn't change the value. */
-                display_wake();
-                link_set_awake(true);
-                s_asleep_since_us = 0;
+            bool touched = !power_touch_wake_armed() && touch_read(&x, &y);
+            if ((user || touched) && !battery_get().critical) {
+                /* The first detent or touch only wakes the screen; it doesn't change the value.
+                 * A detent half way through when the knob sampling restarts still completes:
+                 * turns in the next 250 ms are dropped as part of the same movement. */
+                wake_display();
                 haptic_play(HAPTIC_SOFT_BUMP);
                 last_knob_us = esp_timer_get_time();
-                if (got) xQueueReset(q);
+                ignore_turns_until_us = last_knob_us + 250000;
+                xQueueReset(q);
+            } else if (user) {
+                power_rearm();                 /* woken, but staying off: wait for the next edge */
             }
             continue;
         }
-        if (got) {
+        if (got && ev.src == KNOB_SRC_TURN && esp_timer_get_time() >= ignore_turns_until_us) {
             last_knob_us = esp_timer_get_time();
             app_knob(ev.delta, ev.dt_ms);
         }
 #if BOARD_SHOW_FPS
         update_fps();
 #endif
-        uint32_t sleep_s = settings_get().sleep_s;
-        if (sleep_s == 0) continue;
         uint32_t touch_idle_ms = 0;
-        bool keep_on = false;
+        bool keep_on = usbdisk_active();       /* the USB screen tells you when to eject */
         if (display_lock(20)) {
             touch_idle_ms = lv_display_get_inactive_time(lv_display_get_default());
-            keep_on = ui_stress_running();
+            keep_on |= ui_stress_running();
             display_unlock();
         }
         net_info_t ni;
@@ -213,15 +247,22 @@ static void app_task(void *arg)
         keep_on |= ni.state != NET_OFF;        /* the setup QR code stays up */
         uint32_t knob_idle_ms = (uint32_t)((esp_timer_get_time() - last_knob_us) / 1000);
         uint32_t idle = knob_idle_ms < touch_idle_ms ? knob_idle_ms : touch_idle_ms;
-        if (!keep_on && idle > sleep_s * 1000u) {
-            sleep_display();
-            link_set_awake(false);
-        }
+        if (keep_on) idle = 0;
+
+        uint32_t sleep_s = settings_get().sleep_s;
+#if BOARD_DIM_AFTER_S
+        /* Dim step before the screen goes off (only if that is later than the dim). */
+        bool dim = idle > BOARD_DIM_AFTER_S * 1000u && (sleep_s == 0 || sleep_s > BOARD_DIM_AFTER_S);
+        display_dim(dim, BOARD_BACKLIGHT_DIM_DUTY);
+#endif
+        if (sleep_s && idle > sleep_s * 1000u) sleep_display();
     }
 }
 
 void app_main(void)
 {
+    power_init();                              /* PM locks first: drivers below may take them */
+
     /* CST816 NACKs while asleep; the I2C driver would log every polled read. */
     esp_log_level_set("i2c.master", ESP_LOG_NONE);
 
@@ -263,6 +304,6 @@ void app_main(void)
         if (!set.onboarded) ui_open_network(true);   /* first boot: Wi-Fi setup QR code */
         display_unlock();
     }
-    display_show(255);                         /* no power-up noise flash */
+    display_show(BOARD_BACKLIGHT_DUTY);        /* no power-up noise flash */
     xTaskCreate(app_task, "app", 6144, NULL, 4, NULL);
 }

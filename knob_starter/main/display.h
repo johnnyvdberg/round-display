@@ -12,6 +12,9 @@ void      display_set_backlight(uint8_t duty); /* 0..255 */
 /* Call once after building the first screen: backlight turns on when it has been drawn.
  * The duty given here is also the level restored by display_wake(). */
 void      display_show(uint8_t duty);
+/* Idle dim step before sleep: dim = true sets the backlight to duty, false restores the level
+ * given to display_show(). Ignored while asleep. */
+void      display_dim(bool dim, uint8_t duty);
 
 /* Panel sleep (~0.03 mA) + backlight off. LVGL stops rendering; panel RAM keeps the image.
  * Do not call with the LVGL lock held. */

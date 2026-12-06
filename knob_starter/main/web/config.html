@@ -66,6 +66,13 @@
       <option value="60">1 minute</option><option value="120">2 minutes</option>
       <option value="300">5 minutes</option><option value="0">Never</option>
     </select>
+    <label for="deep">Deep sleep after (screen off)</label>
+    <select id="deep">
+      <option value="0">Never</option><option value="2">2 hours</option><option value="8">8 hours</option>
+      <option value="24">1 day</option>
+    </select>
+    <p class="note">Deep sleep saves the most battery, but Home Assistant then shows the knob as
+      unavailable until you turn it. The first turn only wakes it, and it reconnects in a few seconds.</p>
     <label class="check"><input type="checkbox" id="haptics"> Haptic clicks</label>
     <button id="save" type="button">Save</button>
     <div class="msg" id="saveMsg"></div>
@@ -150,6 +157,8 @@ async function load() {
   $('haptics').checked = info.haptics;
   $('sleep').value = String(info.sleep_s);
   if (!$('sleep').value) $('sleep').value = '30';
+  $('deep').value = String(info.deep_h ?? 0);
+  if (!$('deep').value) $('deep').value = '0';
   $('bleDot').className = 'dot' + (info.ble_connected ? ' on' : '');
   $('bleText').textContent = info.ble_connected ? 'Connected to Home Assistant through the proxy.'
     : info.ble_paired ? 'Proxy remembered, not connected right now.' : 'No proxy has connected yet.';
@@ -204,7 +213,7 @@ $('join').onclick = async () => {
 
 $('save').onclick = async () => {
   try {
-    await api('/api/settings', { name: $('name').value.trim(), haptics: $('haptics').checked, sleep_s: +$('sleep').value });
+    await api('/api/settings', { name: $('name').value.trim(), haptics: $('haptics').checked, sleep_s: +$('sleep').value, deep_h: +$('deep').value });
     msg('saveMsg', 'Saved.', 'ok');
   } catch (e) { msg('saveMsg', e.message, 'bad'); }
 };

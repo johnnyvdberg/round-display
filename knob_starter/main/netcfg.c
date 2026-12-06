@@ -181,6 +181,7 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddStringToObject(j, "name", s.name);
     cJSON_AddBoolToObject(j, "haptics", s.haptics);
     cJSON_AddNumberToObject(j, "sleep_s", s.sleep_s);
+    cJSON_AddNumberToObject(j, "deep_h", s.deep_h);
     cJSON_AddStringToObject(j, "address", addr);
     cJSON_AddBoolToObject(j, "ble_paired", link_paired());
     cJSON_AddBoolToObject(j, "ble_connected", link_connected());
@@ -268,6 +269,7 @@ static esp_err_t settings_post(httpd_req_t *req)
     settings_t s = settings_get();
     const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(j, "name"));
     cJSON *h = cJSON_GetObjectItem(j, "haptics"), *sl = cJSON_GetObjectItem(j, "sleep_s");
+    cJSON *dh = cJSON_GetObjectItem(j, "deep_h");
     if (name) {
         strlcpy(s.name, name, sizeof s.name);
         size_t n = strlen(s.name), k = n;              /* don't end in half a UTF-8 character */
@@ -280,6 +282,7 @@ static esp_err_t settings_post(httpd_req_t *req)
     }
     if (cJSON_IsBool(h)) s.haptics = cJSON_IsTrue(h);
     if (cJSON_IsNumber(sl)) s.sleep_s = (uint16_t)MAX(0, MIN(3600, sl->valueint));
+    if (cJSON_IsNumber(dh)) s.deep_h = (uint8_t)MAX(0, MIN(72, dh->valueint));
     cJSON_Delete(j);
     settings_put(&s);
     httpd_resp_set_type(req, "application/json");

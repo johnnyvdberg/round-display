@@ -1,0 +1,12 @@
+menu "knob_starter"
+
+    # Linker placement can't read board_config.h, so this switch lives here.
+    config BOARD_LVGL_FAST_IRAM
+        bool "Run LVGL's software-render inner loops from IRAM"
+        default y
+        help
+            Places the RGB565_SWAPPED blenders, the fill/line/arc/border/mask code, glyph
+            drawing and lv_area helpers into IRAM (main/lvgl_fast.lf, about 35 KB of
+            internal RAM). Off: they run from flash through the instruction cache.
+
+endmenu

@@ -14,7 +14,7 @@
 static const char *TAG = "battery";
 
 #define SAMPLE_MS_ACTIVE   5000      /* reading interval while the screen is on        */
-#define SAMPLE_MS_REST    10000      /* ... while asleep                                */
+#define SAMPLE_MS_REST    (BOARD_BATT_REST_SAMPLE_S * 1000)   /* ... while asleep          */
 #define REST_AFTER_MS      5000      /* screen asleep this long => reading is "at rest" */
 #define CRITICAL_MV        3400
 #define FULL_MV            4150

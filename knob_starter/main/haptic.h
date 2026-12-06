@@ -45,3 +45,6 @@ void      haptic_play(haptic_effect_t effect);          /* coalescing, non-block
 void      haptic_set_enabled(bool on);
 bool      haptic_enabled(void);
 void      haptic_set_library(uint8_t lib);              /* 1..5 (ERM libraries A-E) */
+/* Screen off/on: with BOARD_HAPTIC_EN_DRIVE, EN low (shutdown) and back up with the registers
+ * written again. Without it, a no-op: the chip already idles in standby. */
+void      haptic_power(bool on);

@@ -9,6 +9,8 @@ typedef struct {
     char     name[25];        /* Bluetooth name, shown in Home Assistant's logs */
     bool     haptics;
     uint16_t sleep_s;         /* screen off after this many idle seconds, 0 = never */
+    uint8_t  deep_h;          /* deep sleep after this many hours with the screen off, 0 = never.
+                                 Drops the Bluetooth link until the knob is turned (power.h) */
     bool     onboarded;       /* the first-boot setup screen was shown */
 } settings_t;
 
@@ -18,6 +20,7 @@ enum {
     SET_CHG_SLEEP   = 1 << 2,
     SET_REQ_FORGET  = 1 << 3,  /* forget the Bluetooth proxy */
     SET_REQ_REBOOT  = 1 << 4,
+    SET_CHG_DEEP    = 1 << 5,
 };
 
 void       settings_load(void);                  /* after nvs_flash_init() */

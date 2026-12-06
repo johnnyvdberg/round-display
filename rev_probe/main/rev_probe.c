@@ -894,6 +894,12 @@ static void summary(const chip_result_t *c, const link_result_t *l, const i2c_re
         printf("#define BOARD_REV                    BOARD_REV_UART_LINK  /* %s */\n",
                l->verdict == LINK_UART_PRESENT ? "UART link to the ESP32 detected" : "inconclusive: the safe choice");
     }
+    if (l->verdict != LINK_LINES_FREE) {
+        printf("#define BOARD_COPRO_EN_DRIVE    %d   /* %s */\n", l->r65_fitted ? 1 : 0,
+               l->r65_fitted ? "GPIO41 reaches ESP32_EN: may hold the ESP32 in reset (saves power;\n"
+                               "                                      0 if you use its Bluetooth audio)"
+                             : "GPIO41 is not wired to ESP32_EN (R65 not fitted)");
+    }
     printf("#define BOARD_HAPTIC_EN_DRIVE   %d   /* %s */\n",
            i->en == HEN_MUST_DRIVE_HIGH ? 1 : 0,
            i->en == HEN_MUST_DRIVE_HIGH ? "GPIO38 is DRV2605 EN, nothing else drives it" :

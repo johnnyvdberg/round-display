@@ -17,7 +17,9 @@
  *   - QSPI clock stays at the driver's 40 MHz: the datasheet's 16 ns minimum write cycle caps the
  *     bus at ~62.5 MHz, and the S3's SPI clock divides from 80 MHz, so 40 MHz is the highest
  *     legal setting.
- *   - Draw buffers: 2 x 1/10 screen in internal DMA RAM, partial render mode.
+ *   - Draw buffers: 2 x BOARD_LCD_BUF_LINES lines in internal DMA RAM, partial render mode.
+ *   - Power (power.h): the CPU runs at 240 MHz only inside lv_timer_handler(). Asleep, the LVGL
+ *     task blocks until display_wake(), the TE interrupt is off and the LEDC channel stopped.
  *   - The panel expects big-endian RGB565: LVGL renders LV_COLOR_FORMAT_RGB565_SWAPPED directly,
  *     so no byte-swap pass is needed in flush_cb.
  *   - BOARD_PROFILE 1 times every refresh cycle (display_profile_take).
@@ -25,6 +27,7 @@
 #include "display.h"
 #include "board_config.h"
 #include "touch.h"
+#include "power.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -46,7 +49,7 @@ static const char *TAG = "display";
 #define LVGL_TOUCH_READ_MS  20              /* was LV_INDEV_DEF_READ_PERIOD in LVGL 8 */
 #define LVGL_TASK_MIN_MS    5
 #define LVGL_TASK_MAX_MS    500
-#define LVGL_BUF_LINES      (BOARD_LCD_V_RES / 10)
+#define LVGL_BUF_LINES      BOARD_LCD_BUF_LINES
 #define QSPI_WRITE_CMD      0x02            /* ST77916 sec. 8.8.5: 0x02, then 0x00 cmd 0x00 */
 
 static SemaphoreHandle_t s_lvgl_mux;
@@ -80,6 +83,8 @@ static bool s_cyc_done;                           /* a refresh cycle ended in th
 
 /* sleep */
 static volatile bool s_asleep;
+static bool s_dimmed;
+static TaskHandle_t s_lvgl_task;
 static int64_t s_last_slpout_us;
 
 /* ---------------------------------------------------------- backlight ---- */
@@ -313,11 +318,12 @@ static void lvgl_task(void *arg)
     uint32_t delay = LVGL_TASK_MAX_MS;
     int passes = 0;
     for (;;) {
-        if (s_asleep) {                           /* nothing is visible: don't render */
-            vTaskDelay(pdMS_TO_TICKS(50));
+        if (s_asleep) {                           /* nothing is visible: wait for display_wake() */
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
         if (display_lock(-1)) {
+            power_render_begin();                 /* 240 MHz while LVGL works, then back down */
 #if BOARD_PROFILE
             prof_handler_start();
             delay = lv_timer_handler();
@@ -325,6 +331,7 @@ static void lvgl_task(void *arg)
 #else
             delay = lv_timer_handler();
 #endif
+            power_render_end();
             display_unlock();
         }
         /* The panel RAM holds noise after power-up. Keep the backlight off until LVGL has
@@ -404,17 +411,27 @@ esp_err_t display_start(void)
 
     s_lvgl_mux = xSemaphoreCreateRecursiveMutex();
     if (!s_lvgl_mux) return ESP_ERR_NO_MEM;
-    if (xTaskCreatePinnedToCore(lvgl_task, "lvgl", 6 * 1024, NULL, 2, NULL, 1) != pdPASS) return ESP_ERR_NO_MEM;
+    if (xTaskCreatePinnedToCore(lvgl_task, "lvgl", 6 * 1024, NULL, 2, &s_lvgl_task, 1) != pdPASS) return ESP_ERR_NO_MEM;
 
-    ESP_LOGI(TAG, "panel %dx%d up, LVGL %d.%d.%d (backlight off until display_show())", BOARD_LCD_H_RES,
-             BOARD_LCD_V_RES, LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
+    ESP_LOGI(TAG, "panel %dx%d up, LVGL %d.%d.%d, 2 x %d-line buffers (%lu B), internal RAM free %u B "
+             "(backlight off until display_show())", BOARD_LCD_H_RES, BOARD_LCD_V_RES, LVGL_VERSION_MAJOR,
+             LVGL_VERSION_MINOR, LVGL_VERSION_PATCH, LVGL_BUF_LINES, (unsigned long)buf_bytes,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return ESP_OK;
 }
 
 void display_show(uint8_t duty)
 {
     s_bl_duty = duty;
+    s_dimmed = false;
     s_bl_pending = duty;
+}
+
+void display_dim(bool dim, uint8_t duty)
+{
+    if (s_asleep || dim == s_dimmed) return;
+    s_dimmed = dim;
+    display_set_backlight(dim ? duty : s_bl_duty);
 }
 
 /* ------------------------------------------------------------- sleep ---- */
@@ -425,6 +442,12 @@ void display_sleep(void)
     s_asleep = true;
     display_unlock();
     display_set_backlight(0);                     /* backlight LEDs are the biggest consumer */
+    ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, 0);   /* output parked low, channel off */
+    ledc_timer_pause(LEDC_LOW_SPEED_MODE, LEDC_TIMER_3);
+    s_dimmed = false;
+#if BOARD_LCD_TE_SYNC
+    if (s_te_ok) gpio_intr_disable(BOARD_LCD_PIN_TE);    /* the panel's oscillator stops too */
+#endif
 
     int64_t since = esp_timer_get_time() - s_last_slpout_us;
     if (since < 120000) vTaskDelay(pdMS_TO_TICKS((120000 - since) / 1000 + 1));   /* sec. 10h note */
@@ -441,10 +464,15 @@ void display_wake(void)
     s_last_slpout_us = esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS(5));                 /* datasheet: 5 ms before the next command */
     panel_cmd(0x29);                              /* DISPON */
+    ledc_timer_resume(LEDC_LOW_SPEED_MODE, LEDC_TIMER_3);   /* display_show() sets the duty */
+#if BOARD_LCD_TE_SYNC
+    if (s_te_ok) gpio_intr_enable(BOARD_LCD_PIN_TE);
+#endif
     display_lock(-1);
     s_asleep = false;
     lv_obj_invalidate(lv_screen_active());              /* redraw anything that changed meanwhile */
     display_unlock();
+    xTaskNotifyGive(s_lvgl_task);
     display_show(s_bl_duty);                      /* backlight once the frame is pushed */
     ESP_LOGI(TAG, "awake");
 }

@@ -36,6 +36,9 @@ static QueueHandle_t s_q;
 static volatile bool s_enabled = true;
 static volatile uint8_t s_library = HAPTIC_DEFAULT_LIBRARY;
 static bool s_ready;
+static volatile int s_power_req = -1;   /* haptic_power(): -1 nothing, 0 off, 1 on */
+
+static void configure(void);
 
 static esp_err_t wr(uint8_t reg, uint8_t val)
 {
@@ -50,7 +53,7 @@ static esp_err_t rd(uint8_t reg, uint8_t *val)
 
 static void haptic_task(void *arg)
 {
-    bool standby = true;
+    bool standby = true, off = false;
     uint8_t current_lib = 0;
     TickType_t last_go = 0;
     for (;;) {
@@ -61,6 +64,21 @@ static void haptic_task(void *arg)
             standby = true;
             continue;
         }
+        int pw = s_power_req;                  /* haptic_power(): EN line, BOARD_HAPTIC_EN_DRIVE */
+        s_power_req = -1;
+        if (pw == 0 && !off) {
+            wr(REG_MODE, MODE_STANDBY);
+            gpio_set_level(BOARD_HAPTIC_PIN_EN, 0);   /* shutdown: below standby's ~4 uA */
+            off = standby = true;
+        } else if (pw == 1 && off) {
+            gpio_set_level(BOARD_HAPTIC_PIN_EN, 1);
+            vTaskDelay(pdMS_TO_TICKS(2));
+            configure();                       /* the chip may have lost its settings */
+            off = false;
+            standby = true;
+            current_lib = 0;
+        }
+        if (req.effect == 0 || off) continue;  /* a power request only */
         /* Rate limit: wait out the gap, then take whatever is newest in the mailbox. */
         TickType_t since = xTaskGetTickCount() - last_go;
         if (since < pdMS_TO_TICKS(HAPTIC_MIN_GAP_MS)) {
@@ -118,6 +136,20 @@ esp_err_t haptic_init(i2c_master_bus_handle_t bus)
      * behind (RostiMelk/knob does the same). The bit self-clears; ~1 ms is enough. */
     wr(REG_MODE, MODE_DEV_RESET);
     vTaskDelay(pdMS_TO_TICKS(10));
+    configure();
+
+    s_q = xQueueCreate(1, sizeof(haptic_req_t));
+    if (!s_q) return ESP_ERR_NO_MEM;
+    if (xTaskCreate(haptic_task, "haptic", 3072, NULL, 5, NULL) != pdPASS) return ESP_ERR_NO_MEM;
+    s_ready = true;
+    ESP_LOGI(TAG, "DRV260x id %u ready (ERM %s loop, library %u)", id,
+             BOARD_HAPTIC_CLOSED_LOOP ? "closed" : "open", s_library);
+    return ESP_OK;
+}
+
+/* Registers after a reset or power-up: open/closed loop ERM, library, standby. */
+static void configure(void)
+{
 
     uint8_t fb = 0, c3 = 0;
     wr(REG_MODE, MODE_INTTRIG);
@@ -141,14 +173,18 @@ esp_err_t haptic_init(i2c_master_bus_handle_t bus)
 #endif
     wr(REG_LIBRARY, s_library);
     wr(REG_MODE, MODE_STANDBY);
+}
 
-    s_q = xQueueCreate(1, sizeof(haptic_req_t));
-    if (!s_q) return ESP_ERR_NO_MEM;
-    if (xTaskCreate(haptic_task, "haptic", 3072, NULL, 5, NULL) != pdPASS) return ESP_ERR_NO_MEM;
-    s_ready = true;
-    ESP_LOGI(TAG, "DRV260x id %u ready (ERM %s loop, library %u)", id,
-             BOARD_HAPTIC_CLOSED_LOOP ? "closed" : "open", s_library);
-    return ESP_OK;
+void haptic_power(bool on)
+{
+#if BOARD_HAPTIC_EN_DRIVE
+    if (!s_ready) return;
+    s_power_req = on ? 1 : 0;
+    haptic_req_t r = { .effect = 0, .library = s_library };
+    xQueueOverwrite(s_q, &r);           /* a newer effect may replace it: the task still sees s_power_req */
+#else
+    (void)on;                           /* EN isn't ours: the idle standby (~4 uA) is all we have */
+#endif
 }
 
 bool haptic_ready(void) { return s_ready; }

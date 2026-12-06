@@ -196,10 +196,81 @@ To calibrate the preview with it:
 
 Profiling costs a few µs per cycle; leave it off in normal builds.
 
+### Power
+
+`power.c` and the "power" section of `board_config.h`. Each step has its own switch, so it can be
+measured on its own and turned off if it breaks something.
+
+| switch | default | what it does |
+|---|---|---|
+| `BOARD_PM_ENABLE` | 1 | Dynamic frequency: 240 MHz only inside `lv_timer_handler()`, `BOARD_PM_MIN_MHZ` (80) otherwise. |
+| `BOARD_PM_LIGHT_SLEEP` | 1 | Screen off: automatic light sleep whenever every task waits. The 1 kHz knob timer stops; a level change on GPIO8/7 wakes the chip. |
+| `BOARD_TOUCH_INT_WAKE` | 1 | Screen off: wake on the CST816's INT line (GPIO9) instead of polling it over I2C every 100 ms. Its deep-sleep command isn't used: leaving it needs TP_RST, which we don't drive. |
+| `BOARD_SLEEP_POLL_MS` | 5000 | Screen off: the app task otherwise only wakes for the knob, touch, or a line from Home Assistant. |
+| `BOARD_BATT_REST_SAMPLE_S` | 60 | Screen off: battery reading interval (was 10 s). |
+| `BOARD_BLE_SLEEP_LATENCY` | 4 | Screen off: BLE slave latency on the 0.5–1 s interval, so the radio wakes every few seconds while Home Assistant pushes nothing. |
+| `BOARD_BACKLIGHT_DUTY` / `BOARD_DIM_AFTER_S` | 200 / 15 | Dimmer default backlight, and a dim step (`BOARD_BACKLIGHT_DIM_DUTY`) before the screen turns off. |
+| `BOARD_COPRO_EN_DRIVE` | 0 | Hold the classic ESP32 in reset with GPIO41 (→ R65 → ESP32_EN). Only if `rev_probe` printed `GPIO41 -> ESP32_EN: connected`; it then also prints the line to paste. While held, the ESP32 can't be flashed. `knob-flash coproc-sleep` gets the same saving without the wiring. |
+| `BOARD_HAPTIC_EN_DRIVE` | from `rev_probe` | If set, the DRV2605 is also shut down (EN low) while the screen is off; otherwise it idles in standby (~4 µA) as before. |
+
+In `sdkconfig.defaults`: `CONFIG_PM_ENABLE`, `CONFIG_FREERTOS_USE_TICKLESS_IDLE`, and BLE controller
+modem sleep with the **main crystal** as its sleep clock (kept powered in light sleep). The board has
+no 32 kHz crystal (GPIO15/16 are LCD data lines), and the internal RC is too inaccurate for a BLE
+connection. `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION` keeps light sleep off while a computer is on the
+S3's USB port, so the console and `knob-flash monitor` keep working; on battery it doesn't block.
+USB drive mode holds its own lock. While the screen is off, the backlight's LEDC channel is stopped
+(output low, timer paused) and the panel's TE interrupt is off.
+
+**Deep sleep** (setup page, "Deep sleep after", default never): after that many hours with the screen
+off, the knob deep-sleeps with EXT1 wake on the knob lines. Home Assistant shows it unavailable until
+it is turned; it then boots, reconnects and sends `sync`.
+
+The SD card stays mounted while asleep: battery learning appends a line every minute during a
+discharge, and the SDMMC host already stops the card clock when idle.
+
+**Measuring.** USB meter on the battery lead (not on USB: USB power keeps light sleep off), screen
+off, BLE connected, for a few minutes per step. Then turn switches on one at a time in this order:
+`BOARD_COPRO_EN_DRIVE` (or `coproc-sleep`), `BOARD_PM_ENABLE`, `BOARD_PM_LIGHT_SLEEP`,
+`BOARD_TOUCH_INT_WAKE`, `BOARD_BLE_SLEEP_LATENCY`. The boot log prints the power configuration
+(`power:` lines), and the first screen-off says whether touch wake was armed. Put the results into
+`BOARD_BATT_MA_SCREEN_ON/OFF`.
+
+### Memory: LVGL in IRAM
+
+`LV_ATTRIBUTE_FAST_MEM_USE_IRAM` puts ~110 KB of LVGL into IRAM, and the link then fails with
+`dangerous relocation: j: cannot encode xt_debugexception`. That is a branch-range limit in the
+exception vectors, not a lack of RAM. Instead, `main/lvgl_fast.lf` places only the software-render
+inner loops in IRAM (~34 KB): the blenders for this panel's RGB565_SWAPPED format, fill, line, arc,
+border, masks, glyph drawing and the `lv_area` helpers. ldgen puts them after IDF's own IRAM code, so
+`xt_debugexception` stays ~31 KB from the vectors. Switch: `BOARD_LVGL_FAST_IRAM` in menuconfig
+("knob_starter"), because linker fragments can't read `board_config.h`.
+
+`idf.py size` (DIRAM = internal RAM shared by code and data, 341 760 B):
+
+| build | DIRAM used | of which IRAM code | free |
+|---|---|---|---|
+| before (no LVGL in IRAM) | 139 463 | 85 147 | 202 297 |
+| + `lvgl_fast.lf` | 173 119 | 118 803 | 168 641 |
+| + event post / SPI ISR out of IRAM | 166 435 | 112 207 | 175 325 |
+| + power management (this build) | 174 519 | 119 971 | 167 241 |
+
+Not used: `CONFIG_{FREERTOS,HEAP,RINGBUF}_PLACE_FUNCTIONS_INTO_FLASH` would free another 16.5 KB,
+but the BT controller's IRAM interrupt calls into them while NVS writes have the flash cache off.
+`BT_CTRL_RUN_IN_FLASH_ONLY` doesn't exist for the S3 in IDF 5.4.
+
+The two draw buffers are `BOARD_LCD_BUF_LINES` lines each (now 45, was 36: 8 flushes per full frame
+instead of 10). The boot log and the fps line print the internal RAM left (`int free/min`); keep the
+minimum above ~30 KB with the Wi-Fi setup page open before raising it. Task stacks stay internal:
+the app, HTTP server and LVGL tasks all write NVS, which a PSRAM stack can't do.
+
+To compare render times, build with `BOARD_PROFILE 1`, once with `BOARD_LVGL_FAST_IRAM` and once
+without, and load both CSVs in the web preview.
+
 ### Co-processor
 
 The classic ESP32 runs Waveshare's Bluetooth speaker / BLE remote firmware, estimated at 20–40 mA all
-the time. If you don't need that, `knob-flash coproc-sleep` replaces it with `coproc_sleep`. That app
+the time. If you don't need that, `knob-flash coproc-sleep` replaces it with `coproc_sleep` (or, on boards
+where R65 is fitted, see `BOARD_COPRO_EN_DRIVE` under Power). That app
 puts the chip's shared pins into a harmless state and deep-sleeps until the next reset. The flasher backs
 up the chip first, and the stock firmware comes back with *Restore ESP32 co-processor*.
 
