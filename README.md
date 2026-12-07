@@ -142,6 +142,11 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
   are on) and a line per kind of device. Waking the screen always comes back here.
   **Turn:** the next room. **Tap:** the room's last-used device.
 - **Device:** the dial. **Turn:** set it. **Tap:** back to the room.
+- **Curtains** (a room's covers): one ring each, nested, the first outermost; a ring is lit as far
+  as its cover is open. **Turn left:** all of them to the next more open preset (Closed →
+  Default → Open), **right:** the next more closed one; the presets show in the gap at the
+  bottom. **Tap a ring:** the knob moves that cover alone (left opens); **tap the middle:** back to
+  all of them, and again to the room. The presets and the names come from Home Assistant.
 - **Long press** anywhere: the radial menu, the room's devices around the edge (7 at most) and
   Settings at the bottom. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.

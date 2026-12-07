@@ -105,6 +105,12 @@ static void set_caps(lv_obj_t *label, const char *text)
     set_text(label, buf);
 }
 
+/* A style change always redraws: set colours only when they change. */
+static void set_color(lv_obj_t *obj, lv_color_t c)
+{
+    if (!lv_color_eq(lv_obj_get_style_text_color(obj, LV_PART_MAIN), c)) lv_obj_set_style_text_color(obj, c, 0);
+}
+
 static lv_obj_t *container(lv_obj_t *parent)
 {
     lv_obj_t *c = lv_obj_create(parent);
@@ -343,6 +349,237 @@ void ui_flash_limit(void)
     }
 }
 
+/* -------------------------------------------------------------- curtains ----
+ * Like the dial, one object draws every stripe and a change invalidates only the stripes
+ * whose colour changes. */
+#define RING_TICKS    51
+#define RING_SEL_NONE (-1)
+#define PILLS_SHOWN   3
+#define PILLS_Y       128                 /* in the rings' open gap, instead of the status line */
+
+static lv_obj_t *s_covview, *s_rings, *s_c_room, *s_c_name, *s_c_big, *s_c_numrow, *s_c_value,
+                *s_c_unit, *s_c_state, *s_c_legend_row, *s_c_legend[UI_RINGS], *s_c_pills,
+                *s_c_pill[PILLS_SHOWN];
+static lv_point_t s_r_in[UI_RINGS][RING_TICKS], s_r_out[UI_RINGS][RING_TICKS];
+static uint8_t s_r_state[UI_RINGS][RING_TICKS];
+static int s_r_count, s_r_sel = RING_SEL_NONE;
+static int8_t s_r_act[UI_RINGS], s_r_goal[UI_RINGS];
+
+/* stripe radii {outer, inner} by how many rings there are */
+static const uint8_t RING_R[UI_RINGS][UI_RINGS][2] = {
+    { { 168, 146 } },
+    { { 168, 152 }, { 146, 130 } },
+    { { 168, 154 }, { 149, 135 }, { 130, 116 } },
+};
+
+static int ring_ticks(int pos)            /* stripes lit for a position 0..100 */
+{
+    if (pos <= 0) return 0;
+    if (pos >= 100) return RING_TICKS;
+    return (pos * RING_TICKS + 50) / 100;
+}
+
+static lv_color_t ring_color(int k)
+{
+    if (s_r_sel == k) return COLOR_ACCENT;
+    return lv_color_mix(COLOR_TEXT, lv_color_black(), s_r_sel == RING_SEL_NONE ? 190 : 80);
+}
+
+static void ring_tick_area(int k, int i, lv_area_t *a)
+{
+    lv_area_t c;
+    lv_obj_get_coords(s_rings, &c);
+    const int pad = DIAL_W / 2 + 2;
+    a->x1 = c.x1 + LV_MIN(s_r_in[k][i].x, s_r_out[k][i].x) - pad;
+    a->x2 = c.x1 + LV_MAX(s_r_in[k][i].x, s_r_out[k][i].x) + pad;
+    a->y1 = c.y1 + LV_MIN(s_r_in[k][i].y, s_r_out[k][i].y) - pad;
+    a->y2 = c.y1 + LV_MAX(s_r_in[k][i].y, s_r_out[k][i].y) + pad;
+}
+
+static void rings_update(void)
+{
+    for (int k = 0; k < s_r_count; k++) {
+        int act = s_r_act[k] < 0 ? 0 : s_r_act[k];
+        int goal = s_r_goal[k] < 0 ? act : s_r_goal[k];
+        int lo = ring_ticks(LV_MIN(act, goal)), hi = ring_ticks(LV_MAX(act, goal));
+        for (int i = 0; i < RING_TICKS; i++) {
+            int from_end = RING_TICKS - 1 - i;    /* lit from the right end */
+            uint8_t st = from_end < lo ? TICK_ON : from_end < hi ? TICK_DIM : TICK_OFF;
+            if (st == s_r_state[k][i]) continue;
+            s_r_state[k][i] = st;
+            lv_area_t a;
+            ring_tick_area(k, i, &a);
+            lv_obj_invalidate_area(s_rings, &a);
+        }
+    }
+}
+
+static void rings_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(s_rings, &c);
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.width = DIAL_W;
+    d.round_start = d.round_end = 1;
+    for (int k = 0; k < s_r_count; k++) {
+        lv_color_t on = ring_color(k);
+        for (int i = 0; i < RING_TICKS; i++) {
+            d.color = s_r_state[k][i] == TICK_ON ? on : s_r_state[k][i] == TICK_DIM ? COLOR_DIM : COLOR_OFF;
+            d.p1.x = c.x1 + s_r_in[k][i].x;  d.p1.y = c.y1 + s_r_in[k][i].y;
+            d.p2.x = c.x1 + s_r_out[k][i].x; d.p2.y = c.y1 + s_r_out[k][i].y;
+            lv_draw_line(layer, &d);
+        }
+    }
+}
+
+static void rings_layout(int count)
+{
+    s_r_count = count;
+    const float cx = (2 * DIAL_R_OUT + DIAL_W + 4) / 2.0f;
+    for (int k = 0; k < count; k++) {
+        int ro = RING_R[count - 1][k][0], ri = RING_R[count - 1][k][1];
+        for (int i = 0; i < RING_TICKS; i++) {
+            float a = (DIAL_START + (float)DIAL_SPAN * i / (RING_TICKS - 1)) * (float)M_PI / 180.0f;
+            float co = cosf(a), si = sinf(a);
+            s_r_in[k][i]  = (lv_point_t){ (int32_t)lroundf(cx + ri * co), (int32_t)lroundf(cx + ri * si) };
+            s_r_out[k][i] = (lv_point_t){ (int32_t)lroundf(cx + ro * co), (int32_t)lroundf(cx + ro * si) };
+            s_r_state[k][i] = TICK_UNSET;
+        }
+    }
+}
+
+/* the ring under a point, or -1: the middle, the open gap at the bottom */
+static int ring_hit(const lv_point_t *p)
+{
+    lv_area_t c;
+    lv_obj_get_coords(s_rings, &c);
+    int dx = p->x - (c.x1 + c.x2) / 2, dy = p->y - (c.y1 + c.y2) / 2;
+    int deg = ((int)lv_atan2(dy, dx) + 270) % 360;      /* 0 = bottom */
+    if (s_r_count == 0 || deg < 45 || deg > 315) return -1;
+    int r = (int)lroundf(sqrtf((float)(dx * dx + dy * dy)));
+    if (r < RING_R[s_r_count - 1][s_r_count - 1][1] - 8) return -1;
+    int best = 0, best_d = INT32_MAX;
+    for (int k = 0; k < s_r_count; k++) {
+        int mid = (RING_R[s_r_count - 1][k][0] + RING_R[s_r_count - 1][k][1]) / 2;
+        int d = LV_ABS(r - mid);
+        if (d < best_d) { best_d = d; best = k; }
+    }
+    return best;
+}
+
+static void covers_create(lv_obj_t *parent)
+{
+    s_covview = container(parent);
+    lv_obj_set_size(s_covview, LV_PCT(100), LV_PCT(100));
+    s_rings = container(s_covview);
+    lv_obj_set_size(s_rings, 2 * DIAL_R_OUT + DIAL_W + 4, 2 * DIAL_R_OUT + DIAL_W + 4);
+    lv_obj_center(s_rings);
+    lv_obj_add_event_cb(s_rings, rings_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    memset(s_r_act, -1, sizeof s_r_act);
+    memset(s_r_goal, -1, sizeof s_r_goal);
+
+    s_c_room = caps_label(s_covview, -80, 140);
+    s_c_name = dots_label(s_covview, &jost_20, COLOR_TEXT, -54, 180);
+    s_c_big = dots_label(s_covview, &jost_light_44, COLOR_TEXT, -6, 200);
+    s_c_numrow = number_row(s_covview, -8, &s_c_value, &s_c_unit);
+    s_c_state = dots_label(s_covview, &jost_16, COLOR_ACCENT, 40, 180);
+
+    s_c_legend_row = container(s_covview);
+    lv_obj_set_size(s_c_legend_row, 162, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_c_legend_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_c_legend_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_c_legend_row, 6, 0);
+    lv_obj_align(s_c_legend_row, LV_ALIGN_CENTER, 0, 68);
+    for (int k = 0; k < UI_RINGS; k++) {
+        s_c_legend[k] = lv_label_create(s_c_legend_row);
+        lv_obj_set_style_text_font(s_c_legend[k], &jost_14, 0);
+        lv_label_set_long_mode(s_c_legend[k], LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_height(s_c_legend[k], lv_font_get_line_height(&jost_14));   /* one line */
+        lv_label_set_text(s_c_legend[k], "");
+    }
+
+    s_c_pills = container(s_covview);
+    lv_obj_set_size(s_c_pills, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_c_pills, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(s_c_pills, 2, 0);
+    lv_obj_align(s_c_pills, LV_ALIGN_CENTER, 0, PILLS_Y);
+    for (int i = 0; i < PILLS_SHOWN; i++) {
+        lv_obj_t *l = lv_label_create(s_c_pills);
+        lv_obj_set_style_text_font(l, &jost_14, 0);
+        lv_obj_set_style_text_letter_space(l, 1, 0);
+        lv_obj_set_style_radius(l, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(l, COLOR_ACCENT, 0);
+        lv_obj_set_style_pad_hor(l, 9, 0);
+        lv_obj_set_style_pad_ver(l, 3, 0);
+        lv_label_set_text(l, "");
+        s_c_pill[i] = l;
+    }
+    lv_obj_set_hidden(s_covview, true);
+}
+
+void ui_covers_set(const char *room, const char *const *names, int rings, int sel)
+{
+    rings = LV_CLAMP(0, rings, UI_RINGS);
+    if (rings != s_r_count) {
+        rings_layout(rings);
+        lv_obj_invalidate(s_rings);
+    }
+    if (sel != s_r_sel) {
+        s_r_sel = sel;
+        lv_obj_invalidate(s_rings);          /* the lit colour of every ring changes */
+    }
+    set_caps(s_c_room, room);
+    int w = rings ? (162 - 6 * (rings - 1)) / rings : 0;
+    for (int k = 0; k < UI_RINGS; k++) {
+        bool shown = k < rings && rings > 1;
+        lv_obj_set_hidden(s_c_legend[k], !shown);
+        if (!shown) continue;
+        lv_obj_set_width(s_c_legend[k], w);
+        lv_obj_set_style_text_align(s_c_legend[k], LV_TEXT_ALIGN_CENTER, 0);
+        set_text(s_c_legend[k], names[k]);
+        set_color(s_c_legend[k], sel == k ? COLOR_ACCENT : sel == RING_SEL_NONE ? COLOR_MUTED : COLOR_FAINT);
+    }
+    rings_update();
+}
+
+void ui_covers_ring(int k, int actual, int goal)
+{
+    if (k < 0 || k >= UI_RINGS) return;
+    s_r_act[k] = (int8_t)LV_CLAMP(-1, actual, 100);
+    s_r_goal[k] = (int8_t)LV_CLAMP(-1, goal, 100);
+    rings_update();
+}
+
+void ui_covers_text(const char *name, const char *big, const char *value, const char *state)
+{
+    set_text(s_c_name, name);
+    lv_obj_set_hidden(s_c_big, !big[0]);
+    lv_obj_set_hidden(s_c_numrow, big[0] != 0);
+    set_text(s_c_big, big);
+    set_text(s_c_value, value);
+    set_text(s_c_unit, value[0] ? "%" : "");
+    set_text(s_c_state, state);
+    lv_obj_align(s_c_state, LV_ALIGN_CENTER, 0, big[0] ? 32 : 44);
+}
+
+void ui_covers_presets(const char *const *names, int count, int current)
+{
+    int start = count <= PILLS_SHOWN ? 0 : LV_CLAMP(0, current - 1, count - PILLS_SHOWN);
+    for (int i = 0; i < PILLS_SHOWN; i++) {
+        int k = start + i;
+        lv_obj_t *l = s_c_pill[i];
+        lv_obj_set_hidden(l, k >= count);
+        if (k >= count) continue;
+        set_caps(l, names[k]);
+        bool on = k == current;
+        set_color(l, on ? COLOR_ON_ACC : COLOR_FAINT);
+        if (lv_obj_get_style_bg_opa(l, LV_PART_MAIN) != (on ? LV_OPA_COVER : LV_OPA_TRANSP))
+            lv_obj_set_style_bg_opa(l, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    }
+}
+
 /* ------------------------------------------------------------------ home ---- */
 #define ROW_W     204
 #define ROW_STEP  30
@@ -412,17 +649,19 @@ void ui_set_room(const ui_room_t *r)
     home_layout(rows);
 }
 
-void ui_show_home(void)
+static void info_update(void);
+
+static void show_view(lv_obj_t *v)
 {
-    lv_obj_set_hidden(s_dialview, true);
-    lv_obj_set_hidden(s_home, false);
+    lv_obj_set_hidden(s_home, v != s_home);
+    lv_obj_set_hidden(s_dialview, v != s_dialview);
+    lv_obj_set_hidden(s_covview, v != s_covview);
+    info_update();
 }
 
-void ui_show_dial(void)
-{
-    lv_obj_set_hidden(s_home, true);
-    lv_obj_set_hidden(s_dialview, false);
-}
+void ui_show_home(void) { show_view(s_home); }
+void ui_show_dial(void) { show_view(s_dialview); }
+void ui_show_covers(void) { show_view(s_covview); }
 
 /* ------------------------------------------------------------ radial menu ----
  * Opened by a long press anywhere on home or the dial. While the same finger stays down, the
@@ -619,17 +858,25 @@ static void menu_release(void)
 static lv_obj_t *s_info, *s_link, *s_batt_icon, *s_batt, *s_status, *s_fps;
 static lv_timer_t *s_status_timer;
 
+/* The curtains' presets take the status line's place; a status text covers both. */
+static void info_update(void)
+{
+    bool status = lv_label_get_text(s_status)[0] != 0;
+    lv_obj_set_hidden(s_info, status || !lv_obj_is_hidden(s_covview));
+    lv_obj_set_hidden(s_c_pills, status);
+}
+
 static void status_end_cb(lv_timer_t *t)
 {
     s_status_timer = NULL;
     set_text(s_status, "");
-    lv_obj_set_hidden(s_info, false);
+    info_update();
 }
 
 void ui_set_status(const char *text)
 {
     set_text(s_status, text);
-    lv_obj_set_hidden(s_info, text[0] != 0);
+    info_update();
     if (s_status_timer) { lv_timer_delete(s_status_timer); s_status_timer = NULL; }
     if (!text[0]) return;
     s_status_timer = lv_timer_create(status_end_cb, STATUS_SHOW_MS, NULL);
@@ -637,12 +884,6 @@ void ui_set_status(const char *text)
 }
 
 void ui_set_fps(const char *text) { set_text(s_fps, s_stress ? text : ""); }
-
-/* A style change always redraws: set colours only when they change. */
-static void set_color(lv_obj_t *obj, lv_color_t c)
-{
-    if (!lv_color_eq(lv_obj_get_style_text_color(obj, LV_PART_MAIN), c)) lv_obj_set_style_text_color(obj, c, 0);
-}
 
 void ui_set_link(ui_link_t state)
 {
@@ -696,7 +937,14 @@ static void status_create(lv_obj_t *top)
 /* ------------------------------------------------------------ main screen ---- */
 static void tap_cb(lv_event_t *e)
 {
-    if (!s_menu && s_cb && s_cb->on_tap) s_cb->on_tap();
+    if (s_menu || !s_cb) return;
+    if (!lv_obj_is_hidden(s_covview) && s_cb->on_ring) {
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_active(), &p);
+        int k = ring_hit(&p);
+        if (k >= 0) { s_cb->on_ring(k); return; }
+    }
+    if (s_cb->on_tap) s_cb->on_tap();
 }
 
 static void press_cb(lv_event_t *e)
@@ -751,7 +999,8 @@ ui_view_t ui_view(void)
 {
     if (lv_screen_active() != s_main_scr) return UI_VIEW_OTHER;
     if (s_menu) return UI_VIEW_MENU;
-    return lv_obj_is_hidden(s_dialview) ? UI_VIEW_HOME : UI_VIEW_DIAL;
+    if (!lv_obj_is_hidden(s_dialview)) return UI_VIEW_DIAL;
+    return lv_obj_is_hidden(s_covview) ? UI_VIEW_HOME : UI_VIEW_COVERS;
 }
 
 void ui_wake(void)
@@ -781,6 +1030,7 @@ void ui_create(const ui_cb_t *cb)
     number_row(s_dialview, -2, &s_d_value, &s_d_unit);
     s_d_state = dots_label(s_dialview, &jost_16, COLOR_ACCENT, 58, 220);
     lv_obj_set_hidden(s_dialview, true);
+    covers_create(s_body);
 
     status_create(s_body);
 

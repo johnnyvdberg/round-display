@@ -11,6 +11,9 @@
  *                                               climate, number...) and its area
  *   X <slot> <word>                             its state in a word (on, open, paused, heating)
  *   C <slot> <value>                            climate: the room temperature ("-" = none)
+ *   N <k> <name>                                cover preset k is called <name> ("Default")
+ *   P <slot> <pos> <pos> ...                    a cover's position (0-100) for each preset,
+ *                                               "-" = this one stays where it is
  *
  *   D 0 0 100 1 % Living room Lamp
  *   R 0 light Living room
@@ -19,9 +22,13 @@
  *   D 1 7 30 0.5 ° Hallway
  *   S 1 21.5
  *   C 1 20.8
+ *   N 0 Open
+ *   N 1 Default
+ *   N 2 Closed
+ *   P 3 100 60 0
  *
- * R, X and C are optional (an older blueprint sends none): devices without an area go to a
- * room called "Home". The knob answers with "sync" (send me everything) and
+ * R, X, C, N and P are optional (an older blueprint sends none): devices without an area go
+ * to a room called "Home"; without presets, covers get two: Open (100) and Closed (0). The knob answers with "sync" (send me everything) and
  * "set <slot> <value>" (link.h). Until the first list arrives there are two local demo rooms.
  * Only app.c changes them, from the app task, holding the display lock (ui.c callbacks read
  * them to build the menu).
@@ -37,6 +44,8 @@
 #define TARGET_STATE_MAX 12
 #define ROOMS_MAX        8       /* more areas than this share the last room */
 #define ROOM_NAME_MAX    24
+#define PRESETS_MAX      6       /* cover presets */
+#define PRESET_NAME_MAX  16
 
 typedef enum { DOM_OTHER, DOM_LIGHT, DOM_COVER, DOM_FAN, DOM_MEDIA, DOM_CLIMATE, DOM_NUMBER, DOM_COUNT } target_dom_t;
 
@@ -51,9 +60,10 @@ typedef struct {
     int  current;                /* climate: room temperature, tenths */
     char state[TARGET_STATE_MAX + 1];  /* "" = not sent */
     char area[ROOM_NAME_MAX + 1];
+    int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */
 } target_t;
 
-typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE } tgt_change_t;   /* R lines: TGT_DEF */
+typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE } tgt_change_t;   /* R, N, P lines: TGT_DEF */
 
 void         targets_demo(void);
 bool         targets_from_ha(void);     /* false while the demo device is shown */
@@ -61,6 +71,11 @@ int          targets_count(void);
 target_t    *targets_get(int slot);     /* NULL if out of range */
 int          targets_room_count(void);  /* at least 1 */
 const char  *targets_room_name(int room);
+
+/* Cover presets, as Home Assistant names them (or Open and Closed). */
+int          targets_preset_count(void);
+const char  *targets_preset_name(int k);
+int          target_preset_pos(const target_t *t, int k);   /* 0-100, -1 = stays */
 
 /* Apply one line from Home Assistant. Returns what changed; *slot is the device it was about. */
 tgt_change_t targets_apply(const char *line, int *slot);

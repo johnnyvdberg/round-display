@@ -80,6 +80,7 @@ static void welcome_done(void)
 
 static const ui_cb_t s_ui_cb = {
     .on_tap = app_on_tap,
+    .on_ring = app_on_ring,
     .on_menu = app_on_menu,
     .on_menu_hover = app_on_menu_hover,
     .on_menu_pick = app_on_menu_pick,

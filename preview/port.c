@@ -108,6 +108,7 @@ static void welcome_done(void) {}
 
 static const ui_cb_t s_ui_cb = {
     .on_tap = app_on_tap,
+    .on_ring = app_on_ring,
     .on_menu = app_on_menu,
     .on_menu_hover = app_on_menu_hover,
     .on_menu_pick = app_on_menu_pick,
@@ -188,26 +189,33 @@ typedef struct {
     int value, target;        /* tenths */
     int rate;                 /* tenths per 100 ms */
     int current;              /* climate: room temperature, tenths */
+    const char *presets;      /* cover: its "P" positions, one per preset below */
 } ha_dev_t;
 
 /* What the blueprint sends: friendly names usually start with the area's name. */
 static ha_dev_t s_ha[] = {
     { "Living Room Ceiling",    "%", "light",        "Living Room", 0, 1000, 10, 700, 700, 120 },
     { "Living Room Floor lamp", "%", "light",        "Living Room", 0, 1000, 10,   0,   0, 120 },
-    { "Living Room Blinds",     "%", "cover",        "Living Room", 0, 1000, 10, 700, 700, 30 },
+    { "Living Room Window left",  "%", "cover",      "Living Room", 0, 1000, 10, 0, 0, 30, 0, "100 60 0" },
+    { "Living Room Window right", "%", "cover",      "Living Room", 0, 1000, 10, 0, 0, 30, 0, "100 60 0" },
+    { "Living Room Far side",     "%", "cover",      "Living Room", 0, 1000, 10, 0, 0, 30, 0, "100 30 0" },
     { "Thermostat",  "\xC2\xB0", "climate",          "Living Room", 70, 300, 5, 220, 220, 1000, 208 },
     { "Living Room Speaker",    "%", "media_player", "Living Room", 0, 1000, 10, 250, 250, 1000 },
     { "Kitchen Lights",         "%", "light",        "Kitchen",     0, 1000, 10, 1000, 1000, 120 },
-    { "Bedroom Blind",          "%", "cover",        "Bedroom",     0, 1000, 10, 0, 0, 30 },
+    { "Bedroom Blind",          "%", "cover",        "Bedroom",     0, 1000, 10, 0, 0, 30, 0, "100 50 0" },
     { "Bedroom Fan",            "%", "fan",          "Bedroom",     0, 1000, 10, 0, 0, 120 },
 };
 #define HA_N ((int)(sizeof s_ha / sizeof s_ha[0]))
+
+/* the blueprint's cover presets, most open first */
+static const char *const s_ha_presets[] = { "Open", "Default", "Closed" };
+#define HA_PRESETS ((int)(sizeof s_ha_presets / sizeof s_ha_presets[0]))
 
 static bool s_ha_up, s_ha_paired;
 static uint32_t s_ha_tick, s_ha_warm;
 
 typedef struct { char text[LINK_LINE_MAX]; uint32_t due; } msg_t;
-static msg_t s_rx[64], s_out[8];           /* rx: HA -> knob, tx: knob -> HA */
+static msg_t s_rx[96], s_out[8];           /* rx: HA -> knob, tx: knob -> HA */
 static int s_rx_n, s_out_n;
 
 static void tenths(char *buf, size_t n, int v) { target_format_tenths(v, "", buf, n); }
@@ -247,12 +255,20 @@ static void ha_handle(const char *cmd)
         char m[LINK_LINE_MAX], a[16], b[16], c[16];
         lv_snprintf(m, sizeof m, "L %d", HA_N);
         ha_send(m);
+        for (int k = 0; k < HA_PRESETS; k++) {
+            lv_snprintf(m, sizeof m, "N %d %s", k, s_ha_presets[k]);
+            ha_send(m);
+        }
         for (int i = 0; i < HA_N; i++) {
             tenths(a, sizeof a, s_ha[i].min); tenths(b, sizeof b, s_ha[i].max); tenths(c, sizeof c, s_ha[i].step);
             lv_snprintf(m, sizeof m, "D %d %s %s %s %s %s", i, a, b, c, s_ha[i].unit, s_ha[i].name);
             ha_send(m);
             lv_snprintf(m, sizeof m, "R %d %s %s", i, s_ha[i].kind, s_ha[i].area);
             ha_send(m);
+            if (s_ha[i].presets) {
+                lv_snprintf(m, sizeof m, "P %d %s", i, s_ha[i].presets);
+                ha_send(m);
+            }
             ha_state(i);
         }
     } else if (lv_strncmp(cmd, "set ", 4) == 0) {

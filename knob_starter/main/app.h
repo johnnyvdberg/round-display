@@ -20,6 +20,7 @@ bool app_busy(void);                          /* something is moving: poll faste
 void app_home(void);                          /* the screen woke up: show the room */
 
 void app_on_tap(void);
+void app_on_ring(int k);
 void app_on_menu(void);
 void app_on_menu_hover(int id);
 void app_on_menu_pick(int id);

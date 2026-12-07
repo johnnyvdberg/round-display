@@ -25,6 +25,7 @@ typedef struct {
 
 typedef struct {
     void (*on_tap)(void);             /* tap on home: open a device; on the dial: home */
+    void (*on_ring)(int k);           /* curtains: tap on ring k */
     void (*on_menu)(void);            /* long press: the app answers with ui_menu_show() */
     void (*on_menu_hover)(int id);    /* the finger moved onto an item (haptic tick) */
     void (*on_menu_pick)(int id);     /* lifted on a device item */
@@ -51,7 +52,7 @@ void ui_show_home(void);
 void ui_set_room(const ui_room_t *r);   /* also while hidden: it shows when switched to */
 
 /* What has the user's attention: the knob and a tap act on HOME or DIAL only. */
-typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;
+typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_COVERS, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;
 ui_view_t ui_view(void);
 /* The screen woke up: close the menu and settings (setup and USB drive stay), show home. */
 void ui_wake(void);
@@ -68,6 +69,23 @@ void ui_set_value(int index, const char *text);
 void ui_set_actual(int index, const char *text);
 void ui_set_state(const char *text);
 void ui_flash_limit(void);
+
+/* --------------------------------------------------------- curtains ----
+ * The covers of a room as nested rings, the first one outermost (up to UI_RINGS). The lit
+ * part of a ring is how far that cover is open: it grows from the right end of the arc
+ * towards the left, because turning left opens. sel is the ring the knob drives, -1 = all of
+ * them. Positions are 0..100.
+ *   ui_covers_set:     room, the rings' names, the selected ring
+ *   ui_covers_ring:    what ring k's cover reports, and where it was sent (-1 = nowhere)
+ *   ui_covers_text:    big = a preset name, or "" for value with a % sign; state = accent line
+ *   ui_covers_presets: the presets in the ring's gap, most open first; current -1 = none
+ * A tap on a ring calls on_ring(k), anywhere else on_tap. */
+#define UI_RINGS 3
+void ui_show_covers(void);
+void ui_covers_set(const char *room, const char *const *names, int rings, int sel);
+void ui_covers_ring(int k, int actual, int goal);
+void ui_covers_text(const char *name, const char *big, const char *value, const char *state);
+void ui_covers_presets(const char *const *names, int count, int current);
 
 /* ------------------------------------------------------------- menu ----
  * Called from on_menu (the long press). The item under the finger is lit; lifting on a

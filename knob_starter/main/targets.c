@@ -7,6 +7,8 @@ static int s_count;
 static bool s_from_ha;
 static char s_rooms[ROOMS_MAX][ROOM_NAME_MAX + 1];
 static int s_room_count;
+static char s_preset_name[PRESETS_MAX][PRESET_NAME_MAX + 1];
+static int s_preset_count;            /* 0: none from HA, the built-in Open and Closed */
 
 #define ROOM_DEFAULT "Home"
 
@@ -18,6 +20,7 @@ static void set_default(target_t *t, const char *name)
     t->min = 0; t->max = 1000; t->step = 10;
     t->actual = -1;
     t->room = 0;
+    memset(t->preset, -1, sizeof t->preset);
 }
 
 
@@ -54,15 +57,24 @@ static void demo(int i, const char *room, const char *name, target_dom_t dom, in
 
 void targets_demo(void)
 {
-    s_count = 6;
+    static const char *const names[] = { "Open", "Default", "Closed" };
+    static const int8_t pos[3][3] = { { 100, 60, 0 }, { 100, 60, 0 }, { 100, 20, 0 } };
+    s_count = 8;
     s_from_ha = false;
-    demo(0, "Living room", "Lamp",    DOM_LIGHT,   60, "on");
-    demo(1, "Living room", "Blinds",  DOM_COVER,   70, "open");
-    demo(2, "Living room", "Heating", DOM_CLIMATE, 0,  "heating");
-    demo(3, "Living room", "Speaker", DOM_MEDIA,   34, "paused");
-    demo(4, "Bedroom",     "Lamp",    DOM_LIGHT,   0,  "off");
-    demo(5, "Bedroom",     "Fan",     DOM_FAN,     0,  "off");
-    target_t *h = &s_t[2];
+    demo(0, "Living room", "Lamp",         DOM_LIGHT,   60, "on");
+    demo(1, "Living room", "Window left",  DOM_COVER,   60, "open");
+    demo(2, "Living room", "Window right", DOM_COVER,   60, "open");
+    demo(3, "Living room", "Far side",     DOM_COVER,   20, "open");
+    demo(4, "Living room", "Heating",      DOM_CLIMATE, 0,  "heating");
+    demo(5, "Living room", "Speaker",      DOM_MEDIA,   34, "paused");
+    demo(6, "Bedroom",     "Lamp",         DOM_LIGHT,   0,  "off");
+    demo(7, "Bedroom",     "Fan",          DOM_FAN,     0,  "off");
+    s_preset_count = 3;
+    for (int k = 0; k < 3; k++) {
+        strcpy(s_preset_name[k], names[k]);
+        for (int c = 0; c < 3; c++) s_t[1 + c].preset[k] = pos[c][k];
+    }
+    target_t *h = &s_t[4];
     strcpy(h->unit, "°");
     h->min = 70; h->max = 300; h->step = 5;
     h->actual = target_index(h, 220);
@@ -96,6 +108,20 @@ bool target_is_on(const target_t *t)
         return true;
     }
     return t->actual > 0;
+}
+
+int targets_preset_count(void) { return s_preset_count ? s_preset_count : 2; }
+
+const char *targets_preset_name(int k)
+{
+    if (!s_preset_count) return k == 0 ? "Open" : k == 1 ? "Closed" : "";
+    return k >= 0 && k < s_preset_count ? s_preset_name[k] : "";
+}
+
+int target_preset_pos(const target_t *t, int k)
+{
+    if (!s_preset_count) return k == 0 ? 100 : k == 1 ? 0 : -1;
+    return k >= 0 && k < s_preset_count ? t->preset[k] : -1;
 }
 
 bool targets_from_ha(void) { return s_from_ha; }
@@ -213,6 +239,7 @@ tgt_change_t targets_apply(const char *line, int *slot)
         for (int k = 0; k < n; k++) set_default(&s_t[k], "...");
         s_count = n;
         s_from_ha = true;
+        s_preset_count = 0;
         if (n == 0) targets_demo();            /* nothing picked in Home Assistant yet */
         else rooms_rebuild();
         return TGT_LIST;
@@ -278,6 +305,29 @@ tgt_change_t targets_apply(const char *line, int *slot)
         s_t[i].current = s_t[i].has_current ? v : 0;
         *slot = i;
         return TGT_STATE;
+    }
+    case 'N': {
+        int k;
+        if (!parse_int(&p, &k) || k < 0 || k >= PRESETS_MAX) return TGT_NONE;
+        skip_ws(&p);
+        copy_utf8(s_preset_name[k], *p ? p : "?", sizeof s_preset_name[k]);
+        if (k >= s_preset_count) {
+            for (int j = s_preset_count; j < k; j++) strcpy(s_preset_name[j], "?");
+            s_preset_count = k + 1;
+        }
+        return TGT_DEF;
+    }
+    case 'P': {
+        if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;
+        target_t *t = &s_t[i];
+        for (int k = 0; k < PRESETS_MAX; k++) {
+            int v;
+            skip_ws(&p);
+            if (*p == '-' && (p[1] == ' ' || !p[1])) { t->preset[k] = -1; p++; continue; }
+            t->preset[k] = (int8_t)(parse_int(&p, &v) ? (v < 0 ? 0 : v > 100 ? 100 : v) : -1);
+        }
+        *slot = i;
+        return TGT_DEF;
     }
     default:
         return TGT_NONE;

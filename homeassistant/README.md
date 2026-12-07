@@ -42,7 +42,7 @@ line turns teal and the rooms replace the demo ones.
 | domain | the knob sets | range |
 |---|---|---|
 | `light` | brightness (0 = off) | 0–100 % |
-| `cover` | position | 0–100 % |
+| `cover` | position, or all of a room's covers to a preset | 0–100 % |
 | `fan` | speed | 0–100 % |
 | `media_player` | volume | 0–100 % |
 | `climate` | target temperature | the entity's min–max and step |
@@ -52,6 +52,24 @@ The dial shows two values. The dim stripes and the big number are what you asked
 stripes are what Home Assistant reports, for example a light that is still fading or a cover still
 moving. When a device is changed somewhere else, the knob follows once you stop turning.
 
+**Curtains.** A room's covers share one screen, a ring each. Turning left moves all of them to
+the next more open preset, turning right to the next more closed one; a tap on a ring hands the
+knob to that cover alone. The presets are the blueprint's *Curtain presets* input, a list of names
+and positions, most open to most closed or in any order (the knob sorts them by how open they
+leave the room). A position is one number for every cover, or one per cover:
+
+```yaml
+- name: Open
+  position: 100
+- name: Default
+  position: {default: 60, cover.far_side: 30}
+- name: Closed
+  position: 0
+```
+
+A cover that a preset doesn't name (and that has no `default`) stays where it is. Without the
+input, the knob has two presets of its own, Open and Closed.
+
 ## How it works
 
 - **Knob:** a BLE peripheral with one service, `a988a8ea-ea25-4f5c-a89e-c591c9246a80`.
@@ -60,11 +78,12 @@ moving. When a device is changed somewhere else, the knob follows once you stop 
   - **Knob → Home Assistant:** the knob sends `sync` and `set <slot> <value>` as notifications.
     The proxy forwards them as `esphome.knob_command` events.
   - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`,
-    `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>` and, for climate,
-    `C <slot> <room temperature>` through the proxy's `<proxy>_<knob_id>_send` action. `R`, `X` and
-    `C` came with the room screens; a knob with older firmware ignores them, and newer firmware
-    works with an older blueprint (everything in one room, *Home*). Re-import the blueprint to get
-    the rooms.
+    `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>`, for climate
+    `C <slot> <room temperature>`, and for the curtain presets `N <k> <name>` and
+    `P <slot> <position per preset>`, through the proxy's `<proxy>_<knob_id>_send` action. `R`,
+    `X` and `C` came with the room screens, `N` and `P` with the curtains; a knob with older
+    firmware ignores them, and newer firmware works with an older blueprint (everything in one
+    room, *Home*, and only Open and Closed). Re-import the blueprint to get them.
 - **Captive portal DNS:** `knob_starter/components/dns_server` is ESP-IDF's captive-portal example
   component, with two parser bugs fixed (marked in the file).
 - **One proxy only:** the knob remembers the first proxy that connects and refuses others. Use
