@@ -64,7 +64,8 @@ blueprint:
       description: >-
         Optional. With a grid power sensor the knob gets an Energy item in its menu: the power
         flowing between the grid, solar, the battery and the house, what the house uses now and
-        what it used today. Updated every 10 seconds. Power in W or kW, energy in Wh or kWh.
+        what it used today. With a daily gas meter, a page for gas. Updated every 10 seconds.
+        Power in W or kW, energy in Wh or kWh, gas in m³, L or ft³.
       collapsed: true
       input:
         grid_power:
@@ -157,7 +158,36 @@ blueprint:
               filter:
                 - domain: sensor
                   device_class: energy
-
+        gas_today:
+          name: Gas today
+          description: >-
+            A gas meter that starts at 0 each day, such as a daily utility meter.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: gas
+        gas_month:
+          name: Gas this month
+          description: >-
+            A meter that starts at 0 each month: the knob compares today with an average day.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: gas
+        gas_rate:
+          name: Gas flow
+          description: >-
+            Optional: how much gas flows now, per hour or per minute.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: volume_flow_rate
 
 mode: queued
 max: 50
@@ -176,6 +206,9 @@ variables:
     day_out: !input grid_out_today
     day_solar: !input solar_today
     day_home: !input home_today
+    gas_day: !input gas_today
+    gas_month: !input gas_month
+    gas_rate: !input gas_rate
   grid_invert: !input grid_power_invert
   battery_invert: !input battery_power_invert
   knob_id: !input knob_id
@@ -196,7 +229,7 @@ trigger:
     id: energy
 
 action:
-  - if: "{{ trigger.id == 'energy' and not energy_in.grid }}"
+  - if: "{{ trigger.id == 'energy' and not (energy_in.grid or energy_in.gas_day) }}"
     then:
       - stop: No energy sensors
   - variables:
@@ -331,7 +364,7 @@ action:
                       data: { msg: "C {{ i }} {{ cur }}" }
 
   # ---- the house's energy: when the knob connects, and every 10 s ----
-  - if: "{{ energy_in.grid and (verb == 'sync' or trigger.id == 'energy') }}"
+  - if: "{{ (energy_in.grid or energy_in.gas_day) and (verb == 'sync' or trigger.id == 'energy') }}"
     then:
       - variables:
           energy: >-
@@ -339,8 +372,18 @@ action:
             {%- for key, e in energy_in.items() if e -%}
               {%- set v = states(e) | float(none) -%}
               {%- set u = state_attr(e, 'unit_of_measurement') or '' -%}
+              {%- if key == 'gas_month' -%}
+                {%- set key = 'gas_avg' -%}
+              {%- endif -%}
               {%- if v is none -%}
                 {%- set v = '-' -%}
+              {%- elif key.startswith('gas_') -%}
+                {#- litres: m³, L or ft³; flow per hour, from per minute too -#}
+                {%- set base = u.split('/')[0] -%}
+                {%- set v = v * (1000 if base == 'm³' else 28.3168 if base == 'ft³' else 1) -%}
+                {%- set v = v * 60 if u.endswith('/min') else v -%}
+                {%- set v = v / now().day if key == 'gas_avg' else v -%}
+                {%- set v = v | round(0) | int -%}
               {%- elif key.startswith('day_') -%}
                 {%- set v = (v / 1000 if u == 'Wh' else v * 1000 if u == 'MWh' else v) | round(1) -%}
               {%- else -%}

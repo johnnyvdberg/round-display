@@ -151,7 +151,8 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
 - **Energy** (in the menu, when Home Assistant sends energy sensors): three pages. **Turn**
   between them: the power flowing between the grid, solar, the battery and the house (dots run the
   way it goes, faster the more there is, like Home Assistant's energy page), what the house uses
-  now, and what it used today; on the last two the ring shows where it came from. **Tap:** back
+  now, and what it used today; on the last two the ring shows where it came from. With a gas
+  meter, a fourth page: gas today, the ring full at an average day this month. **Tap:** back
   to the room.
 - **Long press** anywhere: the radial menu, the room's devices around the edge (7 at most) and
   Settings at the bottom. Keep the finger down, slide onto an item (a tick for each one, the

@@ -541,6 +541,13 @@ static void energy_get(ui_energy_t *e)
     bool has[EN_COUNT];
     for (int k = 0; k < EN_COUNT; k++) { v[k] = 0; has[k] = targets_energy((energy_key_t)k, &v[k]); }
     memset(e, 0, sizeof *e);
+    e->has_power = has[EN_GRID];
+    e->has_gas = has[EN_GAS_DAY];
+    e->has_gas_rate = has[EN_GAS_RATE];
+    e->has_gas_avg = has[EN_GAS_AVG];
+    e->gas_day = v[EN_GAS_DAY] / 10;             /* tenths of litres -> litres */
+    e->gas_rate = v[EN_GAS_RATE] / 10;
+    e->gas_avg = v[EN_GAS_AVG] / 10;
     e->has_solar = has[EN_SOLAR] || has[EN_DAY_SOLAR];
     e->has_battery = has[EN_BATTERY];
     e->has_day = has[EN_DAY_IN] || has[EN_DAY_HOME];
@@ -554,6 +561,24 @@ static void energy_get(ui_energy_t *e)
     e->day_home = v[EN_DAY_HOME] * 100;
 }
 
+/* the pages there is data for, in order */
+static int energy_pages(int page[UI_EN_PAGES])
+{
+    int n = 0;
+    int v;
+    if (targets_energy(EN_GRID, &v)) { page[n++] = UI_EN_FLOW; page[n++] = UI_EN_NOW; page[n++] = UI_EN_TODAY; }
+    if (targets_energy(EN_GAS_DAY, &v)) page[n++] = UI_EN_GAS;
+    return n;
+}
+
+/* s_en_page if it has data, else the first page that does */
+static int energy_page(void)
+{
+    int page[UI_EN_PAGES], n = energy_pages(page);
+    for (int i = 0; i < n; i++) if (page[i] == s_en_page) return s_en_page;
+    return n ? page[0] : UI_EN_FLOW;
+}
+
 static void energy_refresh(void)
 {
     ui_energy_t e;
@@ -565,6 +590,7 @@ static void open_energy(void)
 {
     flush_send();
     energy_refresh();
+    s_en_page = energy_page();
     if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
 }
 
@@ -585,13 +611,15 @@ void app_knob(int delta, uint32_t dt_ms)
         return;
     }
     if (v == UI_VIEW_ENERGY) {                            /* through the pages, no wrap */
-        int next = s_en_page + (delta > 0 ? 1 : -1);
-        if (next < 0 || next >= UI_EN_PAGES) {
+        int page[UI_EN_PAGES], n = energy_pages(page), at = 0;
+        while (at < n && page[at] != s_en_page) at++;
+        int next = at + (delta > 0 ? 1 : -1);
+        if (next < 0 || next >= n) {
             if (!s_at_limit) { s_at_limit = true; plat_haptic(PLAT_LIMIT); }
             return;
         }
         s_at_limit = false;
-        s_en_page = next;
+        s_en_page = page[next];
         plat_haptic(PLAT_TICK);
         if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
         return;
@@ -664,9 +692,15 @@ void app_on_menu(void)
         it->id = REQ_ENERGY;
         it->icon = UI_ICON_ENERGY;
         copy_utf8(it->label, "Energy", sizeof it->label);
-        ui_format_power(e.home, it->value, sizeof it->value, &unit);
-        snprintf(it->unit, sizeof it->unit, " %s", unit);
-        copy_utf8(it->state, e.grid < 0 ? "to the grid" : "from the grid", sizeof it->state);
+        if (e.has_power) {
+            ui_format_power(e.home, it->value, sizeof it->value, &unit);
+            snprintf(it->unit, sizeof it->unit, " %s", unit);
+            copy_utf8(it->state, e.grid < 0 ? "to the grid" : "from the grid", sizeof it->state);
+        } else {                                         /* gas only */
+            snprintf(it->value, sizeof it->value, "%d.%d", e.gas_day / 1000, e.gas_day % 1000 / 100);
+            copy_utf8(it->unit, " m\xC2\xB3", sizeof it->unit);
+            copy_utf8(it->state, "gas today", sizeof it->state);
+        }
     }
     plat_haptic(PLAT_SELECT);
     ui_menu_show(items, count);
@@ -800,7 +834,13 @@ void app_tick(void)
         }
     }
     if (locked) plat_unlock();
-    if (energy_dirty && view() == UI_VIEW_ENERGY) energy_refresh();
+    if (energy_dirty && view() == UI_VIEW_ENERGY) {
+        energy_refresh();
+        if (energy_page() != s_en_page) {                /* its data went away */
+            s_en_page = energy_page();
+            if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
+        }
+    }
     if (refresh) show_target();
     if (home_dirty) refresh_home();
     if (covers_dirty && view() == UI_VIEW_COVERS) {

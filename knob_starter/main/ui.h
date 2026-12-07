@@ -94,12 +94,15 @@ void ui_covers_presets(const char *const *names, int count, int current);
  *                faster the more there is
  *   UI_EN_NOW    what the house uses now; the ring shows where it comes from
  *   UI_EN_TODAY  what it used today; the ring shows how much of that it made itself
- * Power in W (grid > 0: from the grid; battery > 0: discharging), energy in Wh. */
-typedef enum { UI_EN_FLOW, UI_EN_NOW, UI_EN_TODAY, UI_EN_PAGES } ui_en_page_t;
+ *   UI_EN_GAS    gas today; the ring is full at an average day this month
+ * Power in W (grid > 0: from the grid; battery > 0: discharging), energy in Wh, gas in litres
+ * (rate: litres per hour). The app shows only the pages it has data for. */
+typedef enum { UI_EN_FLOW, UI_EN_NOW, UI_EN_TODAY, UI_EN_GAS, UI_EN_PAGES } ui_en_page_t;
 typedef struct {
-    bool has_solar, has_battery, has_day;
+    bool has_power, has_solar, has_battery, has_day, has_gas, has_gas_rate, has_gas_avg;
     int grid, solar, battery, home;
     int day_in, day_out, day_solar, day_home;
+    int gas_day, gas_rate, gas_avg;
 } ui_energy_t;
 void ui_show_energy(int page);
 void ui_set_energy(const ui_energy_t *e);

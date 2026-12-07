@@ -70,14 +70,19 @@ leave the room). A position is one number for every cover, or one per cover:
 A cover that a preset doesn't name (and that has no `default`) stays where it is. Without the
 input, the knob has two presets of its own, Open and Closed.
 
-**Energy.** Fill in the blueprint's optional *Energy* sensors (at least grid power) and the
-knob's menu gets an Energy item, next to Settings. It has three pages, and the knob turns between them:
+**Energy.** Fill in the blueprint's optional *Energy* sensors (at least grid power, or a gas
+meter) and the knob's menu gets an Energy item, next to Settings. Its pages are below, and the
+knob turns between them:
 
 - **Flow:** the power going between the grid, solar, the battery and the house. Dots run along
   the lines the way it goes, faster the more there is, as on Home Assistant's energy page.
 - **Now:** what the house uses now. The ring shows where it comes from: teal for solar, grey for
   the battery, white for the grid.
 - **Today:** what it used today. The ring shows the share it made itself.
+- **Gas:** the gas used today, how much flows now, and how today compares with an average day
+  this month. The ring is full at an average day. It needs *Gas today*, a meter that starts at 0
+  each day. *Gas this month* (a monthly meter) gives the average, and *Gas flow* gives the
+  current flow. Gas in m³, litres or ft³.
 
 Grid power is positive when it comes from the grid, and battery power is positive when the
 battery discharges. Use the switches if your sensors count the other way. The daily values

@@ -17,7 +17,9 @@
  *   E <key> <value>                             the house's energy ("-" = unknown): power now in
  *                                               W, grid (+ from the grid, - to it), solar,
  *                                               battery (+ discharging), home; today in kWh,
- *                                               day_in, day_out (grid), day_solar, day_home
+ *                                               day_in, day_out (grid), day_solar, day_home;
+ *                                               gas in litres: gas_day (today), gas_rate (per
+ *                                               hour now), gas_avg (an average day this month)
  *
  *   D 0 0 100 1 % Living room Lamp
  *   R 0 light Living room
@@ -71,6 +73,7 @@ typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY } tgt_change_t
 
 typedef enum { EN_GRID, EN_SOLAR, EN_BATTERY, EN_HOME,            /* W */
                EN_DAY_IN, EN_DAY_OUT, EN_DAY_SOLAR, EN_DAY_HOME,  /* kWh */
+               EN_GAS_DAY, EN_GAS_RATE, EN_GAS_AVG,               /* litres, litres per hour */
                EN_COUNT } energy_key_t;
 
 void         targets_demo(void);
@@ -87,7 +90,7 @@ int          target_preset_pos(const target_t *t, int k);   /* 0-100, -1 = stays
 
 /* The house's energy, in tenths of W or kWh. False if Home Assistant hasn't sent it. */
 bool         targets_energy(energy_key_t k, int *tenths);
-bool         targets_has_energy(void);  /* grid power known: the energy screens make sense */
+bool         targets_has_energy(void);  /* grid power or gas known: the energy screens make sense */
 
 /* Apply one line from Home Assistant. Returns what changed; *slot is the device it was about. */
 tgt_change_t targets_apply(const char *line, int *slot);

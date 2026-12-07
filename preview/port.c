@@ -215,6 +215,8 @@ static const char *const s_ha_presets[] = { "Open", "Default", "Closed" };
  * part of what is left and the grid takes the rest. Sent every 5 s, like the blueprint. */
 static int s_en_solar = 2100, s_en_home = 1300, s_en_drift = 37;
 static int s_en_day_in = 3200, s_en_day_out = 2100, s_en_day_solar = 6000;   /* Wh */
+static int s_gas_day = 2430, s_gas_rate = 420;     /* litres, litres per hour (the heating) */
+#define GAS_AVG 3100                               /* litres, an average day this month */
 static uint32_t s_en_ms;
 
 static bool s_ha_up, s_ha_paired;
@@ -268,6 +270,9 @@ static void ha_energy(void)
     tenths(v, sizeof v, s_en_day_in / 100);  lv_snprintf(m, sizeof m, "E day_in %s", v);    ha_send(m);
     tenths(v, sizeof v, s_en_day_out / 100); lv_snprintf(m, sizeof m, "E day_out %s", v);   ha_send(m);
     tenths(v, sizeof v, s_en_day_solar / 100); lv_snprintf(m, sizeof m, "E day_solar %s", v); ha_send(m);
+    lv_snprintf(m, sizeof m, "E gas_day %d", s_gas_day);   ha_send(m);
+    lv_snprintf(m, sizeof m, "E gas_rate %d", s_gas_rate); ha_send(m);
+    lv_snprintf(m, sizeof m, "E gas_avg %d", GAS_AVG);     ha_send(m);
 }
 
 static void energy_sim(void)
@@ -280,6 +285,8 @@ static void energy_sim(void)
     s_en_day_solar += s_en_solar * 5 / 3600;
     int net = s_en_home - s_en_solar;
     if (net > 0) s_en_day_in += net * 5 / 3600 + 1; else s_en_day_out += -net * 5 / 3600 / 3;
+    s_gas_rate = s_gas_rate ? 0 : 420;                       /* the boiler cycles */
+    s_gas_day += s_gas_rate * 5 * 20 / 3600;                 /* a fast day, so it shows */
     if (s_ha_up) ha_energy();
 }
 

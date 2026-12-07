@@ -844,6 +844,12 @@ static void power_text(int w, char *buf, size_t n)
     lv_snprintf(buf, n, "%s %s", num, unit);
 }
 
+static void gas_text(int litres, char *buf, size_t n)  /* "2.43 m³" */
+{
+    litres = LV_MAX(litres, 0);
+    lv_snprintf(buf, n, "%d.%02d m\xC2\xB3", litres / 1000, (litres % 1000 + 5) / 10 % 100);
+}
+
 static void energy_text(int wh, char *buf, size_t n)   /* "6.0 kWh" */
 {
     wh = LV_MAX(wh, 0);
@@ -859,7 +865,7 @@ typedef struct {
     lv_obj_t *box, *title, *value, *unit, *sub, *key[EN_ROWS], *val[EN_ROWS];
 } en_page_t;
 
-static en_page_t s_en_pg[2];                  /* UI_EN_NOW, UI_EN_TODAY */
+static en_page_t s_en_pg[3];                  /* UI_EN_NOW, UI_EN_TODAY, UI_EN_GAS */
 static lv_obj_t *s_en_ring;
 static lv_point_t s_er_in[DIAL_TICKS], s_er_out[DIAL_TICKS];
 static uint8_t s_er_src[DIAL_TICKS];          /* 0 none, 1 solar, 2 battery, 3 grid */
@@ -886,14 +892,16 @@ static void en_ring_draw_cb(lv_event_t *e)
     }
 }
 
-/* the stripes in shares of total: solar first, then the battery, then the grid */
-static void en_ring_set(int solar, int batt, int grid)
+/* the stripes in shares of the total: solar first, then the battery, then the grid; rest:
+ * unlit stripes at the end */
+static void en_ring_set(int solar, int batt, int grid, int rest)
 {
-    int total = solar + batt + grid, n[3] = { 0, 0, 0 };
+    int total = solar + batt + grid + rest, n[3] = { 0, 0, 0 };
     if (total > 0) {
         n[0] = (solar * DIAL_TICKS + total / 2) / total;
         n[1] = LV_MIN(DIAL_TICKS - n[0], (batt * DIAL_TICKS + total / 2) / total);
-        n[2] = DIAL_TICKS - n[0] - n[1];
+        n[2] = rest ? LV_MIN(DIAL_TICKS - n[0] - n[1], (grid * DIAL_TICKS + total / 2) / total)
+                    : DIAL_TICKS - n[0] - n[1];
     }
     lv_area_t c;
     lv_obj_get_coords(s_en_ring, &c);
@@ -973,10 +981,12 @@ static void energy_create(lv_obj_t *parent)
     }
     en_page_create(&s_en_pg[0], "Now");
     en_page_create(&s_en_pg[1], "Today");
+    en_page_create(&s_en_pg[2], "Gas");
     lv_obj_set_hidden(s_enview, true);
     lv_obj_set_hidden(s_en_ring, true);
     lv_obj_set_hidden(s_en_pg[0].box, true);
     lv_obj_set_hidden(s_en_pg[1].box, true);
+    lv_obj_set_hidden(s_en_pg[2].box, true);
 }
 
 static void en_pages_update(void)
@@ -1040,8 +1050,37 @@ static void en_pages_update(void)
     if (e->has_solar) { energy_text(e->day_solar, buf, sizeof buf); en_row(pg, r++, "Solar", buf); }
     while (r < EN_ROWS) en_row(pg, r++, "", "");
 
-    if (s_en_page == UI_EN_NOW) en_ring_set(w[0], w[4], w[2]);
-    else if (s_en_page == UI_EN_TODAY) en_ring_set(e->has_day ? self : 0, 0, e->has_day ? e->day_in : 0);
+    /* gas */
+    pg = &s_en_pg[2];
+    gas_text(e->gas_day, buf, sizeof buf);
+    sp = strchr(buf, ' ');
+    if (sp) *sp = 0;
+    set_text(pg->value, e->has_gas ? buf : "-");
+    set_text(pg->unit, "m\xC2\xB3");
+    buf[0] = 0;
+    if (e->has_gas && e->has_gas_avg && e->gas_avg > 0) {
+        int d = (e->gas_day - e->gas_avg) * 100 / e->gas_avg;
+        if (d <= -5) lv_snprintf(buf, sizeof buf, "%d%% below average", -d);
+        else if (d >= 5) lv_snprintf(buf, sizeof buf, "%d%% above average", d);
+        else lv_snprintf(buf, sizeof buf, "an average day");
+    }
+    set_text(pg->sub, buf);
+    r = 0;
+    if (e->has_gas_rate) {
+        gas_text(e->gas_rate, buf, sizeof buf);
+        strncat(buf, "/h", sizeof buf - strlen(buf) - 1);
+        en_row(pg, r++, "Now", e->gas_rate > 0 ? buf : "off");
+    }
+    if (e->has_gas_avg) { gas_text(e->gas_avg, buf, sizeof buf); en_row(pg, r++, "Average day", buf); }
+    while (r < EN_ROWS) en_row(pg, r++, "", "");
+
+    if (s_en_page == UI_EN_NOW) en_ring_set(w[0], w[4], w[2], 0);
+    else if (s_en_page == UI_EN_TODAY) en_ring_set(e->has_day ? self : 0, 0, e->has_day ? e->day_in : 0, 0);
+    else if (s_en_page == UI_EN_GAS) {
+        int today = e->has_gas ? LV_MAX(e->gas_day, 0) : 0, avg = e->has_gas_avg ? e->gas_avg : 0;
+        if (avg > 0) en_ring_set(LV_MIN(today, avg), 0, 0, avg - LV_MIN(today, avg));
+        else en_ring_set(0, 0, 0, 1);
+    }
 }
 
 void ui_set_energy(const ui_energy_t *e)
@@ -1057,6 +1096,7 @@ void ui_show_energy(int page)
     lv_obj_set_hidden(s_en_ring, s_en_page == UI_EN_FLOW);
     lv_obj_set_hidden(s_en_pg[0].box, s_en_page != UI_EN_NOW);
     lv_obj_set_hidden(s_en_pg[1].box, s_en_page != UI_EN_TODAY);
+    lv_obj_set_hidden(s_en_pg[2].box, s_en_page != UI_EN_GAS);
     if (lv_obj_is_hidden(s_enview)) show_view(s_enview);
     en_pages_update();
     en_timer_update();

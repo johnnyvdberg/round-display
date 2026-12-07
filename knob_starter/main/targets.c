@@ -13,6 +13,7 @@ static int s_energy[EN_COUNT];
 static uint16_t s_energy_has;         /* bit per energy_key_t */
 static const char *const ENERGY_KEY[EN_COUNT] = {
     "grid", "solar", "battery", "home", "day_in", "day_out", "day_solar", "day_home",
+    "gas_day", "gas_rate", "gas_avg",
 };
 
 #define ROOM_DEFAULT "Home"
@@ -79,10 +80,11 @@ void targets_demo(void)
         strcpy(s_preset_name[k], names[k]);
         for (int c = 0; c < 3; c++) s_t[1 + c].preset[k] = pos[c][k];
     }
-    static const int en[EN_COUNT] = { -3000, 21000, -5000, 0, 32, 21, 60, 0 };   /* tenths */
+    static const int en[EN_COUNT] = { -3000, 21000, -5000, 0, 32, 21, 60, 0, 24300, 4200, 31000 };   /* tenths */
     memcpy(s_energy, en, sizeof s_energy);
     s_energy_has = (1u << EN_GRID) | (1u << EN_SOLAR) | (1u << EN_BATTERY)
-                 | (1u << EN_DAY_IN) | (1u << EN_DAY_OUT) | (1u << EN_DAY_SOLAR);
+                 | (1u << EN_DAY_IN) | (1u << EN_DAY_OUT) | (1u << EN_DAY_SOLAR)
+                 | (1u << EN_GAS_DAY) | (1u << EN_GAS_RATE) | (1u << EN_GAS_AVG);
     target_t *h = &s_t[4];
     strcpy(h->unit, "°");
     h->min = 70; h->max = 300; h->step = 5;
@@ -140,7 +142,7 @@ bool targets_energy(energy_key_t k, int *tenths)
     return true;
 }
 
-bool targets_has_energy(void) { return s_energy_has & (1u << EN_GRID); }
+bool targets_has_energy(void) { return s_energy_has & ((1u << EN_GRID) | (1u << EN_GAS_DAY)); }
 
 bool targets_from_ha(void) { return s_from_ha; }
 int targets_count(void) { return s_count; }

@@ -26,7 +26,7 @@ for s in 14 16 20; do
 done
 gen jost_medium_14 14 --font "$J/jost-latin-500-normal.woff" -r 0x20-0x7E,0xB0
 gen jost_light_26 26 --font "$J/jost-latin-300-normal.woff" -r 0x20-0x7E,0xA0-0xFF
-gen jost_light_44 44 --font "$J/jost-latin-300-normal.woff" -r 0x20-0x7E,0xB0
+gen jost_light_44 44 --font "$J/jost-latin-300-normal.woff" -r 0x20-0x7E,0xB0,0xB3
 gen jost_light_84 84 --font "$J/jost-latin-300-normal.woff" -r 0x30-0x39,0x2E,0x2D,0x20,0xB0,0x4F,0x66
 
 # icons: bluetooth, battery_full, battery_charging_full, bolt, usb, wifi
