@@ -49,6 +49,7 @@ LV_FONT_DECLARE(icons_56)
 #define COLOR_SEG     lv_color_hex(0x151413)          /* menu segments, buttons */
 #define COLOR_BUTTON  lv_color_hex(0x1C1B19)
 #define COLOR_LIMIT   lv_color_hex(0xFF7A5C)
+#define COLOR_INTENSE lv_color_hex(0x00FFE6)          /* the accent at full saturation */
 #define COLOR_DIM     lv_color_mix(COLOR_ACCENT, lv_color_black(), 90)   /* ~35 % intensity */
 
 static const ui_cb_t *s_cb;
@@ -868,11 +869,18 @@ typedef struct {
 static en_page_t s_en_pg[3];                  /* UI_EN_NOW, UI_EN_TODAY, UI_EN_GAS */
 static lv_obj_t *s_en_ring;
 static lv_point_t s_er_in[DIAL_TICKS], s_er_out[DIAL_TICKS];
-static uint8_t s_er_src[DIAL_TICKS];          /* 0 none, 1 solar, 2 battery, 3 grid */
+enum { EN_SRC_NONE, EN_SRC_SOLAR, EN_SRC_BATT, EN_SRC_GRID, EN_SRC_OVER };
+static uint8_t s_er_src[DIAL_TICKS];          /* EN_SRC_* */
 
 static lv_color_t en_src_color(uint8_t src)
 {
-    return src == 1 ? COLOR_ACCENT : src == 2 ? COLOR_MUTED : src == 3 ? COLOR_TEXT : COLOR_OFF;
+    switch (src) {
+    case EN_SRC_SOLAR: return COLOR_ACCENT;
+    case EN_SRC_BATT:  return COLOR_MUTED;
+    case EN_SRC_GRID:  return COLOR_TEXT;
+    case EN_SRC_OVER:  return COLOR_INTENSE;
+    default:           return COLOR_OFF;
+    }
 }
 
 static void en_ring_draw_cb(lv_event_t *e)
@@ -886,34 +894,50 @@ static void en_ring_draw_cb(lv_event_t *e)
     d.round_start = d.round_end = 1;
     for (int i = 0; i < DIAL_TICKS; i++) {
         d.color = en_src_color(s_er_src[i]);
+        d.width = s_er_src[i] == EN_SRC_OVER ? 2 * DIAL_W : DIAL_W;   /* over the average: bolder */
         d.p1.x = c.x1 + s_er_in[i].x;  d.p1.y = c.y1 + s_er_in[i].y;
         d.p2.x = c.x1 + s_er_out[i].x; d.p2.y = c.y1 + s_er_out[i].y;
         lv_draw_line(layer, &d);
     }
 }
 
-/* the stripes in shares of the total: solar first, then the battery, then the grid; rest:
- * unlit stripes at the end */
-static void en_ring_set(int solar, int batt, int grid, int rest)
+static void en_ring_put(int i, uint8_t src)
 {
-    int total = solar + batt + grid + rest, n[3] = { 0, 0, 0 };
+    if (src == s_er_src[i]) return;
+    s_er_src[i] = src;
+    lv_area_t c;
+    lv_obj_get_coords(s_en_ring, &c);
+    const int pad = DIAL_W + 2;                 /* the bold stripes too */
+    lv_area_t a = { c.x1 + LV_MIN(s_er_in[i].x, s_er_out[i].x) - pad, c.y1 + LV_MIN(s_er_in[i].y, s_er_out[i].y) - pad,
+                    c.x1 + LV_MAX(s_er_in[i].x, s_er_out[i].x) + pad, c.y1 + LV_MAX(s_er_in[i].y, s_er_out[i].y) + pad };
+    lv_obj_invalidate_area(s_en_ring, &a);
+}
+
+/* the whole ring in shares of the total: solar first, then the battery, then the grid */
+static void en_ring_set(int solar, int batt, int grid)
+{
+    int total = solar + batt + grid, n[3] = { 0, 0, 0 };
     if (total > 0) {
         n[0] = (solar * DIAL_TICKS + total / 2) / total;
         n[1] = LV_MIN(DIAL_TICKS - n[0], (batt * DIAL_TICKS + total / 2) / total);
-        n[2] = rest ? LV_MIN(DIAL_TICKS - n[0] - n[1], (grid * DIAL_TICKS + total / 2) / total)
-                    : DIAL_TICKS - n[0] - n[1];
+        n[2] = DIAL_TICKS - n[0] - n[1];
     }
-    lv_area_t c;
-    lv_obj_get_coords(s_en_ring, &c);
-    for (int i = 0; i < DIAL_TICKS; i++) {
-        uint8_t src = i < n[0] ? 1 : i < n[0] + n[1] ? 2 : i < n[0] + n[1] + n[2] ? 3 : 0;
-        if (src == s_er_src[i]) continue;
-        s_er_src[i] = src;
-        const int pad = DIAL_W / 2 + 2;
-        lv_area_t a = { c.x1 + LV_MIN(s_er_in[i].x, s_er_out[i].x) - pad, c.y1 + LV_MIN(s_er_in[i].y, s_er_out[i].y) - pad,
-                        c.x1 + LV_MAX(s_er_in[i].x, s_er_out[i].x) + pad, c.y1 + LV_MAX(s_er_in[i].y, s_er_out[i].y) + pad };
-        lv_obj_invalidate_area(s_en_ring, &a);
+    for (int i = 0; i < DIAL_TICKS; i++)
+        en_ring_put(i, i < n[0] ? EN_SRC_SOLAR : i < n[0] + n[1] ? EN_SRC_BATT : i < n[0] + n[1] + n[2] ? EN_SRC_GRID : EN_SRC_NONE);
+}
+
+/* Gas: a full teal ring is an average day. Below it, the rest of the ring stays grey; above
+ * it, what is over the average runs round again in a brighter teal (twice the average: all of
+ * it). */
+static void en_ring_gas(int today, int avg)
+{
+    int lit = 0, over = 0;
+    if (avg > 0) {
+        lit = LV_MIN((today * DIAL_TICKS + avg / 2) / avg, DIAL_TICKS);
+        over = today > avg ? LV_MIN(((today - avg) * DIAL_TICKS + avg / 2) / avg, DIAL_TICKS) : 0;
     }
+    for (int i = 0; i < DIAL_TICKS; i++)
+        en_ring_put(i, i < over ? EN_SRC_OVER : i < lit ? EN_SRC_SOLAR : EN_SRC_NONE);
 }
 
 static void en_page_create(en_page_t *pg, const char *title)
@@ -1074,13 +1098,10 @@ static void en_pages_update(void)
     if (e->has_gas_avg) { gas_text(e->gas_avg, buf, sizeof buf); en_row(pg, r++, "Average day", buf); }
     while (r < EN_ROWS) en_row(pg, r++, "", "");
 
-    if (s_en_page == UI_EN_NOW) en_ring_set(w[0], w[4], w[2], 0);
-    else if (s_en_page == UI_EN_TODAY) en_ring_set(e->has_day ? self : 0, 0, e->has_day ? e->day_in : 0, 0);
-    else if (s_en_page == UI_EN_GAS) {
-        int today = e->has_gas ? LV_MAX(e->gas_day, 0) : 0, avg = e->has_gas_avg ? e->gas_avg : 0;
-        if (avg > 0) en_ring_set(LV_MIN(today, avg), 0, 0, avg - LV_MIN(today, avg));
-        else en_ring_set(0, 0, 0, 1);
-    }
+    if (s_en_page == UI_EN_NOW) en_ring_set(w[0], w[4], w[2]);
+    else if (s_en_page == UI_EN_TODAY) en_ring_set(e->has_day ? self : 0, 0, e->has_day ? e->day_in : 0);
+    else if (s_en_page == UI_EN_GAS)
+        en_ring_gas(e->has_gas ? LV_MAX(e->gas_day, 0) : 0, e->has_gas_avg ? e->gas_avg : 0);
 }
 
 void ui_set_energy(const ui_energy_t *e)

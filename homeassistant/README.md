@@ -80,7 +80,8 @@ knob turns between them:
   the battery, white for the grid.
 - **Today:** what it used today. The ring shows the share it made itself.
 - **Gas:** the gas used today, how much flows now, and how today compares with an average day
-  this month. The ring is full at an average day. It needs *Gas today*, a meter that starts at 0
+  this month. A full teal ring is an average day: below it part of the ring stays grey, above
+  it what is over the average runs round again, brighter and bolder. It needs *Gas today*, a meter that starts at 0
   each day. *Gas this month* (a monthly meter) gives the average, and *Gas flow* gives the
   current flow. Gas in m³, litres or ft³.
 
