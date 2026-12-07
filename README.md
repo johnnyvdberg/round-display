@@ -139,7 +139,8 @@ from *menu → Settings → Wi-Fi & setup*, and then opens a setup page. See
 
 On the knob (the screens carry no gesture hints; this is the whole vocabulary):
 - **Home:** a summary of one room: its temperature if it has a thermostat (else how many devices
-  are on) and a line per kind of device. Waking the screen always comes back here.
+  are on) and a line per kind of device. No screen shows the room's name. Waking the screen
+  always comes back here.
   **Turn:** the next room. **Tap:** the room's last-used device.
 - **Device:** the dial. **Turn:** set it. **Tap:** back to the room.
 - **Curtains** (a room's covers): one ring each, nested, the first outermost; a ring is lit as far

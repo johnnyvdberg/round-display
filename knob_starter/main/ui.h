@@ -37,11 +37,10 @@ typedef struct {
 void ui_create(const ui_cb_t *cb);
 
 /* ------------------------------------------------------------- home ----
- * Room name, one big number (a room temperature, or how many devices are on) and up to
+ * One big number (a room temperature, or how many devices are on; the room is not named) and up to
  * UI_ROWS lines "Lights   2 of 3 on". */
 #define UI_ROWS 3
 typedef struct {
-    char room[28];
     char value[12], unit[12];
     char sub[40];                     /* accent line under the number: "heating to 22°" */
     int  rows;
@@ -64,7 +63,7 @@ void ui_wake(void);
  *                  index -1 = unknown
  *   ui_set_state:  the line under the number when nothing is moving ("open", "paused") */
 void ui_show_dial(void);
-void ui_set_target(const char *room, const char *name, const char *unit, int steps);
+void ui_set_target(const char *name, const char *unit, int steps);
 void ui_set_value(int index, const char *text);
 void ui_set_actual(int index, const char *text);
 void ui_set_state(const char *text);
@@ -75,14 +74,14 @@ void ui_flash_limit(void);
  * part of a ring is how far that cover is open: it grows from the right end of the arc
  * towards the left, because turning left opens. sel is the ring the knob drives, -1 = all of
  * them. Positions are 0..100.
- *   ui_covers_set:     room, the rings' names, the selected ring
+ *   ui_covers_set:     the rings' names, the selected ring
  *   ui_covers_ring:    what ring k's cover reports, and where it was sent (-1 = nowhere)
  *   ui_covers_text:    big = a preset name, or "" for value with a % sign; state = accent line
  *   ui_covers_presets: the presets in the ring's gap, most open first; current -1 = none
  * A tap on a ring calls on_ring(k), anywhere else on_tap. */
 #define UI_RINGS 3
 void ui_show_covers(void);
-void ui_covers_set(const char *room, const char *const *names, int rings, int sel);
+void ui_covers_set(const char *const *names, int rings, int sel);
 void ui_covers_ring(int k, int actual, int goal);
 void ui_covers_text(const char *name, const char *big, const char *value, const char *state);
 void ui_covers_presets(const char *const *names, int count, int current);
@@ -90,7 +89,7 @@ void ui_covers_presets(const char *const *names, int count, int current);
 /* ------------------------------------------------------------- menu ----
  * Called from on_menu (the long press). The item under the finger is lit; lifting on a
  * device calls on_menu_pick, on Settings opens the settings, in the middle closes it. */
-void ui_menu_show(const char *room, const ui_menu_item_t *items, int count);
+void ui_menu_show(const ui_menu_item_t *items, int count);
 
 /* ------------------------------------------------------ status line ----
  * Bottom of the screen: Bluetooth, battery. ui_set_status() replaces it for a few seconds. */

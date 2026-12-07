@@ -121,7 +121,6 @@ static void state_word(const target_t *t, bool brief, char *buf, size_t n)
 static void build_room(int room, ui_room_t *r)
 {
     memset(r, 0, sizeof *r);
-    copy_utf8(r->room, targets_room_name(room), sizeof r->room);
     int n = targets_count(), on = 0, total = 0, climate = -1;
     int count[DOM_COUNT] = { 0 }, count_on[DOM_COUNT] = { 0 };
     for (int i = 0; i < n; i++) {
@@ -213,7 +212,7 @@ static void show_target(void)
     if (t->actual >= 0) s_cmd = t->actual;
     if (s_cmd > target_steps(t)) s_cmd = target_steps(t);
     if (plat_lock()) {
-        ui_set_target(targets_room_name(t->room), target_short_name(t), t->unit, target_steps(t));
+        ui_set_target(target_short_name(t), t->unit, target_steps(t));
         show_value(t);
         show_actual(t);
         plat_unlock();
@@ -383,7 +382,7 @@ static void covers_show(void)
         if (k == s_ring && s_cmd != t->actual) goal = cov_pct(t, s_cmd);
         ui_covers_ring(k, cov_pct(t, t->actual), goal);
     }
-    ui_covers_set(targets_room_name(s_room), names, rings, s_ring);
+    ui_covers_set(names, rings, s_ring);
     for (int o = 0; o < s_order_n; o++) pnames[o] = targets_preset_name(s_order[o]);
 
     char value[12] = "", state[40] = "";
@@ -608,7 +607,7 @@ void app_on_menu(void)
         copy_utf8(it->state, st, sizeof it->state);
     }
     plat_haptic(PLAT_SELECT);
-    ui_menu_show(targets_room_name(s_room), items, count);
+    ui_menu_show(items, count);
 }
 
 /* ------------------------------------------------------------------ tick ---- */

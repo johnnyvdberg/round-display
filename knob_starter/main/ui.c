@@ -197,7 +197,7 @@ static void screen_close(lv_obj_t **scr)
 
 enum { TICK_OFF, TICK_DIM, TICK_ON, TICK_FLASH, TICK_UNSET = 0xFF };
 
-static lv_obj_t *s_dial, *s_d_room, *s_d_name, *s_d_value, *s_d_unit, *s_d_state;
+static lv_obj_t *s_dial, *s_d_name, *s_d_value, *s_d_unit, *s_d_state;
 static lv_point_t s_tick_in[DIAL_TICKS], s_tick_out[DIAL_TICKS];  /* relative to the dial */
 static uint8_t s_tick_state[DIAL_TICKS];
 static int s_steps = 1;                   /* range of the selected device: 0..s_steps */
@@ -303,9 +303,8 @@ static void state_line_update(void)
     }
 }
 
-void ui_set_target(const char *room, const char *name, const char *unit, int steps)
+void ui_set_target(const char *name, const char *unit, int steps)
 {
-    set_caps(s_d_room, room);
     set_text(s_d_name, name);
     lv_strlcpy(s_unit_text, unit, sizeof s_unit_text);
     set_text(s_d_unit, unit);
@@ -357,7 +356,7 @@ void ui_flash_limit(void)
 #define PILLS_SHOWN   3
 #define PILLS_Y       128                 /* in the rings' open gap, instead of the status line */
 
-static lv_obj_t *s_covview, *s_rings, *s_c_room, *s_c_name, *s_c_big, *s_c_numrow, *s_c_value,
+static lv_obj_t *s_covview, *s_rings, *s_c_name, *s_c_big, *s_c_numrow, *s_c_value,
                 *s_c_unit, *s_c_state, *s_c_legend_row, *s_c_legend[UI_RINGS], *s_c_pills,
                 *s_c_pill[PILLS_SHOWN];
 static lv_point_t s_r_in[UI_RINGS][RING_TICKS], s_r_out[UI_RINGS][RING_TICKS];
@@ -480,8 +479,7 @@ static void covers_create(lv_obj_t *parent)
     memset(s_r_act, -1, sizeof s_r_act);
     memset(s_r_goal, -1, sizeof s_r_goal);
 
-    s_c_room = caps_label(s_covview, -80, 140);
-    s_c_name = dots_label(s_covview, &jost_20, COLOR_TEXT, -54, 180);
+    s_c_name = dots_label(s_covview, &jost_20, COLOR_TEXT, -60, 180);
     s_c_big = dots_label(s_covview, &jost_light_44, COLOR_TEXT, -6, 200);
     s_c_numrow = number_row(s_covview, -8, &s_c_value, &s_c_unit);
     s_c_state = dots_label(s_covview, &jost_16, COLOR_ACCENT, 40, 180);
@@ -519,7 +517,7 @@ static void covers_create(lv_obj_t *parent)
     lv_obj_set_hidden(s_covview, true);
 }
 
-void ui_covers_set(const char *room, const char *const *names, int rings, int sel)
+void ui_covers_set(const char *const *names, int rings, int sel)
 {
     rings = LV_CLAMP(0, rings, UI_RINGS);
     if (rings != s_r_count) {
@@ -530,7 +528,6 @@ void ui_covers_set(const char *room, const char *const *names, int rings, int se
         s_r_sel = sel;
         lv_obj_invalidate(s_rings);          /* the lit colour of every ring changes */
     }
-    set_caps(s_c_room, room);
     int w = rings ? (162 - 6 * (rings - 1)) / rings : 0;
     for (int k = 0; k < UI_RINGS; k++) {
         bool shown = k < rings && rings > 1;
@@ -584,7 +581,7 @@ void ui_covers_presets(const char *const *names, int count, int current)
 #define ROW_W     204
 #define ROW_STEP  30
 
-static lv_obj_t *s_h_room, *s_h_numrow, *s_h_value, *s_h_unit, *s_h_sub;
+static lv_obj_t *s_h_numrow, *s_h_value, *s_h_unit, *s_h_sub;
 static lv_obj_t *s_h_row[UI_ROWS], *s_h_key[UI_ROWS], *s_h_val[UI_ROWS], *s_h_div[UI_ROWS - 1];
 static int s_h_rows = -1;
 
@@ -593,8 +590,7 @@ static void home_layout(int rows)
 {
     if (rows == s_h_rows) return;
     s_h_rows = rows;
-    int dy = (UI_ROWS - rows) * ROW_STEP / 2;
-    lv_obj_align(s_h_room, LV_ALIGN_CENTER, 0, -112 + dy);
+    int dy = (UI_ROWS - rows) * ROW_STEP / 2 - 10;    /* - 10: centred without a title line */
     lv_obj_align(s_h_numrow, LV_ALIGN_CENTER, 0, -48 + dy);
     lv_obj_align(s_h_sub, LV_ALIGN_CENTER, 0, 4 + dy);
     for (int i = 0; i < UI_ROWS; i++) {
@@ -611,7 +607,6 @@ static void home_create(lv_obj_t *parent)
 {
     s_home = container(parent);
     lv_obj_set_size(s_home, LV_PCT(100), LV_PCT(100));
-    s_h_room = caps_label(s_home, -112, 240);
     s_h_numrow = number_row(s_home, -48, &s_h_value, &s_h_unit);
     s_h_sub = label(s_home, &jost_16, COLOR_ACCENT, 4);
     for (int i = 0; i < UI_ROWS; i++) {
@@ -637,7 +632,6 @@ static void home_create(lv_obj_t *parent)
 
 void ui_set_room(const ui_room_t *r)
 {
-    set_caps(s_h_room, r->room);
     set_text(s_h_value, r->value);
     set_text(s_h_unit, r->unit);
     set_text(s_h_sub, r->sub);
@@ -677,7 +671,6 @@ static lv_obj_t *s_menu, *s_menu_ring, *s_m_title, *s_m_value, *s_m_state;
 static lv_obj_t *s_m_icon[UI_MENU_MAX], *s_m_label[UI_MENU_MAX];
 static ui_menu_item_t s_m_items[UI_MENU_MAX];  /* [0] = Settings, then the devices */
 static int s_m_count, s_m_hover = -1;
-static char s_m_room[28];
 
 static float deg360(float d) { return d >= 360.0f ? d - 360.0f : d < 0 ? d + 360.0f : d; }  /* |d| < 720 */
 static float seg_center_deg(int k) { return 90.0f + 360.0f * (float)k / (float)s_m_count; }
@@ -726,8 +719,7 @@ static void ring_draw_cb(lv_event_t *e)
 static void menu_center_update(void)
 {
     if (s_m_hover < 0) {
-        set_caps(s_m_title, s_m_room);
-        lv_obj_align(s_m_title, LV_ALIGN_CENTER, 0, 0);
+        set_text(s_m_title, "");
         set_text(s_m_value, "");
         set_text(s_m_state, "");
         return;
@@ -798,14 +790,13 @@ static void menu_close(void)
     lv_obj_set_hidden(s_body, false);
 }
 
-void ui_menu_show(const char *room, const ui_menu_item_t *items, int count)
+void ui_menu_show(const ui_menu_item_t *items, int count)
 {
     menu_close();
     if (count > UI_MENU_MAX - 1) count = UI_MENU_MAX - 1;
     s_m_items[0] = (ui_menu_item_t){ .id = UI_MENU_SETTINGS, .icon = UI_ICON_SETTINGS, .label = "Settings" };
     for (int i = 0; i < count; i++) s_m_items[i + 1] = items[i];
     s_m_count = count + 1;
-    lv_strlcpy(s_m_room, room, sizeof s_m_room);
 
     /* On the top layer, opaque: covers home or the dial and the status line. The finger
      * stays on the screen object underneath, which keeps getting the PRESSING events. */
@@ -1025,8 +1016,7 @@ void ui_create(const ui_cb_t *cb)
     s_dialview = container(s_body);
     lv_obj_set_size(s_dialview, LV_PCT(100), LV_PCT(100));
     dial_create(s_dialview);
-    s_d_room = caps_label(s_dialview, -92, 200);
-    s_d_name = dots_label(s_dialview, &jost_20, COLOR_TEXT, -64, 230);
+    s_d_name = dots_label(s_dialview, &jost_20, COLOR_TEXT, -70, 230);
     number_row(s_dialview, -2, &s_d_value, &s_d_unit);
     s_d_state = dots_label(s_dialview, &jost_16, COLOR_ACCENT, 58, 220);
     lv_obj_set_hidden(s_dialview, true);
