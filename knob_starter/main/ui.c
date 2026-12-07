@@ -868,9 +868,11 @@ typedef struct {
 
 static en_page_t s_en_pg[3];                  /* UI_EN_NOW, UI_EN_TODAY, UI_EN_GAS */
 static lv_obj_t *s_en_ring;
-static lv_point_t s_er_in[DIAL_TICKS], s_er_out[DIAL_TICKS];
+#define EN_RING_TICKS 68                      /* a full circle at the dial's spacing */
+static lv_point_t s_er_in[EN_RING_TICKS], s_er_out[EN_RING_TICKS];
+static int s_er_n;                            /* DIAL_TICKS (the dial's arc) or EN_RING_TICKS */
 enum { EN_SRC_NONE, EN_SRC_SOLAR, EN_SRC_BATT, EN_SRC_GRID, EN_SRC_OVER };
-static uint8_t s_er_src[DIAL_TICKS];          /* EN_SRC_* */
+static uint8_t s_er_src[EN_RING_TICKS];       /* EN_SRC_* */
 
 static lv_color_t en_src_color(uint8_t src)
 {
@@ -892,13 +894,30 @@ static void en_ring_draw_cb(lv_event_t *e)
     lv_draw_line_dsc_init(&d);
     d.width = DIAL_W;
     d.round_start = d.round_end = 1;
-    for (int i = 0; i < DIAL_TICKS; i++) {
+    for (int i = 0; i < s_er_n; i++) {
         d.color = en_src_color(s_er_src[i]);
         d.width = s_er_src[i] == EN_SRC_OVER ? 2 * DIAL_W : DIAL_W;   /* over the average: bolder */
         d.p1.x = c.x1 + s_er_in[i].x;  d.p1.y = c.y1 + s_er_in[i].y;
         d.p2.x = c.x1 + s_er_out[i].x; d.p2.y = c.y1 + s_er_out[i].y;
         lv_draw_line(layer, &d);
     }
+}
+
+/* the dial's arc, open at the bottom, or a full circle from the top, clockwise (gas) */
+static void en_ring_layout(bool full)
+{
+    int n = full ? EN_RING_TICKS : DIAL_TICKS;
+    if (n == s_er_n) return;
+    s_er_n = n;
+    const float cx = (2 * DIAL_R_OUT + DIAL_W + 4) / 2.0f;
+    for (int i = 0; i < n; i++) {
+        float deg = full ? 270.0f + 360.0f * i / n : DIAL_START + (float)DIAL_SPAN * i / (n - 1);
+        float a = deg * (float)M_PI / 180.0f;
+        s_er_in[i]  = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_IN * cosf(a)),  (int32_t)lroundf(cx + DIAL_R_IN * sinf(a)) };
+        s_er_out[i] = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_OUT * cosf(a)), (int32_t)lroundf(cx + DIAL_R_OUT * sinf(a)) };
+        s_er_src[i] = EN_SRC_NONE;
+    }
+    lv_obj_invalidate(s_en_ring);
 }
 
 static void en_ring_put(int i, uint8_t src)
@@ -918,25 +937,25 @@ static void en_ring_set(int solar, int batt, int grid)
 {
     int total = solar + batt + grid, n[3] = { 0, 0, 0 };
     if (total > 0) {
-        n[0] = (solar * DIAL_TICKS + total / 2) / total;
-        n[1] = LV_MIN(DIAL_TICKS - n[0], (batt * DIAL_TICKS + total / 2) / total);
-        n[2] = DIAL_TICKS - n[0] - n[1];
+        n[0] = (solar * s_er_n + total / 2) / total;
+        n[1] = LV_MIN(s_er_n - n[0], (batt * s_er_n + total / 2) / total);
+        n[2] = s_er_n - n[0] - n[1];
     }
-    for (int i = 0; i < DIAL_TICKS; i++)
+    for (int i = 0; i < s_er_n; i++)
         en_ring_put(i, i < n[0] ? EN_SRC_SOLAR : i < n[0] + n[1] ? EN_SRC_BATT : i < n[0] + n[1] + n[2] ? EN_SRC_GRID : EN_SRC_NONE);
 }
 
-/* Gas: a full teal ring is an average day. Below it, the rest of the ring stays grey; above
+/* Gas, on the full circle: a full teal ring is an average day. Below it, the rest of the ring stays grey; above
  * it, what is over the average runs round again in a brighter teal (twice the average: all of
  * it). */
 static void en_ring_gas(int today, int avg)
 {
     int lit = 0, over = 0;
     if (avg > 0) {
-        lit = LV_MIN((today * DIAL_TICKS + avg / 2) / avg, DIAL_TICKS);
-        over = today > avg ? LV_MIN(((today - avg) * DIAL_TICKS + avg / 2) / avg, DIAL_TICKS) : 0;
+        lit = LV_MIN((today * s_er_n + avg / 2) / avg, s_er_n);
+        over = today > avg ? LV_MIN(((today - avg) * s_er_n + avg / 2) / avg, s_er_n) : 0;
     }
-    for (int i = 0; i < DIAL_TICKS; i++)
+    for (int i = 0; i < s_er_n; i++)
         en_ring_put(i, i < over ? EN_SRC_OVER : i < lit ? EN_SRC_SOLAR : EN_SRC_NONE);
 }
 
@@ -997,12 +1016,7 @@ static void energy_create(lv_obj_t *parent)
     lv_obj_set_size(s_en_ring, 2 * DIAL_R_OUT + DIAL_W + 4, 2 * DIAL_R_OUT + DIAL_W + 4);
     lv_obj_center(s_en_ring);
     lv_obj_add_event_cb(s_en_ring, en_ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
-    const float cx = (2 * DIAL_R_OUT + DIAL_W + 4) / 2.0f;
-    for (int i = 0; i < DIAL_TICKS; i++) {
-        float a = (DIAL_START + (float)DIAL_SPAN * i / (DIAL_TICKS - 1)) * (float)M_PI / 180.0f;
-        s_er_in[i]  = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_IN * cosf(a)),  (int32_t)lroundf(cx + DIAL_R_IN * sinf(a)) };
-        s_er_out[i] = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_OUT * cosf(a)), (int32_t)lroundf(cx + DIAL_R_OUT * sinf(a)) };
-    }
+    en_ring_layout(false);
     en_page_create(&s_en_pg[0], "Now");
     en_page_create(&s_en_pg[1], "Today");
     en_page_create(&s_en_pg[2], "Gas");
@@ -1115,6 +1129,7 @@ void ui_show_energy(int page)
     s_en_page = LV_CLAMP(0, page, UI_EN_PAGES - 1);
     lv_obj_set_hidden(s_en_flow, s_en_page != UI_EN_FLOW);
     lv_obj_set_hidden(s_en_ring, s_en_page == UI_EN_FLOW);
+    en_ring_layout(s_en_page == UI_EN_GAS);
     lv_obj_set_hidden(s_en_pg[0].box, s_en_page != UI_EN_NOW);
     lv_obj_set_hidden(s_en_pg[1].box, s_en_page != UI_EN_TODAY);
     lv_obj_set_hidden(s_en_pg[2].box, s_en_page != UI_EN_GAS);
