@@ -189,13 +189,20 @@ typedef struct {
     int value, target;        /* tenths */
     int rate;                 /* tenths per 100 ms */
     int current;              /* climate: room temperature, tenths */
-    const char *presets;      /* cover: its "P" positions, one per preset below */
+    const char *presets;      /* cover: its "P" positions, one per preset below;
+                                 scene: the brightness it gives each light of its area, in order */
 } ha_dev_t;
 
 /* What the blueprint sends: friendly names usually start with the area's name. */
 static ha_dev_t s_ha[] = {
+    /* a Hue room: three lights and the scenes the Hue app made for it */
     { "Living Room Ceiling",    "%", "light",        "Living Room", 0, 1000, 10, 700, 700, 120 },
-    { "Living Room Floor lamp", "%", "light",        "Living Room", 0, 1000, 10,   0,   0, 120 },
+    { "Living Room Floor lamp", "%", "light",        "Living Room", 0, 1000, 10, 700, 700, 120 },
+    { "Living Room Reading",    "%", "light",        "Living Room", 0, 1000, 10,   0,   0, 120 },
+    { "Living Room Relax",      "-", "scene",        "Living Room", 0, 10, 10, 0, 0, 0, 0, "40 50 0" },
+    { "Living Room Read",       "-", "scene",        "Living Room", 0, 10, 10, 0, 0, 0, 0, "60 30 100" },
+    { "Living Room Concentrate","-", "scene",        "Living Room", 0, 10, 10, 0, 0, 0, 0, "100 100 80" },
+    { "Living Room Nightlight", "-", "scene",        "Living Room", 0, 10, 10, 0, 0, 0, 0, "0 5 0" },
     { "Living Room Window left",  "%", "cover",      "Living Room", 0, 1000, 10, 0, 0, 30, 0, "100 60 0" },
     { "Living Room Window right", "%", "cover",      "Living Room", 0, 1000, 10, 0, 0, 30, 0, "100 60 0" },
     { "Living Room Far side",     "%", "cover",      "Living Room", 0, 1000, 10, 0, 0, 30, 0, "100 30 0" },
@@ -223,7 +230,7 @@ static bool s_ha_up, s_ha_paired;
 static uint32_t s_ha_tick, s_ha_warm;
 
 typedef struct { char text[LINK_LINE_MAX]; uint32_t due; } msg_t;
-static msg_t s_rx[96], s_out[8];           /* rx: HA -> knob, tx: knob -> HA */
+static msg_t s_rx[128], s_out[8];           /* rx: HA -> knob, tx: knob -> HA */
 static int s_rx_n, s_out_n;
 
 static void tenths(char *buf, size_t n, int v) { target_format_tenths(v, "", buf, n); }
@@ -247,6 +254,7 @@ static void ha_state(int i)
     if (!lv_strcmp(d->kind, "cover")) word = d->value != d->target ? (d->target > d->value ? "opening" : "closing")
                                          : d->value > 0 ? "open" : "closed";
     else if (!lv_strcmp(d->kind, "media_player")) word = "paused";
+    else if (!lv_strcmp(d->kind, "scene")) word = "scene";
     else if (!lv_strcmp(d->kind, "climate")) word = d->value > d->current ? "heating" : "idle";
     lv_snprintf(m, sizeof m, "X %d %s", i, word);
     ha_send(m);
@@ -306,7 +314,7 @@ static void ha_handle(const char *cmd)
             ha_send(m);
             lv_snprintf(m, sizeof m, "R %d %s %s", i, s_ha[i].kind, s_ha[i].area);
             ha_send(m);
-            if (s_ha[i].presets) {
+            if (s_ha[i].presets && !lv_strcmp(s_ha[i].kind, "cover")) {
                 lv_snprintf(m, sizeof m, "P %d %s", i, s_ha[i].presets);
                 ha_send(m);
             }
@@ -325,7 +333,19 @@ static void ha_handle(const char *cmd)
         while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
         if (*p == '.' && p[1] >= '0' && p[1] <= '9') frac = p[1] - '0';
         v = v * 10 + frac;
-        s_ha[slot].target = neg ? -v : v;
+        ha_dev_t *d = &s_ha[slot];
+        if (!lv_strcmp(d->kind, "scene")) {        /* scene.turn_on: its lights, in order */
+            const char *q = d->presets;
+            for (int i = 0; i < HA_N && *q; i++) {
+                if (lv_strcmp(s_ha[i].kind, "light") || lv_strcmp(s_ha[i].area, d->area)) continue;
+                int pct = 0;
+                while (*q == ' ') q++;
+                while (*q >= '0' && *q <= '9') pct = pct * 10 + (*q++ - '0');
+                s_ha[i].target = pct * 10;
+            }
+            return;
+        }
+        d->target = neg ? -v : v;
     }
 }
 

@@ -5,7 +5,8 @@ blueprint:
     that talks to Home Assistant through an ESPHome Bluetooth proxy with knob_proxy.yaml.
     The knob groups them by area: its home screen sums up one room, a long press lists the
     room's devices. Lights (brightness), covers (position), fans (speed), media players
-    (volume), climate (target temperature) and numbers.
+    (volume), climate (target temperature) and numbers. A room's lights share one menu item:
+    the knob dims them together, or steps through the room's scenes (a Hue room's scenes, say).
     Needs Home Assistant 2024.8 or later.
   domain: automation
   input:
@@ -26,7 +27,8 @@ blueprint:
       name: Devices
       description: >-
         In the order the knob shows them. Give them areas in Home Assistant; devices without
-        one go to a room called Home.
+        one go to a room called Home. Add scenes too: the knob offers them on its lights screen,
+        in this order. A Hue scene without an area goes to the room of its Hue room or zone.
       selector:
         entity:
           multiple: true
@@ -39,6 +41,7 @@ blueprint:
                 - climate
                 - number
                 - input_number
+                - scene
     cover_presets:
       name: Curtain presets
       description: >-
@@ -247,6 +250,10 @@ action:
               d: "{{ e.split('.')[0] }}"
               v: "{{ words[2] | float(0) }}"
           - choose:
+              - conditions: "{{ d == 'scene' }}"
+                sequence:
+                  - action: scene.turn_on
+                    target: { entity_id: "{{ e }}" }
               - conditions: "{{ d == 'light' and v <= 0 }}"
                 sequence:
                   - action: light.turn_off
@@ -309,6 +316,7 @@ action:
                     hi: >-
                       {%- if d == 'climate' -%}{{ state_attr(e, 'max_temp') | float(35) }}
                       {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'max') | float(100) }}
+                      {%- elif d == 'scene' -%}1
                       {%- else -%}100{%- endif -%}
                     step: >-
                       {%- if d == 'climate' -%}{{ state_attr(e, 'target_temp_step') | float(0.5) }}
@@ -317,9 +325,11 @@ action:
                     unit: >-
                       {%- if d == 'climate' -%}°
                       {%- elif d in ['number', 'input_number'] -%}{{ (state_attr(e, 'unit_of_measurement') or '-') | replace(' ', '') }}
+                      {%- elif d == 'scene' -%}-
                       {%- else -%}%{%- endif -%}
                     val: >-
-                      {%- if st in ['unavailable', 'unknown'] -%}-
+                      {%- if d == 'scene' -%}0
+                      {%- elif st in ['unavailable', 'unknown'] -%}-
                       {%- elif d == 'light' -%}{{ ((state_attr(e, 'brightness') | float(255)) / 2.55) | round(0) | int if st == 'on' else 0 }}
                       {%- elif d == 'cover' -%}{{ state_attr(e, 'current_position') | float(100 if st == 'open' else 0) | round(0) | int }}
                       {%- elif d == 'fan' -%}{{ (state_attr(e, 'percentage') | float(100)) | round(0) | int if st == 'on' else 0 }}
@@ -327,9 +337,9 @@ action:
                       {%- elif d == 'climate' -%}{{ state_attr(e, 'temperature') | float('-') }}
                       {%- else -%}{{ st | float('-') }}{%- endif -%}
                     name: "{{ (state_attr(e, 'friendly_name') or e)[:24] | trim }}"
-                    area: "{{ (area_name(e) or 'Home')[:24] | trim }}"
+                    area: "{{ (area_name(e) or state_attr(e, 'group_name') or 'Home')[:24] | trim }}"
                     word: >-
-                      {%- set w = (state_attr(e, 'hvac_action') or st) if d == 'climate' else st -%}
+                      {%- set w = (state_attr(e, 'hvac_action') or st) if d == 'climate' else 'scene' if d == 'scene' else st -%}
                       {{ (w | string | replace(' ', '_'))[:12] }}
                     pres: >-
                       {%- set ns = namespace(out=[]) -%}

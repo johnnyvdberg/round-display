@@ -131,7 +131,7 @@ For an absolute reference, measure the battery with a multimeter once and set `B
 
 ### Home Assistant
 
-The knob controls Home Assistant devices (lights, covers, fans, media players, climate, numbers)
+The knob controls Home Assistant devices (lights and their scenes, covers, fans, media players, climate, numbers)
 over Bluetooth LE through an ESPHome Bluetooth proxy, grouped by their Home Assistant areas.
 Setup is done from your phone: the knob shows a QR code for its own Wi-Fi on first boot, or later
 from *menu → Settings → Wi-Fi & setup*, and then opens a setup page. See
@@ -148,6 +148,11 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
   Default → Open), **right:** the next more closed one; the presets show in the gap at the
   bottom. **Tap a ring:** the knob moves that cover alone (left opens); **tap the middle:** back to
   all of them, and again to the room. The presets and the names come from Home Assistant.
+- **Lights** (a room's lights, a Hue room for example): one ring, the room's brightness, lit from
+  the left. **Turn:** dim or brighten all of them together; all the way left turns them off.
+  **Tap the ring:** scenes. **Turn** one detent per scene, from Off (left) to the room's scenes,
+  shown in the gap at the bottom; **tap the ring** again for brightness. **Tap the middle:** back
+  to the room. The scenes are the room's `scene` entities in Home Assistant.
 - **Energy** (in the menu, when Home Assistant sends energy sensors): three pages. **Turn**
   between them: the power flowing between the grid, solar, the battery and the house (dots run the
   way it goes, faster the more there is, like Home Assistant's energy page), what the house uses
@@ -155,7 +160,7 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
   meter, a fourth page: gas today, the ring full at an average day this month. **Tap:** back
   to the room.
 - **Long press** anywhere: the radial menu, the room's devices around the edge (7 at most) and
-  Settings at the bottom. Keep the finger down, slide onto an item (a tick for each one, the
+  Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.
 - **Settings:** Wi-Fi & setup, USB drive, haptics, and the stress test.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey

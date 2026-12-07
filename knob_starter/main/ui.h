@@ -70,7 +70,7 @@ void ui_set_actual(int index, const char *text);
 void ui_set_state(const char *text);
 void ui_flash_limit(void);
 
-/* --------------------------------------------------------- curtains ----
+/* ------------------------------------------------- curtains, lights ----
  * The covers of a room as nested rings, the first one outermost (up to UI_RINGS). The lit
  * part of a ring is how far that cover is open: it grows from the right end of the arc
  * towards the left, because turning left opens. sel is the ring the knob drives, -1 = all of
@@ -79,6 +79,8 @@ void ui_flash_limit(void);
  *   ui_covers_ring:    what ring k's cover reports, and where it was sent (-1 = nowhere)
  *   ui_covers_text:    big = a preset name, or "" for value with a % sign; state = accent line
  *   ui_covers_presets: the presets in the ring's gap, most open first; current -1 = none
+ *   ui_covers_fill:    from_left = the lights' screen: one ring, the brightness, lit from the
+ *                      left end like the dial; the presets are Off and the room's scenes
  * A tap on a ring calls on_ring(k), anywhere else on_tap. */
 #define UI_RINGS 3
 void ui_show_covers(void);
@@ -86,6 +88,7 @@ void ui_covers_set(const char *const *names, int rings, int sel);
 void ui_covers_ring(int k, int actual, int goal);
 void ui_covers_text(const char *name, const char *big, const char *value, const char *state);
 void ui_covers_presets(const char *const *names, int count, int current);
+void ui_covers_fill(bool from_left);
 
 /* ----------------------------------------------------------- energy ----
  * The house's energy on three pages, the knob turns between them:

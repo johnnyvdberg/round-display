@@ -8,7 +8,7 @@
  *   D <slot> <min> <max> <step> <unit> <name>   describes one device ("-" = no unit)
  *   S <slot> <value>                            its current value ("-" = unavailable)
  *   R <slot> <kind> <room>                      what it is (light, cover, fan, media_player,
- *                                               climate, number...) and its area
+ *                                               climate, number, scene...) and its area
  *   X <slot> <word>                             its state in a word (on, open, paused, heating)
  *   C <slot> <value>                            climate: the room temperature ("-" = none)
  *   N <k> <name>                                cover preset k is called <name> ("Default")
@@ -44,7 +44,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TARGETS_MAX      16
+#define TARGETS_MAX      24
 #define TARGET_NAME_MAX  24      /* bytes of UTF-8 */
 #define TARGET_STEPS_MAX 1000    /* a finer range gets a coarser step */
 #define TARGET_STATE_MAX 12
@@ -53,7 +53,10 @@
 #define PRESETS_MAX      6       /* cover presets */
 #define PRESET_NAME_MAX  16
 
-typedef enum { DOM_OTHER, DOM_LIGHT, DOM_COVER, DOM_FAN, DOM_MEDIA, DOM_CLIMATE, DOM_NUMBER, DOM_COUNT } target_dom_t;
+/* A scene (a Hue scene, say) is not a device of its own: it belongs to its room's lights, and
+ * "set <slot> 1" turns it on. */
+typedef enum { DOM_OTHER, DOM_LIGHT, DOM_COVER, DOM_FAN, DOM_MEDIA, DOM_CLIMATE, DOM_NUMBER, DOM_SCENE,
+               DOM_COUNT } target_dom_t;
 
 typedef struct {
     char name[TARGET_NAME_MAX + 1];
@@ -63,7 +66,7 @@ typedef struct {
     uint8_t dom;                 /* target_dom_t */
     int8_t  room;                /* index for targets_room_name() */
     bool has_current;
-    int  current;                /* climate: room temperature, tenths */
+    int  current;                /* climate: room temperature, tenths; demo scene: its brightness */
     char state[TARGET_STATE_MAX + 1];  /* "" = not sent */
     char area[ROOM_NAME_MAX + 1];
     int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */

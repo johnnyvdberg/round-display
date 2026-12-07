@@ -18,6 +18,8 @@
 #define REQ_TAP   1000           /* else: a slot to open */
 #define REQ_RING  2000           /* + k: a tap on curtain ring k */
 #define REQ_ENERGY (-3)          /* also the Energy menu item's id */
+#define REQ_COVERS (-4)          /* the Curtains menu item */
+#define REQ_LIGHTS (-5)          /* the Lights menu item */
 
 static int s_room;               /* room on the home screen */
 static int s_sel;                /* device on the dial */
@@ -33,12 +35,24 @@ static int s_cov[TARGETS_MAX], s_cov_n;
 static int s_ring = -1;                  /* ring the knob drives, -1 = all of them */
 static int s_order[PRESETS_MAX], s_order_n;  /* presets, most open first */
 static int s_preset = -1;                /* index in s_order last chosen by turning */
-static int8_t s_goal[TARGETS_MAX];       /* position (0-100) a cover was sent to, -1 = none */
+static int8_t s_goal[TARGETS_MAX];       /* where a cover or light was sent (0-100), -1 = none */
 static uint32_t s_goal_pending;          /* slots whose goal is still to be sent */
 static uint32_t s_goal_ms, s_demo_goal_ms;
 static int s_en_page;                    /* energy page (ui_en_page_t) */
+static uint8_t s_gdom = DOM_COVER;       /* what the group screen shows: DOM_COVER or DOM_LIGHT */
+
+/* Lights: the lights and scenes of s_room. The knob dims them all together, or (s_scenes_on,
+ * after a tap on the ring) steps through Off and the scenes. */
+static int s_lit[TARGETS_MAX], s_lit_n;
+static int s_scn[TARGETS_MAX], s_scn_n;
+static bool s_scenes_on;
+static int s_lcmd;                       /* brightness the knob asked for, 0-100 */
+#define SCENE_NONE (-2)
+static int s_scene = SCENE_NONE;         /* last chosen: index in s_scn, -1 = Off */
+static int s_scene_send = -1;            /* scene slot still to be turned on */
 
 static void open_covers(int room, int ring);
+static void open_lights(int room);
 static void covers_collect(void);
 
 static int accel(uint32_t dt_ms, int steps)
@@ -57,6 +71,7 @@ static const struct { uint8_t icon; const char *group, *on; } KIND[DOM_COUNT] = 
     [DOM_MEDIA]   = { UI_ICON_MEDIA,   "Speakers", "playing" },
     [DOM_CLIMATE] = { UI_ICON_CLIMATE, "Heating",  "on" },
     [DOM_NUMBER]  = { UI_ICON_NUMBER,  NULL,       NULL },
+    [DOM_SCENE]   = { UI_ICON_LIGHT,   NULL,       NULL },      /* part of the lights */
 };
 
 static int shown_index(int slot, const target_t *t) { return slot == s_sel ? s_cmd : t->actual; }
@@ -127,7 +142,7 @@ static void build_room(int room, ui_room_t *r)
     int count[DOM_COUNT] = { 0 }, count_on[DOM_COUNT] = { 0 };
     for (int i = 0; i < n; i++) {
         target_t *t = targets_get(i);
-        if (t->room != room) continue;
+        if (t->room != room || t->dom == DOM_SCENE) continue;
         if (t->dom == DOM_CLIMATE && climate < 0 && t->has_current) { climate = i; continue; }
         total += t->dom != DOM_CLIMATE;
         on += t->dom != DOM_CLIMATE && target_is_on(t);
@@ -153,7 +168,7 @@ static void build_room(int room, ui_room_t *r)
     uint8_t grouped = 0;
     for (int i = 0; i < n && r->rows < UI_ROWS; i++) {
         target_t *t = targets_get(i);
-        if (t->room != room || i == climate) continue;
+        if (t->room != room || i == climate || t->dom == DOM_SCENE) continue;
         if (count[t->dom] > 1 && KIND[t->dom].group) {
             if (grouped & (1u << t->dom)) continue;
             grouped |= (uint8_t)(1u << t->dom);
@@ -255,6 +270,7 @@ static void open_device(int slot)
     target_t *t = targets_get(slot);
     if (!t) return;
     if (t->room >= 0 && t->room < ROOMS_MAX) s_last[t->room] = (int8_t)slot;
+    if (t->dom == DOM_LIGHT || t->dom == DOM_SCENE) { open_lights(t->room); return; }
     if (t->dom == DOM_COVER) {               /* its ring, or the plain dial past the rings */
         s_room = t->room;
         covers_collect();
@@ -276,14 +292,14 @@ static void open_device(int slot)
  * ring hands the knob to that cover alone, a tap in the middle goes back to all of them. */
 #define PRESET_SLACK 2                   /* % a cover may be off and still be at a preset */
 
-static int cov_pct(const target_t *t, int index)
+static int pct_of(const target_t *t, int index)
 {
     if (index < 0) return -1;
     int range = t->max - t->min;
     return range > 0 ? ((target_value(t, index) - t->min) * 100 + range / 2) / range : 0;
 }
 
-static int cov_index(const target_t *t, int pct) { return target_index(t, t->min + pct * (t->max - t->min) / 100); }
+static int pct_index(const target_t *t, int pct) { return target_index(t, t->min + pct * (t->max - t->min) / 100); }
 
 static bool is_moving(const target_t *t) { return !strcmp(t->state, "opening") || !strcmp(t->state, "closing"); }
 
@@ -294,7 +310,7 @@ static int preset_avg(int k)
     for (int c = 0; c < s_cov_n; c++) {
         const target_t *t = targets_get(s_cov[c]);
         int pos = target_preset_pos(t, k);
-        sum += pos >= 0 ? pos : MAX2(cov_pct(t, t->actual), 0);
+        sum += pos >= 0 ? pos : MAX2(pct_of(t, t->actual), 0);
     }
     return s_cov_n ? sum / s_cov_n : 0;
 }
@@ -304,7 +320,7 @@ static int room_avg(void)
     int sum = 0;
     for (int c = 0; c < s_cov_n; c++) {
         const target_t *t = targets_get(s_cov[c]);
-        sum += MAX2(cov_pct(t, t->actual), 0);
+        sum += MAX2(pct_of(t, t->actual), 0);
     }
     return s_cov_n ? sum / s_cov_n : 0;
 }
@@ -337,7 +353,7 @@ static int preset_at(void)
             int pos = target_preset_pos(t, s_order[o]);
             if (pos < 0) continue;
             any = true;
-            all = ABS(cov_pct(t, t->actual) - pos) <= PRESET_SLACK;
+            all = ABS(pct_of(t, t->actual) - pos) <= PRESET_SLACK;
         }
         if (any && all) return o;
     }
@@ -381,8 +397,8 @@ static void covers_show(void)
         ring_name(k, legend[k], sizeof legend[k]);
         names[k] = legend[k];
         int goal = s_goal[s_cov[k]];
-        if (k == s_ring && s_cmd != t->actual) goal = cov_pct(t, s_cmd);
-        ui_covers_ring(k, cov_pct(t, t->actual), goal);
+        if (k == s_ring && s_cmd != t->actual) goal = pct_of(t, s_cmd);
+        ui_covers_ring(k, pct_of(t, t->actual), goal);
     }
     ui_covers_set(names, rings, s_ring);
     for (int o = 0; o < s_order_n; o++) pnames[o] = targets_preset_name(s_order[o]);
@@ -400,11 +416,11 @@ static void covers_show(void)
         return;
     }
     const target_t *t = targets_get(s_sel);
-    int pct = cov_pct(t, s_cmd), cur = -1;
+    int pct = pct_of(t, s_cmd), cur = -1;
     for (int o = 0; o < s_order_n && cur < 0; o++)
         if (target_preset_pos(t, s_order[o]) == pct) cur = o;
     target_format(t, s_cmd, false, value, sizeof value);
-    if (t->actual >= 0 && t->actual != s_cmd) snprintf(state, sizeof state, "now %d%%", cov_pct(t, t->actual));
+    if (t->actual >= 0 && t->actual != s_cmd) snprintf(state, sizeof state, "now %d%%", pct_of(t, t->actual));
     else if (cur >= 0) copy_utf8(state, pnames[cur], sizeof state);
     else copy_utf8(state, cover_word(t), sizeof state);
     ui_covers_text(target_short_name(t), "", value, state);
@@ -422,6 +438,7 @@ static void select_ring(int ring)
     flush_send();
     s_ring = ring < MIN2(s_cov_n, UI_RINGS) ? ring : -1;
     s_at_limit = false;
+    if (s_ring < 0) s_sel = -1;              /* the knob drives the group, no one device */
     if (s_ring >= 0) {
         s_sel = s_cov[s_ring];
         target_t *t = targets_get(s_sel);
@@ -435,10 +452,12 @@ static void select_ring(int ring)
 static void open_covers(int room, int ring)
 {
     flush_send();
+    s_gdom = DOM_COVER;
     s_room = room;
     s_ring = -1;
     s_preset = -1;
     covers_collect();
+    if (plat_lock()) { ui_covers_fill(false); plat_unlock(); }
     select_ring(ring);
     if (plat_lock()) { ui_show_covers(); plat_unlock(); }
 }
@@ -485,7 +504,7 @@ static void send_goals(void)
         if (!(s_goal_pending & (1u << i))) continue;
         target_t *t = targets_get(i);
         char msg[32], v[16];
-        target_format(t, cov_index(t, s_goal[i]), false, v, sizeof v);
+        target_format(t, pct_index(t, s_goal[i]), false, v, sizeof v);
         snprintf(msg, sizeof msg, "set %d %s", i, v);
         if (!link_send(msg)) return;
         s_goal_pending &= ~(1u << i);
@@ -498,9 +517,141 @@ static void goal_check(int slot)
 {
     target_t *t = targets_get(slot);
     if (s_goal[slot] < 0 || (s_goal_pending & (1u << slot))) return;
-    if (ABS(cov_pct(t, t->actual) - s_goal[slot]) <= PRESET_SLACK / 2
+    if (ABS(pct_of(t, t->actual) - s_goal[slot]) <= PRESET_SLACK / 2
         || (!is_moving(t) && plat_ms() - s_goal_ms > 2 * ADOPT_AFTER_MS))
         s_goal[slot] = -1;
+}
+
+/* -------------------------------------------------------------- lights ----
+ * One ring, the room's brightness (the lights on average, off counting as 0). Turning dims or
+ * brightens every light of the room to the same level; at 0 they are off. A tap on the ring
+ * switches to scenes: one detent to the next scene, left of the first one is Off. */
+static void lights_collect(void)
+{
+    s_lit_n = s_scn_n = 0;
+    for (int i = 0; i < targets_count(); i++) {
+        const target_t *t = targets_get(i);
+        if (t->room != s_room) continue;
+        if (t->dom == DOM_LIGHT) s_lit[s_lit_n++] = i;
+        if (t->dom == DOM_SCENE) s_scn[s_scn_n++] = i;
+    }
+    if (s_scene >= s_scn_n) s_scene = SCENE_NONE;
+}
+
+static int lights_avg(void)
+{
+    int sum = 0;
+    for (int c = 0; c < s_lit_n; c++) {
+        const target_t *t = targets_get(s_lit[c]);
+        sum += target_is_on(t) ? MAX2(pct_of(t, t->actual), 0) : 0;
+    }
+    return s_lit_n ? (sum + s_lit_n / 2) / s_lit_n : 0;
+}
+
+static bool lights_goals(void)
+{
+    for (int c = 0; c < s_lit_n; c++) if (s_goal[s_lit[c]] >= 0) return true;
+    return false;
+}
+
+/* every light of the room to pct; sent as the link takes it */
+static void lights_to(int pct)
+{
+    s_goal_ms = plat_ms();
+    for (int c = 0; c < s_lit_n; c++) {
+        s_goal[s_lit[c]] = (int8_t)pct;
+        if (targets_from_ha()) s_goal_pending |= 1u << s_lit[c];
+    }
+}
+
+/* Everything on the lights screen (the curtains' screen with one ring). Display lock held. */
+static void lights_show(void)
+{
+    static const char *const none[UI_RINGS] = { "", "", "" };
+    const char *pnames[TARGETS_MAX + 1];
+    int avg = lights_avg(), shown = lights_goals() ? s_lcmd : avg;
+    ui_covers_set(none, 1, s_scenes_on ? -1 : 0);
+    ui_covers_ring(0, avg, lights_goals() ? s_lcmd : -1);
+
+    pnames[0] = "Off";
+    for (int k = 0; k < s_scn_n; k++) pnames[1 + k] = target_short_name(targets_get(s_scn[k]));
+    ui_covers_presets(pnames, 1 + s_scn_n, s_scene == SCENE_NONE ? -1 : s_scene + 1);
+
+    char value[12] = "", state[40] = "";
+    const char *big = "";
+    if (s_scenes_on && s_scene != SCENE_NONE) {
+        big = pnames[s_scene + 1];
+        if (shown > 0 && s_scene >= 0) snprintf(state, sizeof state, "%d%%", shown);
+    } else if (shown == 0) {
+        big = "Off";
+    } else {
+        snprintf(value, sizeof value, "%d", shown);
+        if (s_scene >= 0) copy_utf8(state, pnames[s_scene + 1], sizeof state);
+    }
+    ui_covers_text(s_scenes_on ? "Scenes" : KIND[DOM_LIGHT].group, big, value, state);
+}
+
+static void group_refresh(void)
+{
+    if (!plat_lock()) return;
+    if (s_gdom == DOM_LIGHT) lights_show(); else covers_show();
+    plat_unlock();
+}
+
+static void open_lights(int room)
+{
+    flush_send();
+    s_gdom = DOM_LIGHT;
+    s_room = room;
+    s_sel = -1;
+    s_scenes_on = false;
+    s_at_limit = false;
+    lights_collect();
+    if (s_lit_n && room >= 0 && room < ROOMS_MAX) s_last[room] = (int8_t)s_lit[0];
+    if (plat_lock()) { ui_covers_fill(true); lights_show(); ui_show_covers(); plat_unlock(); }
+}
+
+/* one detent on the lights screen */
+static void lights_step(int delta, uint32_t dt_ms)
+{
+    uint32_t now = plat_ms();
+    if (s_scenes_on) {
+        int next = s_scene == SCENE_NONE ? (delta > 0 ? 0 : -1) : s_scene + (delta > 0 ? 1 : -1);
+        if (next < -1 || next >= s_scn_n) {
+            if (!s_at_limit) { s_at_limit = true; plat_haptic(PLAT_LIMIT); }
+            return;
+        }
+        s_at_limit = false;
+        s_scene = next;
+        if (next < 0) {
+            lights_to(0);
+            s_lcmd = 0;
+        } else if (targets_from_ha()) {      /* Home Assistant knows what the scene does */
+            for (int c = 0; c < s_lit_n; c++) { s_goal[s_lit[c]] = -1; s_goal_pending &= ~(1u << s_lit[c]); }
+            s_scene_send = s_scn[next];
+        } else {
+            s_lcmd = targets_get(s_scn[next])->current;
+            lights_to(s_lcmd);
+        }
+        plat_haptic(PLAT_SELECT);
+        group_refresh();
+        return;
+    }
+    if (!lights_goals() && now - s_last_turn_ms > ADOPT_AFTER_MS) s_lcmd = lights_avg();
+    int next = s_lcmd + (delta > 0 ? 1 : -1) * accel(dt_ms, 100);
+    next = MAX2(0, MIN2(100, next));
+    if (next == s_lcmd) {
+        if (!s_at_limit) { s_at_limit = true; plat_haptic(PLAT_LIMIT); }
+        return;
+    }
+    s_at_limit = false;
+    s_lcmd = next;
+    s_last_turn_ms = now;
+    s_scene = SCENE_NONE;                    /* not the scene any more */
+    s_scene_send = -1;
+    lights_to(next);
+    plat_haptic(dt_ms < 30 ? PLAT_TICK_FAST : PLAT_TICK);
+    group_refresh();
 }
 
 static int first_in_room(int room)
@@ -509,7 +660,7 @@ static int first_in_room(int room)
     target_t *t = targets_get(last);
     if (t && t->room == room) return last;
     for (int i = 0; i < targets_count(); i++)
-        if (targets_get(i)->room == room) return i;
+        if (targets_get(i)->room == room && targets_get(i)->dom != DOM_SCENE) return i;
     return -1;
 }
 
@@ -624,6 +775,7 @@ void app_knob(int delta, uint32_t dt_ms)
         if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
         return;
     }
+    if (v == UI_VIEW_COVERS && s_gdom == DOM_LIGHT) { lights_step(delta, dt_ms); return; }
     if (v == UI_VIEW_COVERS && s_ring < 0) { covers_step(delta); return; }
     if (v == UI_VIEW_COVERS) delta = -delta;              /* turning left opens */
     else if (v != UI_VIEW_DIAL) return;      /* menu, settings, Wi-Fi or USB screen */
@@ -660,15 +812,54 @@ void app_on_ring(int k) { s_req = REQ_RING + k; plat_poke(); }
 void app_on_menu_pick(int id) { s_req = id; plat_poke(); }
 void app_on_menu_hover(int id) { plat_haptic(PLAT_TICK); }
 
+/* The menu's Lights or Curtains item: all of the room's devices of that kind in one. */
+static void group_item(target_dom_t dom, ui_menu_item_t *it)
+{
+    int n = 0, on = 0, sum = 0, one = -1;
+    for (int i = 0; i < targets_count(); i++) {
+        const target_t *t = targets_get(i);
+        if (t->room != s_room || t->dom != dom) continue;
+        n++;
+        one = i;
+        on += target_is_on(t);
+        sum += dom == DOM_LIGHT && !target_is_on(t) ? 0 : MAX2(pct_of(t, shown_index(i, t)), 0);
+    }
+    memset(it, 0, sizeof *it);
+    it->id = dom == DOM_LIGHT ? REQ_LIGHTS : REQ_COVERS;
+    it->icon = KIND[dom].icon;
+    copy_utf8(it->label, n == 1 ? target_short_name(targets_get(one)) : KIND[dom].group, sizeof it->label);
+    if (n == 0) return;
+    if (on == 0) {
+        copy_utf8(it->value, dom == DOM_LIGHT ? "Off" : "Closed", sizeof it->value);
+        return;
+    }
+    snprintf(it->value, sizeof it->value, "%d", (sum + n / 2) / n);
+    copy_utf8(it->unit, "%", sizeof it->unit);
+    if (dom == DOM_LIGHT && s_scene >= 0 && s_scene < s_scn_n && targets_get(s_scn[s_scene])->room == s_room)
+        copy_utf8(it->state, target_short_name(targets_get(s_scn[s_scene])), sizeof it->state);
+    else if (n > 1) {
+        char st[40];
+        snprintf(st, sizeof st, "%d of %d %s", on, n, KIND[dom].on);
+        copy_utf8(it->state, st, sizeof it->state);
+    }
+}
+
 /* The display lock is held: the device list can't change under us. */
 void app_on_menu(void)
 {
     static ui_menu_item_t items[UI_MENU_MAX];
     int count = 0;                           /* s_room: the dial's device is in it too */
     int room_for = UI_MENU_MAX - 1 - targets_has_energy();   /* Energy keeps its place */
+    bool lights = false, covers = false;
     for (int i = 0; i < targets_count() && count < room_for; i++) {
         target_t *t = targets_get(i);
-        if (t->room != s_room) continue;
+        if (t->room != s_room || t->dom == DOM_SCENE) continue;
+        if (t->dom == DOM_LIGHT || t->dom == DOM_COVER) {    /* one item for all of them */
+            bool *done = t->dom == DOM_LIGHT ? &lights : &covers;
+            if (!*done) group_item((target_dom_t)t->dom, &items[count++]);
+            *done = true;
+            continue;
+        }
         ui_menu_item_t *it = &items[count++];
         memset(it, 0, sizeof *it);
         it->id = (int16_t)i;
@@ -740,16 +931,17 @@ static void demo_goals(uint32_t now)
     for (int i = 0; i < targets_count(); i++) {
         target_t *t = targets_get(i);
         if (s_goal[i] < 0 || i == s_sel) continue;
-        int to = cov_index(t, s_goal[i]);
+        int to = pct_index(t, s_goal[i]);
         if (t->actual != to) {
             t->actual += to > t->actual ? 1 : -1;
             demo_state(t);
-            if (t->actual != to) strcpy(t->state, to > t->actual ? "opening" : "closing");
+            if (t->dom == DOM_COVER && t->actual != to) strcpy(t->state, to > t->actual ? "opening" : "closing");
             changed = true;
         }
         if (t->actual == to) s_goal[i] = -1;
     }
-    if (changed && view() == UI_VIEW_COVERS) covers_refresh();
+    if (changed && view() == UI_VIEW_COVERS) group_refresh();
+    if (changed) refresh_home();
 }
 
 static void handle_request(void)
@@ -759,20 +951,28 @@ static void handle_request(void)
     s_req = REQ_NONE;
     ui_view_t v = view();
     if (req == REQ_ENERGY) { s_at_limit = false; open_energy(); return; }
+    if (req == REQ_COVERS) { open_covers(s_room, -1); return; }
+    if (req == REQ_LIGHTS) { open_lights(s_room); return; }
     if (req >= REQ_RING) {
         if (v != UI_VIEW_COVERS) return;
         plat_haptic(PLAT_SELECT);
+        if (s_gdom == DOM_LIGHT) {               /* brightness <-> scenes */
+            s_scenes_on = !s_scenes_on;
+            s_at_limit = false;
+            group_refresh();
+            return;
+        }
         select_ring(req - REQ_RING == s_ring ? -1 : req - REQ_RING);
         return;
     }
     if (req == REQ_TAP) {
-        if (v == UI_VIEW_COVERS && s_ring >= 0) { plat_haptic(PLAT_SELECT); select_ring(-1); return; }
+        if (v == UI_VIEW_COVERS && s_gdom == DOM_COVER && s_ring >= 0) { plat_haptic(PLAT_SELECT); select_ring(-1); return; }
         if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY) { flush_send(); show_home(); return; }
         int slot = v == UI_VIEW_HOME ? first_in_room(s_room) : -1;
         if (slot < 0) return;
         plat_haptic(PLAT_SELECT);
         if (targets_get(slot)->dom == DOM_COVER) open_covers(s_room, -1);
-        else open_device(slot);
+        else open_device(slot);              /* lights: their screen */
         return;
     }
     if (req >= 0 && req < targets_count()) open_device(req);
@@ -806,6 +1006,8 @@ void app_tick(void)
             memset(s_goal, -1, sizeof s_goal);
             s_goal_pending = 0;
             s_send_pending = false;           /* meant for the old list */
+            s_scene = SCENE_NONE;
+            s_scene_send = -1;
             if (view() == UI_VIEW_COVERS) show_home();   /* its covers may be gone */
             refresh = home_dirty = true;
             show_link();
@@ -817,7 +1019,10 @@ void app_tick(void)
         case TGT_STATE: {
             target_t *t = targets_get(slot);
             if (t->room == s_room) home_dirty = true;
-            if (t->dom == DOM_COVER) { goal_check(slot); covers_dirty = t->room == s_room; }
+            if (t->dom == DOM_COVER || t->dom == DOM_LIGHT) {
+                goal_check(slot);
+                covers_dirty |= t->room == s_room && t->dom == s_gdom;
+            }
             if (slot != s_sel || refresh) break;
             if (!s_send_pending && now - s_last_turn_ms > ADOPT_AFTER_MS && t->actual >= 0) {
                 s_cmd = t->actual;           /* changed elsewhere (app, switch, automation) */
@@ -844,11 +1049,17 @@ void app_tick(void)
     if (refresh) show_target();
     if (home_dirty) refresh_home();
     if (covers_dirty && view() == UI_VIEW_COVERS) {
-        if (plat_lock()) { covers_collect(); covers_show(); plat_unlock(); }
+        if (s_gdom == DOM_LIGHT) lights_collect(); else covers_collect();
+        group_refresh();
     }
 
     if (s_send_pending && up && now - s_last_send_ms >= SEND_EVERY_MS && send_cmd()) s_send_pending = false;
     if (s_goal_pending && up && now - s_last_send_ms >= SEND_EVERY_MS) send_goals();
+    if (s_scene_send >= 0 && up && now - s_last_send_ms >= SEND_EVERY_MS) {
+        char msg[24];
+        snprintf(msg, sizeof msg, "set %d 1", s_scene_send);
+        if (link_send(msg)) { s_scene_send = -1; s_last_send_ms = now; }
+    }
 
     if (!targets_from_ha()) { demo_follow(now); demo_goals(now); }
 }
@@ -858,6 +1069,6 @@ bool app_busy(void)
     target_t *t = targets_get(s_sel);
     bool goals = false;
     for (int i = 0; i < targets_count() && !goals; i++) goals = s_goal[i] >= 0;
-    return (s_send_pending && link_connected()) || (s_goal_pending && link_connected())
+    return ((s_send_pending || s_goal_pending || s_scene_send >= 0) && link_connected())
         || (!targets_from_ha() && ((t && t->actual != s_cmd) || goals));
 }

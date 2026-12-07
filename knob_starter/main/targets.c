@@ -65,27 +65,35 @@ void targets_demo(void)
 {
     static const char *const names[] = { "Open", "Default", "Closed" };
     static const int8_t pos[3][3] = { { 100, 60, 0 }, { 100, 60, 0 }, { 100, 20, 0 } };
-    s_count = 8;
+    static const struct { const char *name; int pct; } scenes[] = {
+        { "Relax", 40 }, { "Read", 100 }, { "Concentrate", 80 }, { "Nightlight", 5 },
+    };
+    s_count = 13;
     s_from_ha = false;
-    demo(0, "Living room", "Lamp",         DOM_LIGHT,   60, "on");
-    demo(1, "Living room", "Window left",  DOM_COVER,   60, "open");
-    demo(2, "Living room", "Window right", DOM_COVER,   60, "open");
-    demo(3, "Living room", "Far side",     DOM_COVER,   20, "open");
-    demo(4, "Living room", "Heating",      DOM_CLIMATE, 0,  "heating");
-    demo(5, "Living room", "Speaker",      DOM_MEDIA,   34, "paused");
-    demo(6, "Bedroom",     "Lamp",         DOM_LIGHT,   0,  "off");
-    demo(7, "Bedroom",     "Fan",          DOM_FAN,     0,  "off");
+    demo(0,  "Living room", "Ceiling",      DOM_LIGHT,   70, "on");
+    demo(1,  "Living room", "Floor lamp",   DOM_LIGHT,   40, "on");
+    demo(2,  "Living room", "Window left",  DOM_COVER,   60, "open");
+    demo(3,  "Living room", "Window right", DOM_COVER,   60, "open");
+    demo(4,  "Living room", "Far side",     DOM_COVER,   20, "open");
+    demo(5,  "Living room", "Heating",      DOM_CLIMATE, 0,  "heating");
+    demo(6,  "Living room", "Speaker",      DOM_MEDIA,   34, "paused");
+    for (int k = 0; k < 4; k++) {
+        demo(7 + k, "Living room", scenes[k].name, DOM_SCENE, 0, "scene");
+        s_t[7 + k].current = scenes[k].pct;   /* what the demo's lights go to */
+    }
+    demo(11, "Bedroom",     "Lamp",         DOM_LIGHT,   0,  "off");
+    demo(12, "Bedroom",     "Fan",          DOM_FAN,     0,  "off");
     s_preset_count = 3;
     for (int k = 0; k < 3; k++) {
         strcpy(s_preset_name[k], names[k]);
-        for (int c = 0; c < 3; c++) s_t[1 + c].preset[k] = pos[c][k];
+        for (int c = 0; c < 3; c++) s_t[2 + c].preset[k] = pos[c][k];
     }
     static const int en[EN_COUNT] = { -3000, 21000, -5000, 0, 32, 21, 60, 0, 24300, 4200, 31000 };   /* tenths */
     memcpy(s_energy, en, sizeof s_energy);
     s_energy_has = (1u << EN_GRID) | (1u << EN_SOLAR) | (1u << EN_BATTERY)
                  | (1u << EN_DAY_IN) | (1u << EN_DAY_OUT) | (1u << EN_DAY_SOLAR)
                  | (1u << EN_GAS_DAY) | (1u << EN_GAS_RATE) | (1u << EN_GAS_AVG);
-    target_t *h = &s_t[4];
+    target_t *h = &s_t[5];
     strcpy(h->unit, "°");
     h->min = 70; h->max = 300; h->step = 5;
     h->actual = target_index(h, 220);
@@ -112,6 +120,7 @@ const char *target_short_name(const target_t *t)
 
 bool target_is_on(const target_t *t)
 {
+    if (t->dom == DOM_SCENE) return false;
     static const char *const off[] = { "off", "closed", "paused", "idle", "standby", "unavailable", "unknown" };
     if (t->state[0]) {
         for (size_t i = 0; i < sizeof off / sizeof off[0]; i++)
@@ -296,7 +305,7 @@ tgt_change_t targets_apply(const char *line, int *slot)
         static const struct { const char *word; target_dom_t dom; } kinds[] = {
             { "light", DOM_LIGHT }, { "cover", DOM_COVER }, { "fan", DOM_FAN },
             { "media_player", DOM_MEDIA }, { "climate", DOM_CLIMATE },
-            { "number", DOM_NUMBER }, { "input_number", DOM_NUMBER },
+            { "number", DOM_NUMBER }, { "input_number", DOM_NUMBER }, { "scene", DOM_SCENE },
         };
         char kind[16];
         if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;

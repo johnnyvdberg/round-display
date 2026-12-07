@@ -399,6 +399,8 @@ static void ring_tick_area(int k, int i, lv_area_t *a)
     a->y2 = c.y1 + LV_MAX(s_r_in[k][i].y, s_r_out[k][i].y) + pad;
 }
 
+static bool s_r_from_left;                   /* lights: lit from the left end, like the dial */
+
 static void rings_update(void)
 {
     for (int k = 0; k < s_r_count; k++) {
@@ -406,7 +408,7 @@ static void rings_update(void)
         int goal = s_r_goal[k] < 0 ? act : s_r_goal[k];
         int lo = ring_ticks(LV_MIN(act, goal)), hi = ring_ticks(LV_MAX(act, goal));
         for (int i = 0; i < RING_TICKS; i++) {
-            int from_end = RING_TICKS - 1 - i;    /* lit from the right end */
+            int from_end = s_r_from_left ? i : RING_TICKS - 1 - i;   /* covers: from the right end */
             uint8_t st = from_end < lo ? TICK_ON : from_end < hi ? TICK_DIM : TICK_OFF;
             if (st == s_r_state[k][i]) continue;
             s_r_state[k][i] = st;
@@ -542,6 +544,15 @@ void ui_covers_set(const char *const *names, int rings, int sel)
         set_text(s_c_legend[k], names[k]);
         set_color(s_c_legend[k], sel == k ? COLOR_ACCENT : sel == RING_SEL_NONE ? COLOR_MUTED : COLOR_FAINT);
     }
+    rings_update();
+}
+
+void ui_covers_fill(bool from_left)
+{
+    if (from_left == s_r_from_left) return;
+    s_r_from_left = from_left;
+    for (int k = 0; k < UI_RINGS; k++) memset(s_r_state[k], TICK_UNSET, sizeof s_r_state[k]);
+    lv_obj_invalidate(s_rings);
     rings_update();
 }
 

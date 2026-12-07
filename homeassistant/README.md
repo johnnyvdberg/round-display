@@ -41,7 +41,8 @@ line turns teal and the rooms replace the demo ones.
 
 | domain | the knob sets | range |
 |---|---|---|
-| `light` | brightness (0 = off) | 0–100 % |
+| `light` | brightness of all of a room's lights together (0 = off) | 0–100 % |
+| `scene` | turned on from the lights screen | — |
 | `cover` | position, or all of a room's covers to a preset | 0–100 % |
 | `fan` | speed | 0–100 % |
 | `media_player` | volume | 0–100 % |
@@ -51,6 +52,14 @@ line turns teal and the rooms replace the demo ones.
 The dial shows two values. The dim stripes and the big number are what you asked for. The bright
 stripes are what Home Assistant reports, for example a light that is still fading or a cover still
 moving. When a device is changed somewhere else, the knob follows once you stop turning.
+
+**Lights and scenes.** A room's lights are one item in the knob's menu and share one screen.
+Turning dims or brightens all of them to the same level (all the way left is off). A tap on the
+ring switches to scenes: each detent turns on the next scene, and left of the first is Off. Add the
+scenes to the blueprint's *Devices* with the lights, in the order the knob should offer them. For a
+Hue setup, pick the Hue room's lights (or just its group light, `light.living_room`) and its
+scenes (`scene.living_room_relax`...). A Hue scene without an area in Home Assistant goes to the
+area named like its Hue room. The knob shows a scene's name without the room's name in front.
 
 **Curtains.** A room's covers share one screen, a ring each. Turning left moves all of them to
 the next more open preset, turning right to the next more closed one; a tap on a ring hands the
