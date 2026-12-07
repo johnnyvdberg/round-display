@@ -70,6 +70,21 @@ leave the room). A position is one number for every cover, or one per cover:
 A cover that a preset doesn't name (and that has no `default`) stays where it is. Without the
 input, the knob has two presets of its own, Open and Closed.
 
+**Energy.** Fill in the blueprint's optional *Energy* sensors (at least grid power) and the
+knob's menu gets an Energy item, next to Settings. It has three pages, and the knob turns between them:
+
+- **Flow:** the power going between the grid, solar, the battery and the house. Dots run along
+  the lines the way it goes, faster the more there is, as on Home Assistant's energy page.
+- **Now:** what the house uses now. The ring shows where it comes from: teal for solar, grey for
+  the battery, white for the grid.
+- **Today:** what it used today. The ring shows the share it made itself.
+
+Grid power is positive when it comes from the grid, and battery power is positive when the
+battery discharges. Use the switches if your sensors count the other way. The daily values
+need meters that start at 0 each day, such as daily utility meters. The blueprint sends the
+values when the knob connects and then every 10 seconds, so a power sensor that updates every
+second doesn't fill the Bluetooth link.
+
 ## How it works
 
 - **Knob:** a BLE peripheral with one service, `a988a8ea-ea25-4f5c-a89e-c591c9246a80`.
@@ -80,8 +95,8 @@ input, the knob has two presets of its own, Open and Closed.
   - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`,
     `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>`, for climate
     `C <slot> <room temperature>`, and for the curtain presets `N <k> <name>` and
-    `P <slot> <position per preset>`, through the proxy's `<proxy>_<knob_id>_send` action. `R`,
-    `X` and `C` came with the room screens, `N` and `P` with the curtains; a knob with older
+    `P <slot> <position per preset>`, and the house's energy as `E <key> <value>`, through the proxy's `<proxy>_<knob_id>_send` action. `R`,
+    `X` and `C` came with the room screens, `N` and `P` with the curtains, `E` with the energy pages; a knob with older
     firmware ignores them, and newer firmware works with an older blueprint (everything in one
     room, *Home*, and only Open and Closed). Re-import the blueprint to get them.
 - **Captive portal DNS:** `knob_starter/components/dns_server` is ESP-IDF's captive-portal example

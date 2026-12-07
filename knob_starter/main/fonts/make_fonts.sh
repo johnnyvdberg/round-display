@@ -32,7 +32,8 @@ gen jost_light_84 84 --font "$J/jost-latin-300-normal.woff" -r 0x30-0x39,0x2E,0x
 # icons: bluetooth, battery_full, battery_charging_full, bolt, usb, wifi
 gen icons_16 16 --font "$M/material-symbols-rounded-latin-400-normal.woff" -r 0xe1a7,0xe1a4,0xe1a3,0xea0b,0xe1e0,0xe63e
 # menu: lightbulb, blinds, roller_shades, mode_fan, speaker, thermostat, settings, tune, home,
-#       volume_up, power_settings_new, toggle_on
+#       volume_up, power_settings_new, toggle_on; energy: bolt, solar_power, electric_meter,
+#       battery_full
 gen icons_26 26 --font "$M/material-symbols-rounded-latin-300-normal.woff" \
-  -r 0xe0f0,0xe286,0xec12,0xf168,0xe32d,0xf076,0xe8b8,0xe429,0xe88a,0xe050,0xe8ac,0xe9f6
+  -r 0xe0f0,0xe286,0xec12,0xf168,0xe32d,0xf076,0xe8b8,0xe429,0xe88a,0xe050,0xe8ac,0xe9f6,0xea0b,0xec0f,0xec1b,0xe1a4
 gen icons_56 56 --font "$M/material-symbols-rounded-latin-200-normal.woff" -r 0xe1e0,0xe63e

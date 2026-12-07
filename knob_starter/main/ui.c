@@ -33,6 +33,9 @@ LV_FONT_DECLARE(icons_56)
 #define ICON_CHARGING   "\xEE\x86\xA3"   /* U+E1A3 battery_charging_full */
 #define ICON_BOLT       "\xEE\xA8\x8B"   /* U+EA0B bolt */
 #define ICON_USB        "\xEE\x87\xA0"   /* U+E1E0 usb */
+#define ICON_SOLAR      "\xEE\xB0\x8F"   /* U+EC0F solar_power */
+#define ICON_METER      "\xEE\xB0\x9B"   /* U+EC1B electric_meter */
+#define ICON_BATTERY_V  ICON_BATTERY      /* U+E1A4, also in icons_26 */
 
 /* Palette: the housing is bright red, so the screen stays black with warm whites and greys
  * and a single cool accent, teal, the complement of the red. */
@@ -49,7 +52,7 @@ LV_FONT_DECLARE(icons_56)
 #define COLOR_DIM     lv_color_mix(COLOR_ACCENT, lv_color_black(), 90)   /* ~35 % intensity */
 
 static const ui_cb_t *s_cb;
-static lv_obj_t *s_main_scr, *s_body, *s_home, *s_dialview;
+static lv_obj_t *s_main_scr, *s_body, *s_home, *s_dialview, *s_enview;
 static bool s_stress;
 static lv_obj_t *s_set_scr;              /* settings screen, if open */
 
@@ -645,17 +648,419 @@ void ui_set_room(const ui_room_t *r)
 
 static void info_update(void);
 
+static void en_timer_update(void);
+
 static void show_view(lv_obj_t *v)
 {
     lv_obj_set_hidden(s_home, v != s_home);
     lv_obj_set_hidden(s_dialview, v != s_dialview);
     lv_obj_set_hidden(s_covview, v != s_covview);
+    lv_obj_set_hidden(s_enview, v != s_enview);
+    en_timer_update();
     info_update();
 }
 
 void ui_show_home(void) { show_view(s_home); }
 void ui_show_dial(void) { show_view(s_dialview); }
 void ui_show_covers(void) { show_view(s_covview); }
+
+/* ---------------------------------------------------------------- energy ----
+ * The flow page: four nodes on a cross (solar top, grid left, house right, battery bottom) and
+ * the six ways power can go between them, quarter circles round the edge and two straight
+ * lines through the middle. While power goes along one, dots run on it; a timer moves them and
+ * invalidates only the dots, so the page costs little to keep moving. */
+#define EN_NODE      72
+#define EN_ARC_R     108
+#define EN_DOTS      3
+#define EN_DOT_R     4
+#define EN_MIN_W     10                   /* less than this: no dots */
+#define EN_TICK_MS   40
+
+enum { N_SOLAR, N_GRID, N_HOME, N_BATT, N_COUNT };
+static const lv_point_t EN_NODE_AT[N_COUNT] = { { 180, 72 }, { 72, 180 }, { 288, 180 }, { 180, 288 } };
+
+/* from, to; arcs: centre and start angle (LVGL degrees) and the 90 degrees it turns */
+static const struct { uint8_t from, to; bool arc; int16_t cx, cy, a0, da; } EN_PATH[] = {
+    { N_SOLAR, N_HOME, true,  288,  72, 180, -90 },
+    { N_SOLAR, N_GRID, true,   72,  72,   0,  90 },
+    { N_GRID,  N_HOME, false,   0,   0,   0,   0 },
+    { N_SOLAR, N_BATT, false,   0,   0,   0,   0 },
+    { N_BATT,  N_HOME, true,  288, 288, 180,  90 },
+    { N_GRID,  N_BATT, true,   72, 288, 270,  90 },
+};
+#define EN_PATHS ((int)(sizeof EN_PATH / sizeof EN_PATH[0]))
+
+static lv_obj_t *s_en_flow, *s_en_node[N_COUNT], *s_en_val[N_COUNT];
+static lv_timer_t *s_en_timer;
+static int s_en_page, s_en_w[EN_PATHS];
+static float s_en_phase[EN_PATHS];
+static ui_energy_t s_en;
+
+static lv_color_t en_dot_color(int p)
+{
+    switch (EN_PATH[p].from) {
+    case N_SOLAR: return COLOR_ACCENT;
+    case N_BATT:  return COLOR_MUTED;
+    default:      return COLOR_TEXT;           /* from the grid */
+    }
+}
+
+static bool en_path_shown(int p)
+{
+    for (int end = 0; end < 2; end++) {
+        uint8_t n = end ? EN_PATH[p].to : EN_PATH[p].from;
+        if ((n == N_SOLAR && !s_en.has_solar) || (n == N_BATT && !s_en.has_battery)) return false;
+    }
+    return true;
+}
+
+static lv_point_t en_point(int p, float t)    /* relative to the flow object */
+{
+    if (EN_PATH[p].arc) {
+        float a = (EN_PATH[p].a0 + EN_PATH[p].da * t) * (float)M_PI / 180.0f;
+        return (lv_point_t){ (int32_t)lroundf(EN_PATH[p].cx + EN_ARC_R * cosf(a)),
+                             (int32_t)lroundf(EN_PATH[p].cy + EN_ARC_R * sinf(a)) };
+    }
+    lv_point_t a = EN_NODE_AT[EN_PATH[p].from], b = EN_NODE_AT[EN_PATH[p].to];
+    return (lv_point_t){ (int32_t)lroundf(a.x + (b.x - a.x) * t), (int32_t)lroundf(a.y + (b.y - a.y) * t) };
+}
+
+static float en_dot_t(int p, int k)
+{
+    float t = s_en_phase[p] + (float)k / EN_DOTS;
+    return t >= 1.0f ? t - 1.0f : t;
+}
+
+static void en_invalidate_dots(int p)
+{
+    lv_area_t c;
+    lv_obj_get_coords(s_en_flow, &c);
+    for (int k = 0; k < EN_DOTS; k++) {
+        lv_point_t q = en_point(p, en_dot_t(p, k));
+        lv_area_t a = { c.x1 + q.x - EN_DOT_R - 1, c.y1 + q.y - EN_DOT_R - 1,
+                        c.x1 + q.x + EN_DOT_R + 1, c.y1 + q.y + EN_DOT_R + 1 };
+        lv_obj_invalidate_area(s_en_flow, &a);
+    }
+}
+
+static void en_flow_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(s_en_flow, &c);
+    for (int p = 0; p < EN_PATHS; p++) {
+        if (!en_path_shown(p)) continue;
+        bool on = s_en_w[p] >= EN_MIN_W;
+        lv_color_t col = on ? lv_color_mix(en_dot_color(p), lv_color_black(), 90) : COLOR_OFF;
+        if (EN_PATH[p].arc) {
+            lv_draw_arc_dsc_t d;
+            lv_draw_arc_dsc_init(&d);
+            d.center.x = c.x1 + EN_PATH[p].cx;
+            d.center.y = c.y1 + EN_PATH[p].cy;
+            d.radius = EN_ARC_R + 1;
+            d.width = 2;
+            d.color = col;
+            int a0 = EN_PATH[p].a0, a1 = a0 + EN_PATH[p].da;
+            d.start_angle = LV_MIN(a0, a1) % 360;
+            d.end_angle = LV_MAX(a0, a1) % 360;
+            if (d.end_angle == 0) d.end_angle = 360;
+            lv_draw_arc(layer, &d);
+        } else {
+            lv_draw_line_dsc_t d;
+            lv_draw_line_dsc_init(&d);
+            d.width = 2;
+            d.color = col;
+            lv_point_t a = en_point(p, 0), b = en_point(p, 1);
+            d.p1.x = c.x1 + a.x; d.p1.y = c.y1 + a.y;
+            d.p2.x = c.x1 + b.x; d.p2.y = c.y1 + b.y;
+            lv_draw_line(layer, &d);
+        }
+        if (!on) continue;
+        lv_draw_rect_dsc_t r;
+        lv_draw_rect_dsc_init(&r);
+        r.radius = LV_RADIUS_CIRCLE;
+        r.bg_color = en_dot_color(p);
+        for (int k = 0; k < EN_DOTS; k++) {
+            lv_point_t q = en_point(p, en_dot_t(p, k));
+            lv_area_t a = { c.x1 + q.x - EN_DOT_R, c.y1 + q.y - EN_DOT_R, c.x1 + q.x + EN_DOT_R, c.y1 + q.y + EN_DOT_R };
+            lv_draw_rect(layer, &r, &a);
+        }
+    }
+}
+
+static void en_tick_cb(lv_timer_t *t)
+{
+    for (int p = 0; p < EN_PATHS; p++) {
+        if (s_en_w[p] < EN_MIN_W || !en_path_shown(p)) continue;
+        /* one trip takes 4 s at a trickle and 1 s at 5 kW or more */
+        float speed = 0.25f + 0.75f * (float)LV_MIN(s_en_w[p], 5000) / 5000.0f;
+        en_invalidate_dots(p);
+        s_en_phase[p] += speed * EN_TICK_MS / 1000.0f;
+        if (s_en_phase[p] >= 1.0f) s_en_phase[p] -= 1.0f;
+        en_invalidate_dots(p);
+    }
+}
+
+/* the timer runs only while the flow page is on screen */
+static void en_timer_update(void)
+{
+    bool run = !lv_obj_is_hidden(s_enview) && s_en_page == UI_EN_FLOW;
+    if (run && !s_en_timer) s_en_timer = lv_timer_create(en_tick_cb, EN_TICK_MS, NULL);
+    else if (!run && s_en_timer) { lv_timer_delete(s_en_timer); s_en_timer = NULL; }
+}
+
+/* Where the power goes, as Home Assistant's energy page works it out: solar feeds the house
+ * first, then the battery, the rest goes to the grid; the battery feeds the house before the
+ * grid does; what charges the battery beyond solar comes from the grid. */
+static void en_split(const ui_energy_t *e, int w[EN_PATHS])
+{
+    int s = e->has_solar ? LV_MAX(e->solar, 0) : 0, b = e->has_battery ? e->battery : 0, h = LV_MAX(e->home, 0);
+    int s2h = LV_MIN(s, h), rest = s - s2h;
+    int s2b = b < 0 ? LV_MIN(rest, -b) : 0;
+    int b2h = b > 0 ? LV_MIN(b, h - s2h) : 0;
+    w[0] = s2h;
+    w[1] = rest - s2b;
+    w[2] = LV_MAX(0, h - s2h - b2h);
+    w[3] = s2b;
+    w[4] = b2h;
+    w[5] = b < 0 ? -b - s2b : 0;
+}
+
+void ui_format_power(int w, char *num, size_t n, const char **unit)
+{
+    int a = LV_ABS(w);
+    const char *sign = w < 0 ? "-" : "";
+    if (a < 1000) { lv_snprintf(num, n, "%s%d", sign, a); *unit = "W"; return; }
+    if (a < 10000) lv_snprintf(num, n, "%s%d.%02d", sign, a / 1000, (a % 1000 + 5) / 10 % 100);
+    else lv_snprintf(num, n, "%s%d.%d", sign, a / 1000, (a % 1000 + 50) / 100 % 10);
+    *unit = "kW";
+}
+
+static void power_text(int w, char *buf, size_t n)
+{
+    char num[16];
+    const char *unit;
+    ui_format_power(w, num, sizeof num, &unit);
+    lv_snprintf(buf, n, "%s %s", num, unit);
+}
+
+static void energy_text(int wh, char *buf, size_t n)   /* "6.0 kWh" */
+{
+    wh = LV_MAX(wh, 0);
+    lv_snprintf(buf, n, "%d.%d kWh", wh / 1000, (wh % 1000 + 50) / 100 % 10);
+}
+
+/* ---- the Now and Today pages: a number, a line, three rows, and a ring of stripes coloured by
+ * where the energy came from (solar, the battery, the grid) */
+#define EN_ROWS 3
+#define EN_ROW_W 184                          /* inside the ring */
+
+typedef struct {
+    lv_obj_t *box, *title, *value, *unit, *sub, *key[EN_ROWS], *val[EN_ROWS];
+} en_page_t;
+
+static en_page_t s_en_pg[2];                  /* UI_EN_NOW, UI_EN_TODAY */
+static lv_obj_t *s_en_ring;
+static lv_point_t s_er_in[DIAL_TICKS], s_er_out[DIAL_TICKS];
+static uint8_t s_er_src[DIAL_TICKS];          /* 0 none, 1 solar, 2 battery, 3 grid */
+
+static lv_color_t en_src_color(uint8_t src)
+{
+    return src == 1 ? COLOR_ACCENT : src == 2 ? COLOR_MUTED : src == 3 ? COLOR_TEXT : COLOR_OFF;
+}
+
+static void en_ring_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(s_en_ring, &c);
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.width = DIAL_W;
+    d.round_start = d.round_end = 1;
+    for (int i = 0; i < DIAL_TICKS; i++) {
+        d.color = en_src_color(s_er_src[i]);
+        d.p1.x = c.x1 + s_er_in[i].x;  d.p1.y = c.y1 + s_er_in[i].y;
+        d.p2.x = c.x1 + s_er_out[i].x; d.p2.y = c.y1 + s_er_out[i].y;
+        lv_draw_line(layer, &d);
+    }
+}
+
+/* the stripes in shares of total: solar first, then the battery, then the grid */
+static void en_ring_set(int solar, int batt, int grid)
+{
+    int total = solar + batt + grid, n[3] = { 0, 0, 0 };
+    if (total > 0) {
+        n[0] = (solar * DIAL_TICKS + total / 2) / total;
+        n[1] = LV_MIN(DIAL_TICKS - n[0], (batt * DIAL_TICKS + total / 2) / total);
+        n[2] = DIAL_TICKS - n[0] - n[1];
+    }
+    lv_area_t c;
+    lv_obj_get_coords(s_en_ring, &c);
+    for (int i = 0; i < DIAL_TICKS; i++) {
+        uint8_t src = i < n[0] ? 1 : i < n[0] + n[1] ? 2 : i < n[0] + n[1] + n[2] ? 3 : 0;
+        if (src == s_er_src[i]) continue;
+        s_er_src[i] = src;
+        const int pad = DIAL_W / 2 + 2;
+        lv_area_t a = { c.x1 + LV_MIN(s_er_in[i].x, s_er_out[i].x) - pad, c.y1 + LV_MIN(s_er_in[i].y, s_er_out[i].y) - pad,
+                        c.x1 + LV_MAX(s_er_in[i].x, s_er_out[i].x) + pad, c.y1 + LV_MAX(s_er_in[i].y, s_er_out[i].y) + pad };
+        lv_obj_invalidate_area(s_en_ring, &a);
+    }
+}
+
+static void en_page_create(en_page_t *pg, const char *title)
+{
+    pg->box = container(s_enview);
+    lv_obj_set_size(pg->box, LV_PCT(100), LV_PCT(100));
+    pg->title = caps_label(pg->box, -104, 140);
+    set_caps(pg->title, title);
+    number_row(pg->box, -54, &pg->value, &pg->unit);
+    pg->sub = dots_label(pg->box, &jost_16, COLOR_ACCENT, -2, 220);
+    for (int i = 0; i < EN_ROWS; i++) {
+        lv_obj_t *row = container(pg->box);
+        lv_obj_set_size(row, EN_ROW_W, 24);
+        lv_obj_align(row, LV_ALIGN_CENTER, 0, 32 + i * ROW_STEP);
+        pg->key[i] = dots_label(row, &jost_16, COLOR_MUTED, 0, EN_ROW_W / 2 - 4);
+        lv_obj_set_style_text_align(pg->key[i], LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_align(pg->key[i], LV_ALIGN_LEFT_MID, 0, 0);
+        pg->val[i] = dots_label(row, &jost_16, COLOR_TEXT, 0, EN_ROW_W / 2 + 20);
+        lv_obj_set_style_text_align(pg->val[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_align(pg->val[i], LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+}
+
+static void en_row(en_page_t *pg, int i, const char *key, const char *val)
+{
+    set_text(pg->key[i], key);
+    set_text(pg->val[i], val);
+}
+
+static void energy_create(lv_obj_t *parent)
+{
+    s_enview = container(parent);
+    lv_obj_set_size(s_enview, LV_PCT(100), LV_PCT(100));
+
+    s_en_flow = container(s_enview);
+    lv_obj_set_size(s_en_flow, 360, 360);
+    lv_obj_center(s_en_flow);
+    lv_obj_add_event_cb(s_en_flow, en_flow_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    static const char *const icon[N_COUNT] = { ICON_SOLAR, ICON_METER, ICON_HOME, ICON_BATTERY_V };
+    static const uint32_t border[N_COUNT] = { 0x5FD4CC, 0xF5F1EC, 0xF5F1EC, 0x9C978F };
+    for (int n = 0; n < N_COUNT; n++) {
+        lv_obj_t *o = container(s_en_flow);
+        lv_obj_set_size(o, EN_NODE, EN_NODE);
+        lv_obj_set_pos(o, EN_NODE_AT[n].x - EN_NODE / 2, EN_NODE_AT[n].y - EN_NODE / 2);
+        lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(o, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(o, 2, 0);
+        lv_obj_set_style_border_color(o, lv_color_hex(border[n]), 0);
+        lv_obj_t *ic = label(o, &icons_26, lv_color_hex(border[n]), -10);
+        lv_label_set_text(ic, icon[n]);
+        s_en_val[n] = label(o, &jost_14, COLOR_TEXT, 16);
+        s_en_node[n] = o;
+    }
+
+    s_en_ring = container(s_enview);
+    lv_obj_set_size(s_en_ring, 2 * DIAL_R_OUT + DIAL_W + 4, 2 * DIAL_R_OUT + DIAL_W + 4);
+    lv_obj_center(s_en_ring);
+    lv_obj_add_event_cb(s_en_ring, en_ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    const float cx = (2 * DIAL_R_OUT + DIAL_W + 4) / 2.0f;
+    for (int i = 0; i < DIAL_TICKS; i++) {
+        float a = (DIAL_START + (float)DIAL_SPAN * i / (DIAL_TICKS - 1)) * (float)M_PI / 180.0f;
+        s_er_in[i]  = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_IN * cosf(a)),  (int32_t)lroundf(cx + DIAL_R_IN * sinf(a)) };
+        s_er_out[i] = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_OUT * cosf(a)), (int32_t)lroundf(cx + DIAL_R_OUT * sinf(a)) };
+    }
+    en_page_create(&s_en_pg[0], "Now");
+    en_page_create(&s_en_pg[1], "Today");
+    lv_obj_set_hidden(s_enview, true);
+    lv_obj_set_hidden(s_en_ring, true);
+    lv_obj_set_hidden(s_en_pg[0].box, true);
+    lv_obj_set_hidden(s_en_pg[1].box, true);
+}
+
+static void en_pages_update(void)
+{
+    const ui_energy_t *e = &s_en;
+    char buf[40], num[16];
+    const char *unit;
+    int w[EN_PATHS];
+    en_split(e, w);
+
+    /* flow */
+    for (int p = 0; p < EN_PATHS; p++) {
+        bool was = s_en_w[p] >= EN_MIN_W, is = w[p] >= EN_MIN_W;
+        s_en_w[p] = w[p];
+        if (was != is) lv_obj_invalidate(s_en_flow);   /* a line changes colour */
+    }
+    lv_obj_set_hidden(s_en_node[N_SOLAR], !e->has_solar);
+    lv_obj_set_hidden(s_en_node[N_BATT], !e->has_battery);
+    power_text(e->solar, buf, sizeof buf);   set_text(s_en_val[N_SOLAR], buf);
+    power_text(LV_ABS(e->grid), buf, sizeof buf); set_text(s_en_val[N_GRID], buf);
+    set_color(s_en_val[N_GRID], e->grid < 0 ? COLOR_ACCENT : COLOR_TEXT);   /* going out */
+    power_text(e->home, buf, sizeof buf);    set_text(s_en_val[N_HOME], buf);
+    power_text(LV_ABS(e->battery), buf, sizeof buf); set_text(s_en_val[N_BATT], buf);
+
+    /* now */
+    en_page_t *pg = &s_en_pg[0];
+    ui_format_power(e->home, num, sizeof num, &unit);
+    set_text(pg->value, num);
+    set_text(pg->unit, unit);
+    int own = e->home > 0 ? (w[0] + w[4]) * 100 / e->home : 0;
+    if (e->has_solar || e->has_battery) lv_snprintf(buf, sizeof buf, "%d%% own power", LV_MIN(own, 100));
+    else buf[0] = 0;
+    set_text(pg->sub, buf);
+    int r = 0;
+    if (e->has_solar) { power_text(e->solar, buf, sizeof buf); en_row(pg, r++, "Solar", buf); }
+    power_text(LV_ABS(e->grid), buf, sizeof buf);
+    strncat(buf, e->grid < 0 ? " out" : " in", sizeof buf - strlen(buf) - 1);
+    en_row(pg, r++, "Grid", buf);
+    if (e->has_battery) {
+        power_text(LV_ABS(e->battery), buf, sizeof buf);
+        strncat(buf, e->battery < 0 ? " in" : " out", sizeof buf - strlen(buf) - 1);
+        en_row(pg, r++, "Battery", buf);
+    }
+    while (r < EN_ROWS) en_row(pg, r++, "", "");
+
+    /* today */
+    pg = &s_en_pg[1];
+    int self = LV_MAX(0, e->day_solar - e->day_out);   /* solar the house used itself */
+    int used = e->day_home > 0 ? e->day_home : self + e->day_in;
+    energy_text(used, buf, sizeof buf);
+    char *sp = strchr(buf, ' ');
+    if (sp) *sp = 0;
+    set_text(pg->value, e->has_day ? buf : "-");
+    set_text(pg->unit, "kWh");
+    if (e->has_day && used > 0 && e->has_solar) lv_snprintf(buf, sizeof buf, "%d%% own power", LV_MIN(self * 100 / used, 100));
+    else buf[0] = 0;
+    set_text(pg->sub, buf);
+    r = 0;
+    energy_text(e->day_in, buf, sizeof buf);  en_row(pg, r++, "From grid", buf);
+    energy_text(e->day_out, buf, sizeof buf); en_row(pg, r++, "To grid", buf);
+    if (e->has_solar) { energy_text(e->day_solar, buf, sizeof buf); en_row(pg, r++, "Solar", buf); }
+    while (r < EN_ROWS) en_row(pg, r++, "", "");
+
+    if (s_en_page == UI_EN_NOW) en_ring_set(w[0], w[4], w[2]);
+    else if (s_en_page == UI_EN_TODAY) en_ring_set(e->has_day ? self : 0, 0, e->has_day ? e->day_in : 0);
+}
+
+void ui_set_energy(const ui_energy_t *e)
+{
+    s_en = *e;
+    en_pages_update();
+}
+
+void ui_show_energy(int page)
+{
+    s_en_page = LV_CLAMP(0, page, UI_EN_PAGES - 1);
+    lv_obj_set_hidden(s_en_flow, s_en_page != UI_EN_FLOW);
+    lv_obj_set_hidden(s_en_ring, s_en_page == UI_EN_FLOW);
+    lv_obj_set_hidden(s_en_pg[0].box, s_en_page != UI_EN_NOW);
+    lv_obj_set_hidden(s_en_pg[1].box, s_en_page != UI_EN_TODAY);
+    if (lv_obj_is_hidden(s_enview)) show_view(s_enview);
+    en_pages_update();
+    en_timer_update();
+}
 
 /* ------------------------------------------------------------ radial menu ----
  * Opened by a long press anywhere on home or the dial. While the same finger stays down, the
@@ -777,6 +1182,7 @@ static const char *icon_text(uint8_t icon)
     case UI_ICON_CLIMATE:  return ICON_THERMO;
     case UI_ICON_NUMBER:   return ICON_TUNE;
     case UI_ICON_SETTINGS: return ICON_SETTINGS;
+    case UI_ICON_ENERGY:   return ICON_BOLT;
     default:               return ICON_HOME;
     }
 }
@@ -853,7 +1259,7 @@ static lv_timer_t *s_status_timer;
 static void info_update(void)
 {
     bool status = lv_label_get_text(s_status)[0] != 0;
-    lv_obj_set_hidden(s_info, status || !lv_obj_is_hidden(s_covview));
+    lv_obj_set_hidden(s_info, status || !lv_obj_is_hidden(s_covview) || !lv_obj_is_hidden(s_enview));
     lv_obj_set_hidden(s_c_pills, status);
 }
 
@@ -991,6 +1397,7 @@ ui_view_t ui_view(void)
     if (lv_screen_active() != s_main_scr) return UI_VIEW_OTHER;
     if (s_menu) return UI_VIEW_MENU;
     if (!lv_obj_is_hidden(s_dialview)) return UI_VIEW_DIAL;
+    if (!lv_obj_is_hidden(s_enview)) return UI_VIEW_ENERGY;
     return lv_obj_is_hidden(s_covview) ? UI_VIEW_HOME : UI_VIEW_COVERS;
 }
 
@@ -1021,6 +1428,7 @@ void ui_create(const ui_cb_t *cb)
     s_d_state = dots_label(s_dialview, &jost_16, COLOR_ACCENT, 58, 220);
     lv_obj_set_hidden(s_dialview, true);
     covers_create(s_body);
+    energy_create(s_body);
 
     status_create(s_body);
 

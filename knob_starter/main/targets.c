@@ -9,6 +9,11 @@ static char s_rooms[ROOMS_MAX][ROOM_NAME_MAX + 1];
 static int s_room_count;
 static char s_preset_name[PRESETS_MAX][PRESET_NAME_MAX + 1];
 static int s_preset_count;            /* 0: none from HA, the built-in Open and Closed */
+static int s_energy[EN_COUNT];
+static uint16_t s_energy_has;         /* bit per energy_key_t */
+static const char *const ENERGY_KEY[EN_COUNT] = {
+    "grid", "solar", "battery", "home", "day_in", "day_out", "day_solar", "day_home",
+};
 
 #define ROOM_DEFAULT "Home"
 
@@ -74,6 +79,10 @@ void targets_demo(void)
         strcpy(s_preset_name[k], names[k]);
         for (int c = 0; c < 3; c++) s_t[1 + c].preset[k] = pos[c][k];
     }
+    static const int en[EN_COUNT] = { -3000, 21000, -5000, 0, 32, 21, 60, 0 };   /* tenths */
+    memcpy(s_energy, en, sizeof s_energy);
+    s_energy_has = (1u << EN_GRID) | (1u << EN_SOLAR) | (1u << EN_BATTERY)
+                 | (1u << EN_DAY_IN) | (1u << EN_DAY_OUT) | (1u << EN_DAY_SOLAR);
     target_t *h = &s_t[4];
     strcpy(h->unit, "°");
     h->min = 70; h->max = 300; h->step = 5;
@@ -123,6 +132,15 @@ int target_preset_pos(const target_t *t, int k)
     if (!s_preset_count) return k == 0 ? 100 : k == 1 ? 0 : -1;
     return k >= 0 && k < s_preset_count ? t->preset[k] : -1;
 }
+
+bool targets_energy(energy_key_t k, int *tenths)
+{
+    if (k >= EN_COUNT || !(s_energy_has & (1u << k))) return false;
+    *tenths = s_energy[k];
+    return true;
+}
+
+bool targets_has_energy(void) { return s_energy_has & (1u << EN_GRID); }
 
 bool targets_from_ha(void) { return s_from_ha; }
 int targets_count(void) { return s_count; }
@@ -240,6 +258,7 @@ tgt_change_t targets_apply(const char *line, int *slot)
         s_count = n;
         s_from_ha = true;
         s_preset_count = 0;
+        s_energy_has = 0;
         if (n == 0) targets_demo();            /* nothing picked in Home Assistant yet */
         else rooms_rebuild();
         return TGT_LIST;
@@ -328,6 +347,18 @@ tgt_change_t targets_apply(const char *line, int *slot)
         }
         *slot = i;
         return TGT_DEF;
+    }
+    case 'E': {
+        char key[12];
+        int v;
+        word(&p, key, sizeof key);
+        for (int k = 0; k < EN_COUNT; k++) {
+            if (strcmp(key, ENERGY_KEY[k])) continue;
+            if (parse_tenths(&p, &v)) { s_energy[k] = v; s_energy_has |= (uint16_t)(1u << k); }
+            else s_energy_has &= (uint16_t)~(1u << k);
+            return TGT_ENERGY;
+        }
+        return TGT_NONE;
     }
     default:
         return TGT_NONE;

@@ -211,6 +211,12 @@ static ha_dev_t s_ha[] = {
 static const char *const s_ha_presets[] = { "Open", "Default", "Closed" };
 #define HA_PRESETS ((int)(sizeof s_ha_presets / sizeof s_ha_presets[0]))
 
+/* The house's energy: solar drifts, the house's use steps now and then, the battery soaks up
+ * part of what is left and the grid takes the rest. Sent every 5 s, like the blueprint. */
+static int s_en_solar = 2100, s_en_home = 1300, s_en_drift = 37;
+static int s_en_day_in = 3200, s_en_day_out = 2100, s_en_day_solar = 6000;   /* Wh */
+static uint32_t s_en_ms;
+
 static bool s_ha_up, s_ha_paired;
 static uint32_t s_ha_tick, s_ha_warm;
 
@@ -249,6 +255,34 @@ static void ha_state(int i)
     }
 }
 
+static void ha_energy(void)
+{
+    char m[40];
+    int batt = s_en_solar > s_en_home ? -LV_MIN((s_en_solar - s_en_home) * 2 / 3, 1500) : LV_MIN(s_en_home - s_en_solar, 800);
+    int grid = s_en_home - s_en_solar - batt;
+    lv_snprintf(m, sizeof m, "E grid %d", grid);          ha_send(m);
+    lv_snprintf(m, sizeof m, "E solar %d", s_en_solar);   ha_send(m);
+    lv_snprintf(m, sizeof m, "E battery %d", batt);       ha_send(m);
+    lv_snprintf(m, sizeof m, "E home %d", s_en_home);     ha_send(m);
+    char v[16];
+    tenths(v, sizeof v, s_en_day_in / 100);  lv_snprintf(m, sizeof m, "E day_in %s", v);    ha_send(m);
+    tenths(v, sizeof v, s_en_day_out / 100); lv_snprintf(m, sizeof m, "E day_out %s", v);   ha_send(m);
+    tenths(v, sizeof v, s_en_day_solar / 100); lv_snprintf(m, sizeof m, "E day_solar %s", v); ha_send(m);
+}
+
+static void energy_sim(void)
+{
+    if (s_now - s_en_ms < 5000) return;
+    s_en_ms = s_now;
+    s_en_solar += s_en_drift * 5;
+    if (s_en_solar > 3600 || s_en_solar < 300) s_en_drift = -s_en_drift;
+    s_en_home = s_en_home > 2000 ? 900 : s_en_home + 230;     /* a kettle, now and then */
+    s_en_day_solar += s_en_solar * 5 / 3600;
+    int net = s_en_home - s_en_solar;
+    if (net > 0) s_en_day_in += net * 5 / 3600 + 1; else s_en_day_out += -net * 5 / 3600 / 3;
+    if (s_ha_up) ha_energy();
+}
+
 static void ha_handle(const char *cmd)
 {
     if (lv_strncmp(cmd, "sync", 4) == 0) {
@@ -271,6 +305,7 @@ static void ha_handle(const char *cmd)
             }
             ha_state(i);
         }
+        ha_energy();
     } else if (lv_strncmp(cmd, "set ", 4) == 0) {
         /* "set <slot> <value>": parse with the knob's own parser via a fake S line */
         int slot = -1;
@@ -377,6 +412,7 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     usb_sim();
     net_sim();
     ha_sim();
+    energy_sim();
     s_tick_ms += dt;
     app_tick();
     s_cyc_n = 0;

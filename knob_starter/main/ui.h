@@ -6,11 +6,12 @@
  * and greys; Jost (geometric, light weights for numbers). No gesture hints on screen. */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* Menu items: the devices of a room and Settings. */
 typedef enum { UI_ICON_LIGHT, UI_ICON_COVER, UI_ICON_FAN, UI_ICON_MEDIA, UI_ICON_CLIMATE,
-               UI_ICON_NUMBER, UI_ICON_OTHER, UI_ICON_SETTINGS } ui_icon_t;
+               UI_ICON_NUMBER, UI_ICON_OTHER, UI_ICON_ENERGY, UI_ICON_SETTINGS } ui_icon_t;
 #define UI_MENU_MAX      8
 #define UI_MENU_SETTINGS (-2)       /* id of the Settings item: ui.c opens the settings itself */
 
@@ -51,7 +52,7 @@ void ui_show_home(void);
 void ui_set_room(const ui_room_t *r);   /* also while hidden: it shows when switched to */
 
 /* What has the user's attention: the knob and a tap act on HOME or DIAL only. */
-typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_COVERS, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;
+typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_COVERS, UI_VIEW_ENERGY, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;
 ui_view_t ui_view(void);
 /* The screen woke up: close the menu and settings (setup and USB drive stay), show home. */
 void ui_wake(void);
@@ -85,6 +86,25 @@ void ui_covers_set(const char *const *names, int rings, int sel);
 void ui_covers_ring(int k, int actual, int goal);
 void ui_covers_text(const char *name, const char *big, const char *value, const char *state);
 void ui_covers_presets(const char *const *names, int count, int current);
+
+/* ----------------------------------------------------------- energy ----
+ * The house's energy on three pages, the knob turns between them:
+ *   UI_EN_FLOW   power now between the grid, solar, the battery and the house, like Home
+ *                Assistant's energy page: dots run along the lines the way the power goes,
+ *                faster the more there is
+ *   UI_EN_NOW    what the house uses now; the ring shows where it comes from
+ *   UI_EN_TODAY  what it used today; the ring shows how much of that it made itself
+ * Power in W (grid > 0: from the grid; battery > 0: discharging), energy in Wh. */
+typedef enum { UI_EN_FLOW, UI_EN_NOW, UI_EN_TODAY, UI_EN_PAGES } ui_en_page_t;
+typedef struct {
+    bool has_solar, has_battery, has_day;
+    int grid, solar, battery, home;
+    int day_in, day_out, day_solar, day_home;
+} ui_energy_t;
+void ui_show_energy(int page);
+void ui_set_energy(const ui_energy_t *e);
+/* "640 W", "1.24 kW", "12.5 kW"; num and unit apart for the big number */
+void ui_format_power(int w, char *num, size_t n, const char **unit);
 
 /* ------------------------------------------------------------- menu ----
  * Called from on_menu (the long press). The item under the finger is lit; lifting on a

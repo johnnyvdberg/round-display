@@ -59,6 +59,105 @@ blueprint:
           position: 0
       selector:
         object: {}
+    energy:
+      name: Energy
+      description: >-
+        Optional. With a grid power sensor the knob gets an Energy item in its menu: the power
+        flowing between the grid, solar, the battery and the house, what the house uses now and
+        what it used today. Updated every 10 seconds. Power in W or kW, energy in Wh or kWh.
+      collapsed: true
+      input:
+        grid_power:
+          name: Grid power
+          description: >-
+            From the grid positive, to the grid negative (see the switch below).
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: power
+        grid_power_invert:
+          name: Grid power is positive when sending to the grid
+          default: false
+          selector:
+            boolean: {}
+        solar_power:
+          name: Solar power
+          description: >-
+            What the panels make now.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: power
+        battery_power:
+          name: Battery power
+          description: >-
+            Discharging positive, charging negative (see the switch below).
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: power
+        battery_power_invert:
+          name: Battery power is positive when charging
+          default: false
+          selector:
+            boolean: {}
+        home_power:
+          name: House power
+          description: >-
+            What the house uses now. Leave empty to have the knob work it out.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: power
+        grid_in_today:
+          name: From the grid today
+          description: >-
+            A meter that starts at 0 each day, such as a daily utility meter.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: energy
+        grid_out_today:
+          name: To the grid today
+          description: >-
+            A daily meter, like the one above.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: energy
+        solar_today:
+          name: Solar today
+          description: >-
+            A daily meter, like the ones above.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: energy
+        home_today:
+          name: House today
+          description: >-
+            Optional; without it the knob adds up the three above.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: energy
+
 
 mode: queued
 max: 50
@@ -68,6 +167,17 @@ variables:
   targets: !input targets
   cover_presets: !input cover_presets
   presets: "{{ (cover_presets if cover_presets is list else [])[:6] }}"
+  energy_in:
+    grid: !input grid_power
+    solar: !input solar_power
+    battery: !input battery_power
+    home: !input home_power
+    day_in: !input grid_in_today
+    day_out: !input grid_out_today
+    day_solar: !input solar_today
+    day_home: !input home_today
+  grid_invert: !input grid_power_invert
+  battery_invert: !input battery_power_invert
   knob_id: !input knob_id
   proxy: !input proxy
   send_action: "esphome.{{ proxy | trim | lower | replace('-', '_') }}_{{ knob_id | trim }}_send"
@@ -81,8 +191,14 @@ trigger:
   - platform: state
     entity_id: !input targets
     id: state
+  - platform: time_pattern
+    seconds: "/10"
+    id: energy
 
 action:
+  - if: "{{ trigger.id == 'energy' and not energy_in.grid }}"
+    then:
+      - stop: No energy sensors
   - variables:
       words: >-
         {{ (trigger.event.data.payload | default('') | string).split(' ')
@@ -213,3 +329,30 @@ action:
                   then:
                     - action: "{{ send_action }}"
                       data: { msg: "C {{ i }} {{ cur }}" }
+
+  # ---- the house's energy: when the knob connects, and every 10 s ----
+  - if: "{{ energy_in.grid and (verb == 'sync' or trigger.id == 'energy') }}"
+    then:
+      - variables:
+          energy: >-
+            {%- set ns = namespace(out=[]) -%}
+            {%- for key, e in energy_in.items() if e -%}
+              {%- set v = states(e) | float(none) -%}
+              {%- set u = state_attr(e, 'unit_of_measurement') or '' -%}
+              {%- if v is none -%}
+                {%- set v = '-' -%}
+              {%- elif key.startswith('day_') -%}
+                {%- set v = (v / 1000 if u == 'Wh' else v * 1000 if u == 'MWh' else v) | round(1) -%}
+              {%- else -%}
+                {%- set v = v * 1000 if u == 'kW' else v -%}
+                {%- set v = -v if (key == 'grid' and grid_invert) or (key == 'battery' and battery_invert) else v -%}
+                {%- set v = v | round(0) | int -%}
+              {%- endif -%}
+              {%- set ns.out = ns.out + ['E ' ~ key ~ ' ' ~ v] -%}
+            {%- endfor -%}
+            {{ ns.out }}
+      - repeat:
+          for_each: "{{ energy }}"
+          sequence:
+            - action: "{{ send_action }}"
+              data: { msg: "{{ repeat.item }}" }

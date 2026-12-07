@@ -14,6 +14,10 @@
  *   N <k> <name>                                cover preset k is called <name> ("Default")
  *   P <slot> <pos> <pos> ...                    a cover's position (0-100) for each preset,
  *                                               "-" = this one stays where it is
+ *   E <key> <value>                             the house's energy ("-" = unknown): power now in
+ *                                               W, grid (+ from the grid, - to it), solar,
+ *                                               battery (+ discharging), home; today in kWh,
+ *                                               day_in, day_out (grid), day_solar, day_home
  *
  *   D 0 0 100 1 % Living room Lamp
  *   R 0 light Living room
@@ -63,7 +67,11 @@ typedef struct {
     int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */
 } target_t;
 
-typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE } tgt_change_t;   /* R, N, P lines: TGT_DEF */
+typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY } tgt_change_t;   /* R, N, P: TGT_DEF */
+
+typedef enum { EN_GRID, EN_SOLAR, EN_BATTERY, EN_HOME,            /* W */
+               EN_DAY_IN, EN_DAY_OUT, EN_DAY_SOLAR, EN_DAY_HOME,  /* kWh */
+               EN_COUNT } energy_key_t;
 
 void         targets_demo(void);
 bool         targets_from_ha(void);     /* false while the demo device is shown */
@@ -76,6 +84,10 @@ const char  *targets_room_name(int room);
 int          targets_preset_count(void);
 const char  *targets_preset_name(int k);
 int          target_preset_pos(const target_t *t, int k);   /* 0-100, -1 = stays */
+
+/* The house's energy, in tenths of W or kWh. False if Home Assistant hasn't sent it. */
+bool         targets_energy(energy_key_t k, int *tenths);
+bool         targets_has_energy(void);  /* grid power known: the energy screens make sense */
 
 /* Apply one line from Home Assistant. Returns what changed; *slot is the device it was about. */
 tgt_change_t targets_apply(const char *line, int *slot);

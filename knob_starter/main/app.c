@@ -17,6 +17,7 @@
 #define REQ_NONE  (-1)
 #define REQ_TAP   1000           /* else: a slot to open */
 #define REQ_RING  2000           /* + k: a tap on curtain ring k */
+#define REQ_ENERGY (-3)          /* also the Energy menu item's id */
 
 static int s_room;               /* room on the home screen */
 static int s_sel;                /* device on the dial */
@@ -35,6 +36,7 @@ static int s_preset = -1;                /* index in s_order last chosen by turn
 static int8_t s_goal[TARGETS_MAX];       /* position (0-100) a cover was sent to, -1 = none */
 static uint32_t s_goal_pending;          /* slots whose goal is still to be sent */
 static uint32_t s_goal_ms, s_demo_goal_ms;
+static int s_en_page;                    /* energy page (ui_en_page_t) */
 
 static void open_covers(int room, int ring);
 static void covers_collect(void);
@@ -532,6 +534,40 @@ void app_home(void)
     if (plat_lock()) { ui_wake(); plat_unlock(); }
 }
 
+/* -------------------------------------------------------------- energy ---- */
+static void energy_get(ui_energy_t *e)
+{
+    int v[EN_COUNT];
+    bool has[EN_COUNT];
+    for (int k = 0; k < EN_COUNT; k++) { v[k] = 0; has[k] = targets_energy((energy_key_t)k, &v[k]); }
+    memset(e, 0, sizeof *e);
+    e->has_solar = has[EN_SOLAR] || has[EN_DAY_SOLAR];
+    e->has_battery = has[EN_BATTERY];
+    e->has_day = has[EN_DAY_IN] || has[EN_DAY_HOME];
+    e->grid = v[EN_GRID] / 10;
+    e->solar = MAX2(v[EN_SOLAR], 0) / 10;
+    e->battery = v[EN_BATTERY] / 10;
+    e->home = has[EN_HOME] ? v[EN_HOME] / 10 : MAX2(0, e->grid + e->solar + e->battery);
+    e->day_in = v[EN_DAY_IN] * 100;              /* tenths of kWh -> Wh */
+    e->day_out = v[EN_DAY_OUT] * 100;
+    e->day_solar = v[EN_DAY_SOLAR] * 100;
+    e->day_home = v[EN_DAY_HOME] * 100;
+}
+
+static void energy_refresh(void)
+{
+    ui_energy_t e;
+    energy_get(&e);
+    if (plat_lock()) { ui_set_energy(&e); plat_unlock(); }
+}
+
+static void open_energy(void)
+{
+    flush_send();
+    energy_refresh();
+    if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
+}
+
 /* ------------------------------------------------------------------ knob ---- */
 void app_knob(int delta, uint32_t dt_ms)
 {
@@ -546,6 +582,18 @@ void app_knob(int delta, uint32_t dt_ms)
         s_room = (s_room + (delta > 0 ? 1 : n - 1)) % n;
         plat_haptic(PLAT_TICK);
         show_home();
+        return;
+    }
+    if (v == UI_VIEW_ENERGY) {                            /* through the pages, no wrap */
+        int next = s_en_page + (delta > 0 ? 1 : -1);
+        if (next < 0 || next >= UI_EN_PAGES) {
+            if (!s_at_limit) { s_at_limit = true; plat_haptic(PLAT_LIMIT); }
+            return;
+        }
+        s_at_limit = false;
+        s_en_page = next;
+        plat_haptic(PLAT_TICK);
+        if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
         return;
     }
     if (v == UI_VIEW_COVERS && s_ring < 0) { covers_step(delta); return; }
@@ -589,7 +637,8 @@ void app_on_menu(void)
 {
     static ui_menu_item_t items[UI_MENU_MAX];
     int count = 0;                           /* s_room: the dial's device is in it too */
-    for (int i = 0; i < targets_count() && count < UI_MENU_MAX - 1; i++) {
+    int room_for = UI_MENU_MAX - 1 - targets_has_energy();   /* Energy keeps its place */
+    for (int i = 0; i < targets_count() && count < room_for; i++) {
         target_t *t = targets_get(i);
         if (t->room != s_room) continue;
         ui_menu_item_t *it = &items[count++];
@@ -605,6 +654,19 @@ void app_on_menu(void)
         char st[40];
         state_word(t, true, st, sizeof st);
         copy_utf8(it->state, st, sizeof it->state);
+    }
+    if (targets_has_energy() && count < UI_MENU_MAX - 1) {   /* last: next to Settings */
+        ui_menu_item_t *it = &items[count++];
+        ui_energy_t e;
+        const char *unit;
+        energy_get(&e);
+        memset(it, 0, sizeof *it);
+        it->id = REQ_ENERGY;
+        it->icon = UI_ICON_ENERGY;
+        copy_utf8(it->label, "Energy", sizeof it->label);
+        ui_format_power(e.home, it->value, sizeof it->value, &unit);
+        snprintf(it->unit, sizeof it->unit, " %s", unit);
+        copy_utf8(it->state, e.grid < 0 ? "to the grid" : "from the grid", sizeof it->state);
     }
     plat_haptic(PLAT_SELECT);
     ui_menu_show(items, count);
@@ -662,6 +724,7 @@ static void handle_request(void)
     if (req == REQ_NONE) return;
     s_req = REQ_NONE;
     ui_view_t v = view();
+    if (req == REQ_ENERGY) { s_at_limit = false; open_energy(); return; }
     if (req >= REQ_RING) {
         if (v != UI_VIEW_COVERS) return;
         plat_haptic(PLAT_SELECT);
@@ -670,7 +733,7 @@ static void handle_request(void)
     }
     if (req == REQ_TAP) {
         if (v == UI_VIEW_COVERS && s_ring >= 0) { plat_haptic(PLAT_SELECT); select_ring(-1); return; }
-        if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS) { flush_send(); show_home(); return; }
+        if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY) { flush_send(); show_home(); return; }
         int slot = v == UI_VIEW_HOME ? first_in_room(s_room) : -1;
         if (slot < 0) return;
         plat_haptic(PLAT_SELECT);
@@ -698,7 +761,7 @@ void app_tick(void)
 
     /* Under the display lock: the menu (LVGL task) reads the device list. */
     char line[LINK_LINE_MAX];
-    bool refresh = false, home_dirty = false, covers_dirty = false;
+    bool refresh = false, home_dirty = false, covers_dirty = false, energy_dirty = false;
     bool locked = plat_lock();
     while (link_recv(line, sizeof line)) {
         int slot;
@@ -729,11 +792,15 @@ void app_tick(void)
             show_actual(t);
             break;
         }
+        case TGT_ENERGY:
+            energy_dirty = true;
+            break;
         default:
             break;
         }
     }
     if (locked) plat_unlock();
+    if (energy_dirty && view() == UI_VIEW_ENERGY) energy_refresh();
     if (refresh) show_target();
     if (home_dirty) refresh_home();
     if (covers_dirty && view() == UI_VIEW_COVERS) {
