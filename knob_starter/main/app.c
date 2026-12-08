@@ -39,6 +39,9 @@ static int8_t s_goal[TARGETS_MAX];       /* where a cover or light was sent (0-1
 static uint32_t s_goal_pending;          /* slots whose goal is still to be sent */
 static uint32_t s_goal_ms, s_demo_goal_ms;
 static int s_en_page;                    /* energy page (ui_en_page_t) */
+static uint32_t s_energy_ms;             /* last "energy" request */
+static bool s_energy_ask;                /* ask Home Assistant for the energy at the next tick */
+#define ENERGY_EVERY_MS 10000            /* while an energy page is up */
 static uint8_t s_gdom = DOM_COVER;       /* what the group screen shows: DOM_COVER or DOM_LIGHT */
 
 /* Lights: the lights and scenes of s_room. The knob dims them all together, or (s_scenes_on,
@@ -497,17 +500,30 @@ static void covers_step(int delta)
     covers_refresh();
 }
 
-/* the presets chosen by turning go out a few at a time, as the link takes them */
+/* Goals go out as the link takes them; devices of one kind going to the same value share one
+ * message, "set 0,1,2 40" (one service call in Home Assistant, not one per light). */
 static void send_goals(void)
 {
-    for (int i = 0; i < targets_count() && s_goal_pending; i++) {
-        if (!(s_goal_pending & (1u << i))) continue;
-        target_t *t = targets_get(i);
-        char msg[32], v[16];
-        target_format(t, pct_index(t, s_goal[i]), false, v, sizeof v);
-        snprintf(msg, sizeof msg, "set %d %s", i, v);
+    while (s_goal_pending) {
+        int first = 0;
+        while (!(s_goal_pending & (1u << first))) first++;
+        target_t *t = targets_get(first);
+        char msg[LINK_LINE_MAX], v[16];
+        target_format(t, pct_index(t, s_goal[first]), false, v, sizeof v);
+        uint32_t sent = 0;
+        size_t n = (size_t)snprintf(msg, sizeof msg, "set ");
+        for (int i = first; i < targets_count() && n + 16 + strlen(v) < sizeof msg; i++) {
+            if (!(s_goal_pending & (1u << i))) continue;
+            target_t *o = targets_get(i);
+            char w[16];
+            target_format(o, pct_index(o, s_goal[i]), false, w, sizeof w);
+            if (o->dom != t->dom || strcmp(w, v)) continue;
+            n += (size_t)snprintf(msg + n, sizeof msg - n, sent ? ",%d" : "%d", i);
+            sent |= 1u << i;
+        }
+        snprintf(msg + n, sizeof msg - n, " %s", v);
         if (!link_send(msg)) return;
-        s_goal_pending &= ~(1u << i);
+        s_goal_pending &= ~sent;
         s_last_send_ms = plat_ms();
     }
 }
@@ -680,6 +696,7 @@ void app_init(void)
 void app_home(void)
 {
     s_req = REQ_NONE;
+    s_energy_ask = true;                     /* woken up: fresh numbers for the menu */
     flush_send();
     refresh_home();
     if (plat_lock()) { ui_wake(); plat_unlock(); }
@@ -740,6 +757,7 @@ static void energy_refresh(void)
 static void open_energy(void)
 {
     flush_send();
+    s_energy_ask = true;
     energy_refresh();
     s_en_page = energy_page();
     if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
@@ -989,7 +1007,9 @@ void app_tick(void)
         /* a turn made while offline is dropped: by the time the link is back it is stale,
          * and the device list may have changed */
         s_send_pending = false;
-        if (up) link_send("sync");           /* HA answers with the list and all states */
+        if (up) link_send("sync");           /* HA answers with the list, all states, the energy */
+        s_energy_ask = false;
+        s_energy_ms = now;
         show_link();
     }
 
@@ -1055,6 +1075,14 @@ void app_tick(void)
 
     if (s_send_pending && up && now - s_last_send_ms >= SEND_EVERY_MS && send_cmd()) s_send_pending = false;
     if (s_goal_pending && up && now - s_last_send_ms >= SEND_EVERY_MS) send_goals();
+    /* The house's energy only when someone may look: Home Assistant doesn't push it. */
+    if (up && targets_has_energy() && view() == UI_VIEW_ENERGY && now - s_energy_ms >= ENERGY_EVERY_MS)
+        s_energy_ask = true;
+    if (s_energy_ask && !targets_has_energy()) s_energy_ask = false;   /* none configured */
+    if (s_energy_ask && up && now - s_last_send_ms >= SEND_EVERY_MS && link_send("energy")) {
+        s_energy_ask = false;
+        s_energy_ms = s_last_send_ms = now;
+    }
     if (s_scene_send >= 0 && up && now - s_last_send_ms >= SEND_EVERY_MS) {
         char msg[24];
         snprintf(msg, sizeof msg, "set %d 1", s_scene_send);

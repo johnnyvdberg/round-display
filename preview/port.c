@@ -229,39 +229,66 @@ static uint32_t s_en_ms;
 static bool s_ha_up, s_ha_paired;
 static uint32_t s_ha_tick, s_ha_warm;
 
-typedef struct { char text[LINK_LINE_MAX]; uint32_t due; } msg_t;
-static msg_t s_rx[128], s_out[8];           /* rx: HA -> knob, tx: knob -> HA */
+/* HA -> knob: writes of up to 240 bytes, lines packed with '\n' like the blueprint does; each
+ * write takes ~40 ms. knob -> HA: one line per notification. */
+#define HA_WRITE_MAX 240
+typedef struct { char text[HA_WRITE_MAX + 1]; uint32_t due; } msg_t;
+static msg_t s_rx[48], s_out[8];
 static int s_rx_n, s_out_n;
+static char s_pack[HA_WRITE_MAX + 1];      /* the write being filled */
+static int s_rx_pos;                       /* read position in s_rx[0] */
 
 static void tenths(char *buf, size_t n, int v) { target_format_tenths(v, "", buf, n); }
 
+static void ha_flush(void)
+{
+    if (!s_pack[0]) return;
+    if (s_rx_n < (int)(sizeof s_rx / sizeof s_rx[0])) {
+        uint32_t after = s_rx_n ? s_rx[s_rx_n - 1].due : s_now;
+        lv_strlcpy(s_rx[s_rx_n].text, s_pack, sizeof s_rx[0].text);
+        s_rx[s_rx_n++].due = (after > s_now ? after : s_now) + 40;   /* one after another */
+    }
+    s_pack[0] = 0;
+}
+
 static void ha_send(const char *text)
 {
-    if (s_rx_n < (int)(sizeof s_rx / sizeof s_rx[0])) {
-        lv_strlcpy(s_rx[s_rx_n].text, text, LINK_LINE_MAX);
-        s_rx[s_rx_n++].due = s_now + 40;
-    }
+    size_t have = lv_strlen(s_pack), n = lv_strlen(text);
+    if (have && have + 1 + n > HA_WRITE_MAX) { ha_flush(); have = 0; }
+    if (have) s_pack[have++] = '\n';
+    lv_strlcpy(s_pack + have, text, sizeof s_pack - have);
 }
+
+/* what the knob last got from each device: a state change sends only the lines that differ */
+static int s_sent_val[32], s_sent_cur[32];
+static const char *s_sent_word[32];
 
 static void ha_state(int i)
 {
     const ha_dev_t *d = &s_ha[i];
     char v[16], m[32];
-    tenths(v, sizeof v, d->value);
-    lv_snprintf(m, sizeof m, "S %d %s", i, v);
-    ha_send(m);
+    if (s_sent_val[i] != d->value) {
+        tenths(v, sizeof v, d->value);
+        lv_snprintf(m, sizeof m, "S %d %s", i, v);
+        ha_send(m);
+        s_sent_val[i] = d->value;
+    }
     const char *word = d->value > 0 ? "on" : "off";
     if (!lv_strcmp(d->kind, "cover")) word = d->value != d->target ? (d->target > d->value ? "opening" : "closing")
                                          : d->value > 0 ? "open" : "closed";
     else if (!lv_strcmp(d->kind, "media_player")) word = "paused";
     else if (!lv_strcmp(d->kind, "scene")) word = "scene";
     else if (!lv_strcmp(d->kind, "climate")) word = d->value > d->current ? "heating" : "idle";
-    lv_snprintf(m, sizeof m, "X %d %s", i, word);
-    ha_send(m);
-    if (d->current) {
+    if (!s_sent_word[i] || lv_strcmp(s_sent_word[i], word)) {
+        lv_snprintf(m, sizeof m, "X %d %s", i, word);
+        ha_send(m);
+        s_sent_word[i] = word;
+    }
+    if (d->current && s_sent_cur[i] != d->current) {
         tenths(v, sizeof v, d->current);
         lv_snprintf(m, sizeof m, "C %d %s", i, v);
         ha_send(m);
+        s_sent_cur[i] = d->current;
     }
 }
 
@@ -295,13 +322,15 @@ static void energy_sim(void)
     if (net > 0) s_en_day_in += net * 5 / 3600 + 1; else s_en_day_out += -net * 5 / 3600 / 3;
     s_gas_rate = s_gas_rate ? 0 : 420;                       /* the boiler cycles */
     s_gas_day += s_gas_rate * 5 * 20 / 3600;                 /* a fast day, so it shows */
-    if (s_ha_up) ha_energy();
 }
 
 static void ha_handle(const char *cmd)
 {
-    if (lv_strncmp(cmd, "sync", 4) == 0) {
+    if (lv_strcmp(cmd, "energy") == 0) {           /* the knob asks; nothing is pushed */
+        ha_energy();
+    } else if (lv_strncmp(cmd, "sync", 4) == 0) {
         char m[LINK_LINE_MAX], a[16], b[16], c[16];
+        for (int i = 0; i < HA_N; i++) { s_sent_val[i] = s_sent_cur[i] = -99999; s_sent_word[i] = NULL; }
         lv_snprintf(m, sizeof m, "L %d", HA_N);
         ha_send(m);
         for (int k = 0; k < HA_PRESETS; k++) {
@@ -322,31 +351,40 @@ static void ha_handle(const char *cmd)
         }
         ha_energy();
     } else if (lv_strncmp(cmd, "set ", 4) == 0) {
-        /* "set <slot> <value>": parse with the knob's own parser via a fake S line */
-        int slot = -1;
+        /* "set <slot> <value>" or "set <slot>,<slot>,... <value>" */
+        int slots[32], n = 0;
         const char *p = cmd + 4;
-        while (*p >= '0' && *p <= '9') slot = (slot < 0 ? 0 : slot * 10) + (*p++ - '0');
-        if (slot < 0 || slot >= HA_N || *p != ' ') return;
+        for (;;) {
+            int slot = -1;
+            while (*p >= '0' && *p <= '9') slot = (slot < 0 ? 0 : slot * 10) + (*p++ - '0');
+            if (slot >= 0 && slot < HA_N && n < 32) slots[n++] = slot;
+            if (*p != ',') break;
+            p++;
+        }
+        if (n == 0 || *p != ' ') return;
         p++;
         int v = 0, frac = 0, neg = *p == '-';
         if (neg) p++;
         while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
         if (*p == '.' && p[1] >= '0' && p[1] <= '9') frac = p[1] - '0';
         v = v * 10 + frac;
-        ha_dev_t *d = &s_ha[slot];
-        if (!lv_strcmp(d->kind, "scene")) {        /* scene.turn_on: its lights, in order */
-            const char *q = d->presets;
-            for (int i = 0; i < HA_N && *q; i++) {
-                if (lv_strcmp(s_ha[i].kind, "light") || lv_strcmp(s_ha[i].area, d->area)) continue;
-                int pct = 0;
-                while (*q == ' ') q++;
-                while (*q >= '0' && *q <= '9') pct = pct * 10 + (*q++ - '0');
-                s_ha[i].target = pct * 10;
+        for (int k = 0; k < n; k++) {
+            ha_dev_t *d = &s_ha[slots[k]];
+            if (!lv_strcmp(d->kind, "scene")) {    /* scene.turn_on: its lights, in order */
+                const char *q = d->presets;
+                for (int i = 0; i < HA_N && *q; i++) {
+                    if (lv_strcmp(s_ha[i].kind, "light") || lv_strcmp(s_ha[i].area, d->area)) continue;
+                    int pct = 0;
+                    while (*q == ' ') q++;
+                    while (*q >= '0' && *q <= '9') pct = pct * 10 + (*q++ - '0');
+                    s_ha[i].target = pct * 10;
+                }
+                continue;
             }
-            return;
+            d->target = neg ? -v : v;
         }
-        d->target = neg ? -v : v;
     }
+    ha_flush();
 }
 
 static void ha_sim(void)
@@ -367,6 +405,7 @@ static void ha_sim(void)
         d->value += diff > d->rate ? d->rate : diff < -d->rate ? -d->rate : diff;
         if (s_ha_up) ha_state(i);
     }
+    ha_flush();                                 /* one write per tick for all that changed */
     /* the room warms up towards the thermostat, slowly */
     if (s_now - s_ha_warm < 3000) return;
     s_ha_warm = s_now;
@@ -376,6 +415,7 @@ static void ha_sim(void)
         d->current += d->value > d->current ? 1 : -1;
         if (s_ha_up) ha_state(i);
     }
+    ha_flush();
 }
 
 bool link_connected(void) { return s_ha_up; }
@@ -389,12 +429,22 @@ bool link_send(const char *text)
 }
 bool link_recv(char *line, size_t n)
 {
-    for (int i = 0; i < s_rx_n; i++) {
-        if (s_rx[i].due > s_now) return false;     /* in order */
-        lv_strlcpy(line, s_rx[0].text, n);
-        for (int k = 1; k < s_rx_n; k++) s_rx[k - 1] = s_rx[k];
-        s_rx_n--;
-        return true;
+    /* the next line of the oldest write that has arrived, like link.c splits them */
+    while (s_rx_n && s_rx[0].due <= s_now) {
+        const char *p = s_rx[0].text + s_rx_pos;
+        if (!*p) {
+            for (int k = 1; k < s_rx_n; k++) s_rx[k - 1] = s_rx[k];
+            s_rx_n--;
+            s_rx_pos = 0;
+            continue;
+        }
+        const char *end = p;
+        while (*end && *end != '\n') end++;
+        size_t len = (size_t)(end - p) < n - 1 ? (size_t)(end - p) : n - 1;
+        lv_memcpy(line, p, len);
+        line[len] = 0;
+        s_rx_pos = (int)(end - s_rx[0].text) + (*end == '\n');
+        if (len) return true;
     }
     return false;
 }

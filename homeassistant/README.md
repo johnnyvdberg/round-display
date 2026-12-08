@@ -97,16 +97,18 @@ knob turns between them:
 Grid power is positive when it comes from the grid, and battery power is positive when the
 battery discharges. Use the switches if your sensors count the other way. The daily values
 need meters that start at 0 each day, such as daily utility meters. The blueprint sends the
-values when the knob connects and then every 10 seconds, so a power sensor that updates every
-second doesn't fill the Bluetooth link.
+values only when the knob asks: when it connects, when its screen wakes, and every 10 seconds
+while an Energy page is open. A power sensor that updates every second doesn't fill the
+Bluetooth link, and nothing is sent while the screen is off.
 
 ## How it works
 
 - **Knob:** a BLE peripheral with one service, `a988a8ea-ea25-4f5c-a89e-c591c9246a80`.
 - **Proxy:** connects to it with ESPHome's `ble_client`.
 - **Messages:** short text lines, defined in `knob_starter/main/targets.h` and `link.h`.
-  - **Knob → Home Assistant:** the knob sends `sync` and `set <slot> <value>` as notifications.
-    The proxy forwards them as `esphome.knob_command` events.
+  - **Knob → Home Assistant:** the knob sends `sync`, `energy` and `set <slot> <value>` as
+    notifications; devices going to the same value share one, `set 0,1,2 40` (one service call,
+    a room's lights dimmed together). The proxy forwards them as `esphome.knob_command` events.
   - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`,
     `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>`, for climate
     `C <slot> <room temperature>`, and for the curtain presets `N <k> <name>` and
@@ -114,6 +116,12 @@ second doesn't fill the Bluetooth link.
     `X` and `C` came with the room screens, `N` and `P` with the curtains, `E` with the energy pages; a knob with older
     firmware ignores them, and newer firmware works with an older blueprint (everything in one
     room, *Home*, and only Open and Closed). Re-import the blueprint to get them.
+  - **Few writes:** every Bluetooth write costs the knob a connection event (30–50 ms awake, up
+    to a second with the screen off), so the blueprint packs lines into writes of up to 240
+    bytes, `\n` between them (a sync: about ten writes), and on a state change sends only the
+    lines that changed (a Hue light reporting a new colour sends nothing). The knob's firmware
+    reads both packed and single lines, so **update the knob before re-importing the blueprint**:
+    older firmware reads a packed write as one line.
 - **Captive portal DNS:** `knob_starter/components/dns_server` is ESP-IDF's captive-portal example
   component, with two parser bugs fixed (marked in the file).
 - **One proxy only:** the knob remembers the first proxy that connects and refuses others. Use

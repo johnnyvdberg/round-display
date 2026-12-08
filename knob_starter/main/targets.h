@@ -34,8 +34,9 @@
  *   P 3 100 60 0
  *
  * R, X, C, N and P are optional (an older blueprint sends none): devices without an area go
- * to a room called "Home"; without presets, covers get two: Open (100) and Closed (0). The knob answers with "sync" (send me everything) and
- * "set <slot> <value>" (link.h). Until the first list arrives there are two local demo rooms.
+ * to a room called "Home"; without presets, covers get two: Open (100) and Closed (0). The knob
+ * sends "sync" (send me everything), "energy" (the E lines, please) and "set <slot> <value>",
+ * also "set <slot>,<slot>,... <value>" (link.h). Until the first list arrives there are two local demo rooms.
  * Only app.c changes them, from the app task, holding the display lock (ui.c callbacks read
  * them to build the menu).
  */

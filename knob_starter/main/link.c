@@ -45,16 +45,31 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     case BLE_GATT_ACCESS_OP_READ_CHR:
         return 0;                         /* the command value is empty between notifications */
     case BLE_GATT_ACCESS_OP_WRITE_CHR: {
-        line_t l;
+        /* One write holds one or more lines, separated by '\n' (the blueprint packs them up
+         * to LINK_WRITE_MAX bytes, so a sync takes a few writes instead of one per line).
+         * The host task is the only caller: one static buffer will do. */
+        static char buf[512 + 1];                  /* the largest attribute value, long writes too */
         uint16_t len = 0;
-        /* a longer line is cut, not refused: with write-without-response nobody would hear
-         * about a refusal, and targets_apply() copes with a shortened name */
-        int rc = ble_hs_mbuf_to_flat(ctxt->om, l.text, sizeof l.text - 1, &len);
+        int rc = ble_hs_mbuf_to_flat(ctxt->om, buf, sizeof buf - 1, &len);
         if (rc != 0 && rc != BLE_HS_EMSGSIZE) return BLE_ATT_ERR_UNLIKELY;
-        l.text[len] = 0;
-        if (len == sizeof l.text - 1)              /* NimBLE truncates silently: maybe cut */
-            while (len && ((unsigned char)l.text[len - 1] & 0xC0) == 0x80) l.text[--len] = 0;
-        if (xQueueSend(s_rx, &l, 0) != pdTRUE) ESP_LOGW(TAG, "rx queue full, dropped \"%s\"", l.text);
+        buf[len] = 0;
+        for (char *p = buf, *end; *p; p = end) {
+            end = strchr(p, '\n');
+            end = end ? end + 1 : p + strlen(p);
+            size_t n = (size_t)(end - p);
+            while (n && (p[n - 1] == '\n' || p[n - 1] == '\r')) n--;
+            if (!n) continue;
+            line_t l;
+            /* a longer line is cut, not refused: with write-without-response nobody would
+             * hear about a refusal, and targets_apply() copes with a shortened name */
+            if (n > sizeof l.text - 1) {
+                n = sizeof l.text - 1;
+                while (n && ((unsigned char)p[n] & 0xC0) == 0x80) n--;   /* not mid-character */
+            }
+            memcpy(l.text, p, n);
+            l.text[n] = 0;
+            if (xQueueSend(s_rx, &l, 0) != pdTRUE) ESP_LOGW(TAG, "rx queue full, dropped \"%s\"", l.text);
+        }
         knob_post(KNOB_SRC_POKE);                  /* the app task may be in a long wait */
         return 0;
     }
@@ -224,7 +239,7 @@ static void host_task(void *arg)
 /* ------------------------------------------------------------------- API ---- */
 esp_err_t link_start(const char *name)
 {
-    s_rx = xQueueCreate(48, sizeof(line_t));
+    s_rx = xQueueCreate(64, sizeof(line_t));   /* a sync: ~90 lines, read as they come */
     if (!s_rx) return ESP_ERR_NO_MEM;
     strncpy(s_name, name, sizeof s_name - 1);
     peer_load();
