@@ -14,7 +14,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "board_config.h"
 #include "knob.h"
-#include "targets.h"
+#include "lines.h"
 
 static const char *TAG = "link";
 
@@ -34,12 +34,21 @@ static volatile bool s_subscribed, s_synced;
 static bool s_awake = true;
 static uint8_t s_own_addr_type;
 static char s_name[32] = "Knob";
-static ble_addr_t s_peer;                 /* the remembered proxy */
-static bool s_have_peer;
+static ble_addr_t s_trust[LINK_TRUST_MAX];  /* the proxies accepted, by address */
+static int s_trust_n;
+static portMUX_TYPE s_trust_lock = portMUX_INITIALIZER_UNLOCKED;   /* host task vs setup page */
+static volatile bool s_lost;              /* a line was dropped: the app asks for a new sync */
 
 static void advertise(void);
 
 /* ------------------------------------------------------------------ GATT ---- */
+static bool queue_line(const char *line, void *ctx)
+{
+    line_t l;
+    strlcpy(l.text, line, sizeof l.text);
+    return xQueueSend(s_rx, &l, 0) == pdTRUE;
+}
+
 static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     switch (ctxt->op) {
@@ -54,18 +63,9 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
         int rc = ble_hs_mbuf_to_flat(ctxt->om, buf, sizeof buf - 1, &len);
         if (rc != 0 && rc != BLE_HS_EMSGSIZE) return BLE_ATT_ERR_UNLIKELY;
         buf[len] = 0;
-        for (char *p = buf, *end; *p; p = end) {
-            end = strchr(p, '\n');
-            end = end ? end + 1 : p + strlen(p);
-            size_t n = (size_t)(end - p);
-            while (n && (p[n - 1] == '\n' || p[n - 1] == '\r')) n--;
-            if (!n) continue;
-            p[n] = 0;                              /* end was found already: safe to cut here */
-            line_t l;
-            /* a longer line is cut, not refused: with write-without-response nobody would
-             * hear about a refusal, and targets_apply() copes with a shortened name */
-            copy_utf8(l.text, p, sizeof l.text);
-            if (xQueueSend(s_rx, &l, 0) != pdTRUE) ESP_LOGW(TAG, "rx queue full, dropped \"%s\"", l.text);
+        if (lines_split(buf, LINK_LINE_MAX, queue_line, NULL) < 0) {
+            ESP_LOGW(TAG, "rx queue full: lines dropped, asking for a new sync");
+            s_lost = true;
         }
         knob_post(KNOB_SRC_POKE);                  /* the app task may be in a long wait */
         return 0;
@@ -90,42 +90,132 @@ static const struct ble_gatt_svc_def s_svcs[] = {
     { 0 },
 };
 
-/* ------------------------------------------------------------------ peer ---- */
-static void peer_load(void)
+/* --------------------------------------------------------------- trusted ----
+ * The proxies the knob accepts, kept in NVS. While the list is empty the first proxy that
+ * connects is added; the setup page adds and removes them by address. */
+static void trust_save(void)
 {
+    ble_addr_t a[LINK_TRUST_MAX];
+    int n;
+    taskENTER_CRITICAL(&s_trust_lock);
+    n = s_trust_n;
+    memcpy(a, s_trust, sizeof a);
+    taskEXIT_CRITICAL(&s_trust_lock);
     nvs_handle_t h;
-    size_t n = sizeof s_peer;
-    s_have_peer = false;
-    if (nvs_open("link", NVS_READONLY, &h) != ESP_OK) return;
-    s_have_peer = nvs_get_blob(h, "peer", &s_peer, &n) == ESP_OK && n == sizeof s_peer;
+    if (nvs_open("link", NVS_READWRITE, &h) != ESP_OK) return;
+    if (n) nvs_set_blob(h, "trust", a, (size_t)n * sizeof a[0]);
+    else nvs_erase_key(h, "trust");
+    nvs_erase_key(h, "peer");                    /* the one proxy of older firmware */
+    nvs_commit(h);
     nvs_close(h);
 }
 
-static void peer_save(const ble_addr_t *a)
+static void trust_load(void)
 {
-    s_peer = *a;
-    s_have_peer = true;
     nvs_handle_t h;
-    if (nvs_open("link", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "peer", a, sizeof *a);
-        nvs_commit(h);
-        nvs_close(h);
+    s_trust_n = 0;
+    if (nvs_open("link", NVS_READONLY, &h) != ESP_OK) return;
+    size_t n = sizeof s_trust;
+    if (nvs_get_blob(h, "trust", s_trust, &n) == ESP_OK) {
+        s_trust_n = (int)(n / sizeof s_trust[0]);
+    } else {
+        n = sizeof s_trust[0];
+        if (nvs_get_blob(h, "peer", &s_trust[0], &n) == ESP_OK && n == sizeof s_trust[0]) s_trust_n = 1;
     }
+    nvs_close(h);
+}
+
+/* by the 6 bytes only: an address typed on the setup page has no type */
+static int trust_find(const uint8_t val[6])
+{
+    for (int i = 0; i < s_trust_n; i++) if (memcmp(s_trust[i].val, val, 6) == 0) return i;
+    return -1;
+}
+
+static bool trust_add(const ble_addr_t *a)
+{
+    bool added = false;
+    taskENTER_CRITICAL(&s_trust_lock);
+    if (trust_find(a->val) < 0 && s_trust_n < LINK_TRUST_MAX) { s_trust[s_trust_n++] = *a; added = true; }
+    taskEXIT_CRITICAL(&s_trust_lock);
+    if (added) trust_save();
+    return added;
+}
+
+static bool parse_addr(const char *s, uint8_t val[6])
+{
+    unsigned b[6];
+    if (sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) return false;
+    for (int i = 0; i < 6; i++) val[5 - i] = (uint8_t)b[i];    /* NimBLE keeps them reversed */
+    return true;
+}
+
+static void format_addr(const uint8_t val[6], char out[18])
+{
+    snprintf(out, 18, "%02X:%02X:%02X:%02X:%02X:%02X", val[5], val[4], val[3], val[2], val[1], val[0]);
+}
+
+bool link_trust_add(const char *addr)
+{
+    ble_addr_t a = { .type = BLE_ADDR_PUBLIC };
+    return parse_addr(addr, a.val) && trust_add(&a);
+}
+
+bool link_trust_remove(const char *addr)
+{
+    uint8_t val[6];
+    if (!parse_addr(addr, val)) return false;
+    bool removed = false;
+    taskENTER_CRITICAL(&s_trust_lock);
+    int i = trust_find(val);
+    if (i >= 0) {
+        s_trust[i] = s_trust[--s_trust_n];
+        removed = true;
+    }
+    taskEXIT_CRITICAL(&s_trust_lock);
+    if (removed) trust_save();
+    return removed;
+}
+
+int link_trusted(char out[][18], int max)
+{
+    ble_addr_t a[LINK_TRUST_MAX];
+    int n;
+    taskENTER_CRITICAL(&s_trust_lock);
+    n = s_trust_n < max ? s_trust_n : max;
+    memcpy(a, s_trust, sizeof a);
+    taskEXIT_CRITICAL(&s_trust_lock);
+    for (int i = 0; i < n; i++) format_addr(a[i].val, out[i]);
+    return n;
 }
 
 void link_forget(void)
 {
-    s_have_peer = false;
-    nvs_handle_t h;
-    if (nvs_open("link", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_key(h, "peer");
-        nvs_commit(h);
-        nvs_close(h);
-    }
-    ESP_LOGI(TAG, "proxy forgotten: the next one to connect is accepted");
+    taskENTER_CRITICAL(&s_trust_lock);
+    s_trust_n = 0;
+    taskEXIT_CRITICAL(&s_trust_lock);
+    trust_save();
+    ESP_LOGI(TAG, "proxies forgotten: the next one to connect is accepted");
 }
 
-bool link_paired(void) { return s_have_peer; }
+bool link_paired(void) { return s_trust_n > 0; }
+
+bool link_lost(void)
+{
+    bool lost = s_lost;
+    s_lost = false;
+    return lost;
+}
+
+/* accept this central? The first one is, while no proxy is trusted yet. */
+static bool trusted(const ble_addr_t *a)
+{
+    taskENTER_CRITICAL(&s_trust_lock);
+    bool empty = s_trust_n == 0, ok = trust_find(a->val) >= 0;
+    taskEXIT_CRITICAL(&s_trust_lock);
+    if (empty) trust_add(a);
+    return empty || ok;
+}
 
 /* ------------------------------------------------------------------- GAP ---- */
 static void request_params(void)
@@ -151,14 +241,13 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (ev->connect.status != 0) { advertise(); break; }
         if (ble_gap_conn_find(ev->connect.conn_handle, &d) != 0) break;
-        if (s_have_peer && ble_addr_cmp(&d.peer_id_addr, &s_peer) != 0) {
-            ESP_LOGW(TAG, "refused %02X:%02X:%02X:%02X:%02X:%02X (not the remembered proxy)",
-                     d.peer_id_addr.val[5], d.peer_id_addr.val[4], d.peer_id_addr.val[3],
-                     d.peer_id_addr.val[2], d.peer_id_addr.val[1], d.peer_id_addr.val[0]);
+        if (!trusted(&d.peer_id_addr)) {
+            char a[18];
+            format_addr(d.peer_id_addr.val, a);
+            ESP_LOGW(TAG, "refused %s (not a trusted proxy)", a);
             ble_gap_terminate(ev->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
             break;
         }
-        if (!s_have_peer) peer_save(&d.peer_id_addr);
         s_conn = ev->connect.conn_handle;
         ESP_LOGI(TAG, "proxy connected");
         request_params();
@@ -221,7 +310,7 @@ static void on_sync(void)
     s_synced = true;
     char a[18];
     link_address(a);
-    ESP_LOGI(TAG, "ready as \"%s\" %s%s", s_name, a, s_have_peer ? "" : " (accepts the first proxy)");
+    ESP_LOGI(TAG, "ready as \"%s\" %s%s", s_name, a, s_trust_n ? "" : " (accepts the first proxy)");
     advertise();
 }
 
@@ -239,7 +328,7 @@ esp_err_t link_start(const char *name)
     s_rx = xQueueCreate(64, sizeof(line_t));   /* a sync: ~90 lines, read as they come */
     if (!s_rx) return ESP_ERR_NO_MEM;
     strncpy(s_name, name, sizeof s_name - 1);
-    peer_load();
+    trust_load();
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) return err;
     ble_hs_cfg.sync_cb = on_sync;

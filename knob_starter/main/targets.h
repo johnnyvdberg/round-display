@@ -4,6 +4,7 @@
  * Home Assistant (homeassistant/knob_blueprint.yaml) sends one text line per BLE write
  * (link.h). Values have at most one decimal and are kept as tenths here (215 = 21.5):
  *
+ *   V <version>                                 the blueprint's protocol (TARGETS_PROTOCOL)
  *   L <count>                                   a new list of <count> devices follows
  *   D <slot> <min> <max> <step> <unit> <name>   describes one device ("-" = no unit)
  *   S <slot> <value>                            its current value ("-" = unavailable)
@@ -36,21 +37,20 @@
  * The blueprint and the firmware go together: every device gets D, R, S and X (climate also
  * C), and the cover presets come as N and P. Areas only group devices into rooms (devices
  * without one share a room); no screen shows them. The knob
- * sends "sync" (send me everything), "energy" (the E lines, please) and "set <slot> <value>",
+ * sends "sync" (send me everything, "V" first), "energy" (the E lines, please) and "set <slot> <value>",
  * also "set <slot>,<slot>,... <value>" (link.h). Until the first list arrives there are two local demo rooms.
- * Only app.c changes them, from the app task, holding the display lock (ui.c callbacks read
- * them to build the menu).
+ * The list grows to what Home Assistant sends (TARGETS_LIMIT). Only the app task (app.c,
+ * group.c) reads and changes it; the menu is built there too.
  */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define TARGETS_MAX      24
+#define TARGETS_LIMIT    250     /* the list grows to what Home Assistant sends, up to this */
 #define TARGET_NAME_MAX  24      /* bytes of UTF-8 */
 #define TARGET_STEPS_MAX 1000    /* a finer range gets a coarser step */
 #define TARGET_STATE_MAX 12
-#define ROOMS_MAX        8       /* more areas than this share the last room */
 #define AREA_MAX         24      /* bytes of an area's name: only to group and shorten names */
 #define PRESETS_MAX      6       /* cover presets */
 #define PRESET_NAME_MAX  16
@@ -66,7 +66,7 @@ typedef struct {
     int  min, max, step;         /* tenths */
     int  actual;                 /* step index 0..target_steps(), -1 = unknown or unavailable */
     uint8_t dom;                 /* target_dom_t */
-    int8_t  room;                /* its area's room, 0..targets_room_count()-1 */
+    int16_t room;                /* its area's room, 0..targets_room_count()-1 */
     bool has_current;
     int  current;                /* climate: room temperature, tenths */
     char state[TARGET_STATE_MAX + 1];  /* "" = not sent */
@@ -74,7 +74,11 @@ typedef struct {
     int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */
 } target_t;
 
-typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY } tgt_change_t;   /* R, N, P: TGT_DEF */
+typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY, TGT_VERSION } tgt_change_t;   /* R, N, P: TGT_DEF */
+
+/* The protocol this firmware speaks. A sync starts with "V <version>" from the blueprint; a
+ * different number (or none) means the blueprint and the firmware don't go together. */
+#define TARGETS_PROTOCOL 2
 
 typedef enum { EN_GRID, EN_SOLAR, EN_BATTERY, EN_HOME,            /* W */
                EN_DAY_IN, EN_DAY_OUT, EN_DAY_SOLAR, EN_DAY_HOME,  /* kWh */
@@ -87,6 +91,7 @@ int          targets_demo_scene_pct(const target_t *t);   /* a demo scene's brig
 int          targets_count(void);
 target_t    *targets_get(int slot);     /* NULL if out of range */
 int          targets_room_count(void);  /* at least 1 */
+int          targets_version(void);     /* the last "V" from Home Assistant, 0 = none yet */
 
 /* Cover presets, as Home Assistant names them ("N" and "P"; none: the group doesn't step). */
 int          targets_preset_count(void);

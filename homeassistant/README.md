@@ -31,11 +31,15 @@ The knob's setup page hands out both, with the knob's Bluetooth address already 
 4. **Areas.** Give the devices (or their entities) areas in Home Assistant: the knob makes a room
    of each area, in the order its first device has in the list. Devices without an area share a
    room. The knob never shows an area's name: a device name that starts with it is shortened
-   ("Living Room Lamp" shows as "Lamp"). 8 rooms at most; more areas share the
-   last one.
+   ("Living Room Lamp" shows as "Lamp"). There is no limit on the number of rooms.
 
 When the proxy connects, the knob asks for the list (`sync`). The Bluetooth icon in the status
-line turns teal and the rooms replace the demo ones.
+line turns teal and the rooms replace the demo ones. The blueprint sends the list again by itself
+when Home Assistant starts and when automations reload (saving this automation after changing its
+devices, say), so the knob's slots never point at the wrong device. The knob also asks again when
+its screen wakes more than 30 minutes after the last sync, and at once if Bluetooth lines were
+dropped. If the knob shows **Update the blueprint**, the blueprint and the firmware don't go
+together: re-import the blueprint.
 
 ## Supported devices
 
@@ -110,7 +114,8 @@ Bluetooth link, and nothing is sent while the screen is off.
   - **Knob → Home Assistant:** the knob sends `sync`, `energy` and `set <slot> <value>` as
     notifications; devices going to the same value share one, `set 0,1,2 40` (one service call,
     a room's lights dimmed together). The proxy forwards them as `esphome.knob_command` events.
-  - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`,
+  - **Home Assistant → knob:** the blueprint answers with `V <protocol>` (first: the knob checks
+    it against its own), `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`,
     `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>`, for climate
     `C <slot> <room temperature>`, and for the curtain presets `N <k> <name>` and
     `P <slot> <position per preset>`, and the house's energy as `E <key> <value>`, through the
@@ -121,10 +126,19 @@ Bluetooth link, and nothing is sent while the screen is off.
     to a second with the screen off), so the blueprint packs lines into writes of up to 240
     bytes, `\n` between them (a sync: about ten writes), and on a state change sends only the
     lines that changed (a Hue light reporting a new colour sends nothing).
+  - **Parallel runs:** the automation runs in `parallel` mode, so a turn of the knob doesn't wait
+    behind state updates. Each run sends the devices' states as they are when it renders, not as
+    its trigger saw them, so a run that finishes late sends nothing stale; a sync ends with a
+    second pass for the devices that changed while it went out.
+  - **Hue's pace:** a Hue bridge takes about ten light commands a second. When the knob dims
+    several lights with one `set`, it waits 100 ms per light before the next one (three lights:
+    300 ms), so the bridge doesn't fall behind while you turn.
 - **Captive portal DNS:** `knob_starter/components/dns_server` is ESP-IDF's captive-portal example
   component, with two parser bugs fixed (marked in the file).
-- **One proxy only:** the knob remembers the first proxy that connects and refuses others. Use
-  *Forget the proxy* on the setup page to move it.
+- **Trusted proxies:** the knob accepts only the proxies on its list (up to 4 Bluetooth addresses)
+  and refuses others. While the list is empty, the first proxy that connects is added. The setup
+  page lists them: add a second proxy's address there before moving the knob to another part of
+  the house, remove one, or *Forget all proxies*.
 - **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.
   Asleep, it asks for 0.5–1 s, so the radio costs little battery.
 
@@ -133,7 +147,10 @@ Bluetooth link, and nothing is sent while the screen is off.
 - **Connection slots:** the connection uses one of the proxy's connection slots (3 by default).
 - **Range:** the knob must be within range of that proxy. Unlike plain Bluetooth sensors, it isn't
   relayed by any other proxy.
-- **Device count:** 16 at most. Names are cut at 24 bytes.
+- **Device count:** the knob takes the list Home Assistant sends, up to 250 devices (memory is
+  the real limit). The menu shows up to 15 items besides Settings (a room's lights and its
+  curtains count as one each); past 7 they show only their icon, and the middle names the one
+  under the finger. Names are cut at 24 bytes.
 - **Untested:** none of this has been tested on hardware. The ESPHome package passes
-  `esphome config` (2026.11). The blueprint's templates were rendered with sample states, but not
-  run inside Home Assistant.
+  `esphome config` (2026.11). The blueprint's templates are rendered with sample states by
+  `tests/blueprint_test.py` (in CI), but have not run inside Home Assistant.

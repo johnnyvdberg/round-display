@@ -1160,9 +1160,12 @@ void ui_show_energy(int page)
 #define MENU_GAP     3                    /* degrees between segments */
 
 static lv_obj_t *s_menu, *s_menu_ring, *s_m_title, *s_m_value, *s_m_state;
-static lv_obj_t *s_m_icon[UI_MENU_MAX], *s_m_label[UI_MENU_MAX];
-static ui_menu_item_t s_m_items[UI_MENU_MAX];  /* [0] = Settings, then the devices */
+#define MENU_LABELS  8                    /* more segments than this: icons only */
+
+static lv_obj_t *s_m_icon[UI_MENU_LIMIT], *s_m_label[UI_MENU_LIMIT];
+static ui_menu_item_t s_m_items[UI_MENU_LIMIT];  /* [0] = Settings, then the devices */
 static int s_m_count, s_m_hover = -1;
+static bool s_menu_wanted;               /* long press, the finger still down: on_menu waits */
 
 static float deg360(float d) { return d >= 360.0f ? d - 360.0f : d < 0 ? d + 360.0f : d; }  /* |d| < 720 */
 static float seg_center_deg(int k) { return 90.0f + 360.0f * (float)k / (float)s_m_count; }
@@ -1283,10 +1286,11 @@ static void menu_close(void)
     lv_obj_set_hidden(s_body, false);
 }
 
-void ui_menu_show(const ui_menu_item_t *items, int count)
+bool ui_menu_show(const ui_menu_item_t *items, int count)
 {
+    if (!s_menu_wanted) return false;
     menu_close();
-    if (count > UI_MENU_MAX - 1) count = UI_MENU_MAX - 1;
+    if (count > UI_MENU_LIMIT - 1) count = UI_MENU_LIMIT - 1;
     s_m_items[0] = (ui_menu_item_t){ .id = UI_MENU_SETTINGS, .icon = UI_ICON_SETTINGS, .label = "Settings" };
     for (int i = 0; i < count; i++) s_m_items[i + 1] = items[i];
     s_m_count = count + 1;
@@ -1305,15 +1309,17 @@ void ui_menu_show(const ui_menu_item_t *items, int count)
     lv_obj_add_event_cb(s_menu_ring, ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     const int r_mid = (MENU_R_OUT + MENU_R_IN) / 2;
+    bool labels = s_m_count <= MENU_LABELS;
     for (int k = 0; k < s_m_count; k++) {
         float rad = seg_center_deg(k) * (float)M_PI / 180.0f;
         int x = (int)lroundf(r_mid * cosf(rad)), y = (int)lroundf(r_mid * sinf(rad));
-        s_m_icon[k] = label(s_menu, &icons_26, COLOR_TEXT, y - 10);
+        s_m_icon[k] = label(s_menu, &icons_26, COLOR_TEXT, labels ? y - 10 : y);
         lv_obj_set_x(s_m_icon[k], x);
         lv_label_set_text(s_m_icon[k], icon_text(s_m_items[k].icon));
         s_m_label[k] = dots_label(s_menu, &jost_14, COLOR_TEXT, y + 16, 84);
         lv_obj_set_x(s_m_label[k], x);
         lv_label_set_text(s_m_label[k], s_m_items[k].label);
+        lv_obj_set_hidden(s_m_label[k], !labels);
         menu_item_style(k, false);
     }
     s_m_title = caps_label(s_menu, 0, 140);
@@ -1321,6 +1327,7 @@ void ui_menu_show(const ui_menu_item_t *items, int count)
     s_m_state = dots_label(s_menu, &jost_14, COLOR_MUTED, 38, 140);
     s_m_hover = -1;
     menu_center_update();
+    return true;
 }
 
 static void menu_release(void)
@@ -1435,9 +1442,12 @@ static void press_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_LONG_PRESSED) {
-        if (!s_menu && s_cb && s_cb->on_menu) s_cb->on_menu();
+        if (s_menu || !s_cb || !s_cb->on_menu) return;
+        s_menu_wanted = true;                /* the app task answers with ui_menu_show() */
+        s_cb->on_menu();
         return;
     }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) s_menu_wanted = false;
     if (!s_menu) return;
     if (code == LV_EVENT_PRESSING) {
         lv_point_t p;
@@ -1490,6 +1500,7 @@ ui_view_t ui_view(void)
 
 void ui_wake(void)
 {
+    s_menu_wanted = false;
     menu_close();
     screen_close(&s_set_scr);
     ui_show_home();

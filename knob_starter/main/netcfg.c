@@ -184,6 +184,11 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(j, "deep_h", s.deep_h);
     cJSON_AddStringToObject(j, "address", addr);
     cJSON_AddBoolToObject(j, "ble_paired", link_paired());
+    char trusted[LINK_TRUST_MAX][18];
+    int nt = link_trusted(trusted, LINK_TRUST_MAX);
+    cJSON *ta = cJSON_AddArrayToObject(j, "trusted");
+    for (int i = 0; i < nt; i++) cJSON_AddItemToArray(ta, cJSON_CreateString(trusted[i]));
+    cJSON_AddNumberToObject(j, "trust_max", LINK_TRUST_MAX);
     cJSON_AddBoolToObject(j, "ble_connected", link_connected());
     cJSON_AddStringToObject(j, "ssid", ssid);
     cJSON_AddBoolToObject(j, "setup", via_ap(req));
@@ -297,6 +302,22 @@ static esp_err_t forget_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
+/* {"add": "AA:BB:CC:DD:EE:FF"} or {"remove": "..."}: the proxies the knob accepts */
+static esp_err_t trust_post(httpd_req_t *req)
+{
+    if (!authorised(req)) return ESP_OK;
+    cJSON *j = recv_json(req);
+    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad JSON");
+    const char *add = cJSON_GetStringValue(cJSON_GetObjectItem(j, "add"));
+    const char *rm = cJSON_GetStringValue(cJSON_GetObjectItem(j, "remove"));
+    bool ok = add ? link_trust_add(add) : rm ? link_trust_remove(rm) : false;
+    cJSON_Delete(j);
+    if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                                        add ? "Not an address, already there, or the list is full" : "Not in the list");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
 static esp_err_t reboot_post(httpd_req_t *req)
 {
     if (!authorised(req)) return ESP_OK;
@@ -333,6 +354,7 @@ static void http_start(void)
         { .uri = "/api/wifi",       .method = HTTP_POST, .handler = wifi_post },
         { .uri = "/api/settings",   .method = HTTP_POST, .handler = settings_post },
         { .uri = "/api/forget",     .method = HTTP_POST, .handler = forget_post },
+        { .uri = "/api/trust",      .method = HTTP_POST, .handler = trust_post },
         { .uri = "/api/reboot",     .method = HTTP_POST, .handler = reboot_post },
         { .uri = "/*",              .method = HTTP_GET,  .handler = other_get },     /* last: wildcard */
     };

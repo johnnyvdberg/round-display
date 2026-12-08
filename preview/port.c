@@ -22,6 +22,7 @@
 #include "link.h"
 #include "netcfg.h"
 #include "targets.h"
+#include "lines.h"
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 
@@ -235,7 +236,9 @@ typedef struct { char text[LINK_WRITE_MAX + 1]; uint32_t due; } msg_t;
 static msg_t s_rx[48], s_out[8];
 static int s_rx_n, s_out_n;
 static char s_pack[LINK_WRITE_MAX + 1];    /* the write being filled */
-static int s_rx_pos;                       /* read position in s_rx[0] */
+static char s_line[96][LINK_LINE_MAX];     /* lines of the writes that arrived, as link.c queues them */
+static int s_line_in, s_line_out;
+static bool s_lost;
 
 static void tenths(char *buf, size_t n, int v) { target_format_tenths(v, "", buf, n); }
 
@@ -338,6 +341,7 @@ static void ha_handle(const char *cmd)
     } else if (lv_strncmp(cmd, "sync", 4) == 0) {
         char m[LINK_LINE_MAX], a[16], b[16], c[16];
         for (int i = 0; i < HA_N; i++) { s_sent_val[i] = s_sent_cur[i] = -99999; s_sent_word[i] = NULL; }
+        ha_send("V 2");                            /* TARGETS_PROTOCOL */
         lv_snprintf(m, sizeof m, "L %d", HA_N);
         ha_send(m);
         for (int k = 0; k < HA_PRESETS; k++) {
@@ -433,26 +437,32 @@ bool link_send(const char *text)
     s_out[s_out_n++].due = s_now + 40;
     return true;
 }
+static bool queue_line(const char *line, void *ctx)
+{
+    (void)ctx;
+    if (s_line_in - s_line_out >= (int)(sizeof s_line / sizeof s_line[0])) return false;
+    lv_strlcpy(s_line[s_line_in++ % (int)(sizeof s_line / sizeof s_line[0])], line, LINK_LINE_MAX);
+    return true;
+}
+
 bool link_recv(char *line, size_t n)
 {
-    /* the next line of the oldest write that has arrived, like link.c splits them */
+    /* the writes that have arrived, split like link.c does */
     while (s_rx_n && s_rx[0].due <= s_now) {
-        const char *p = s_rx[0].text + s_rx_pos;
-        if (!*p) {
-            for (int k = 1; k < s_rx_n; k++) s_rx[k - 1] = s_rx[k];
-            s_rx_n--;
-            s_rx_pos = 0;
-            continue;
-        }
-        const char *end = p;
-        while (*end && *end != '\n') end++;
-        size_t len = (size_t)(end - p) < n - 1 ? (size_t)(end - p) : n - 1;
-        lv_memcpy(line, p, len);
-        line[len] = 0;
-        s_rx_pos = (int)(end - s_rx[0].text) + (*end == '\n');
-        if (len) return true;
+        if (lines_split(s_rx[0].text, LINK_LINE_MAX, queue_line, NULL) < 0) s_lost = true;
+        for (int k = 1; k < s_rx_n; k++) s_rx[k - 1] = s_rx[k];
+        s_rx_n--;
     }
-    return false;
+    if (s_line_out == s_line_in) return false;
+    lv_strlcpy(line, s_line[s_line_out++ % (int)(sizeof s_line / sizeof s_line[0])], n);
+    return true;
+}
+
+bool link_lost(void)
+{
+    bool lost = s_lost;
+    s_lost = false;
+    return lost;
 }
 
 /* ---------------------------------------------------------------- exports ---- */

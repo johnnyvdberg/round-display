@@ -62,4 +62,5 @@ Needs only `clang` and `wasm-ld` with the wasm32 target (Ubuntu: `apt install cl
 `libc/` is a tiny freestanding libc: LVGL uses its own allocator, string functions and printf here
 (the device uses the C library: `LV_USE_CLIB_*`). The device renders `RGB565_SWAPPED` for the
 panel and the preview plain `RGB565` for the canvas: same pixels, other byte order. Rebuild after
-changing `ui.c`, then commit `web/knob.wasm`.
+changing `ui.c`. `web/knob.wasm` is not committed: build it, or take `knob-preview.html` from a
+GitHub Release (tags build it).

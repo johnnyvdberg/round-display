@@ -12,6 +12,7 @@
   main { max-width: 560px; margin: 0 auto; padding: 18px 14px 40px; }
   h1 { font-size: 22px; margin: 4px 0 2px; }
   h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+  h3 { font-size: 15px; font-weight: 500; margin: 18px 0 4px; }
   .sub, .note { color: var(--muted); font-size: 13.5px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 14px; }
   label { display: block; margin: 10px 0 4px; font-size: 13.5px; color: var(--muted); }
@@ -105,8 +106,15 @@
           until it is imported.</p>
       </li>
     </ol>
-    <button class="danger" id="forget" type="button">Forget the proxy</button>
-    <p class="note">The knob accepts only the first proxy that connects. Forget it to move the knob to another proxy.</p>
+    <h3>Trusted proxies</h3>
+    <p class="note">The knob accepts only these Bluetooth proxies. While the list is empty, the first proxy that
+      connects is added. Add a second proxy's address before moving the knob to another part of the house.</p>
+    <div id="trustList"></div>
+    <div class="row" style="margin-top:8px">
+      <input id="trustAddr" placeholder="AA:BB:CC:DD:EE:FF" maxlength="17" autocomplete="off" style="flex:1">
+      <button class="quiet" id="trustAdd" type="button">Add</button>
+    </div>
+    <button class="danger" id="forget" type="button" style="margin-top:12px">Forget all proxies</button>
     <div class="msg" id="haMsg"></div>
   </section>
 
@@ -161,7 +169,8 @@ async function load() {
   if (!$('deep').value) $('deep').value = '0';
   $('bleDot').className = 'dot' + (info.ble_connected ? ' on' : '');
   $('bleText').textContent = info.ble_connected ? 'Connected to Home Assistant through the proxy.'
-    : info.ble_paired ? 'Proxy remembered, not connected right now.' : 'No proxy has connected yet.';
+    : info.ble_paired ? 'A trusted proxy, not connected right now.' : 'No proxy has connected yet.';
+  renderTrust();
   $('build').textContent = 'Firmware built ' + info.build;
   const bp = `${location.protocol}//${location.host}/blueprint.yaml`;
   $('importBp').href = 'https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=' + encodeURIComponent(bp);
@@ -171,6 +180,41 @@ async function load() {
     : 'Home Assistant fetches the blueprint from the knob, so keep this page open until it is imported.';
   try { proxyTemplate = await (await fetch('/proxy.yaml')).text(); renderProxy(); } catch (e) {}
 }
+
+function renderTrust() {
+  const list = $('trustList');
+  list.textContent = '';
+  const t = info.trusted || [];
+  if (!t.length) { list.innerHTML = '<p class="note">None yet: the next proxy that connects is trusted.</p>'; }
+  for (const a of t) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.style.marginTop = '6px';
+    const code = document.createElement('code');
+    code.textContent = a;
+    code.style.flex = '1';
+    const b = document.createElement('button');
+    b.className = 'quiet';
+    b.type = 'button';
+    b.textContent = 'Remove';
+    b.onclick = () => trust({ remove: a });
+    row.append(code, b);
+    list.append(row);
+  }
+  $('trustAdd').disabled = t.length >= (info.trust_max || 4);
+}
+
+async function trust(body) {
+  try { await api('/api/trust', body); info = await api('/api/info'); renderTrust(); msg('haMsg', 'Saved.', 'ok'); }
+  catch (e) { msg('haMsg', e.message, 'bad'); }
+}
+
+$('trustAdd').onclick = () => {
+  const a = $('trustAddr').value.trim().toUpperCase();
+  if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(a)) { msg('haMsg', 'Write the address as AA:BB:CC:DD:EE:FF.', 'bad'); return; }
+  $('trustAddr').value = '';
+  trust({ add: a });
+};
 
 $('knobId').oninput = renderProxy;
 
@@ -226,8 +270,9 @@ $('copyProxy').onclick = async () => {
 };
 
 $('forget').onclick = async () => {
-  if (!confirm('Forget the proxy? The next proxy that connects is accepted.')) return;
-  try { await api('/api/forget', {}); msg('haMsg', 'Forgotten.', 'ok'); } catch (e) { msg('haMsg', e.message, 'bad'); }
+  if (!confirm('Forget all proxies? The next proxy that connects is accepted.')) return;
+  try { await api('/api/forget', {}); msg('haMsg', 'Forgotten.', 'ok'); info.trusted = []; renderTrust(); }
+  catch (e) { msg('haMsg', e.message, 'bad'); }
 };
 
 $('reboot').onclick = async () => {

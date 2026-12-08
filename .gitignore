@@ -12,3 +12,8 @@ dist/
 # web preview
 preview/.lvgl/
 preview/build/
+
+# built by CI on tag releases (.github/workflows/build.yml), not committed
+firmware/knob_starter.bin
+preview/web/knob.wasm
+tests/host/build/

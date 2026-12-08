@@ -12,7 +12,8 @@
 /* Menu items: the devices of a room and Settings. */
 typedef enum { UI_ICON_LIGHT, UI_ICON_COVER, UI_ICON_FAN, UI_ICON_MEDIA, UI_ICON_CLIMATE,
                UI_ICON_NUMBER, UI_ICON_OTHER, UI_ICON_ENERGY, UI_ICON_SETTINGS } ui_icon_t;
-#define UI_MENU_MAX      8
+#define UI_MENU_LIMIT    16         /* segments on the ring, Settings included: past 8 they
+                                       show only their icon (the middle names the one lit) */
 #define UI_MENU_SETTINGS (-2)       /* id of the Settings item: ui.c opens the settings itself */
 
 typedef struct {
@@ -27,7 +28,8 @@ typedef struct {
 typedef struct {
     void (*on_tap)(void);             /* tap on home: open a device; on the dial: home */
     void (*on_ring)(int k);           /* curtains: tap on ring k */
-    void (*on_menu)(void);            /* long press: the app answers with ui_menu_show() */
+    void (*on_menu)(void);            /* long press: the app answers with ui_menu_show(),
+                                         from its own task, while the finger stays down */
     void (*on_menu_hover)(int id);    /* the finger moved onto an item (haptic tick) */
     void (*on_menu_pick)(int id);     /* lifted on a device item */
     bool (*toggle_haptics)(void);     /* settings button; returns the new state */
@@ -113,9 +115,11 @@ void ui_set_energy(const ui_energy_t *e);
 void ui_format_power(int w, char *num, size_t n, const char **unit);
 
 /* ------------------------------------------------------------- menu ----
- * Called from on_menu (the long press). The item under the finger is lit; lifting on a
- * device calls on_menu_pick, on Settings opens the settings, in the middle closes it. */
-void ui_menu_show(const ui_menu_item_t *items, int count);
+ * The answer to on_menu (the long press), up to UI_MENU_LIMIT - 1 items besides Settings.
+ * False, and nothing shown, if the finger has let go meanwhile. The item under the finger is
+ * lit; lifting on a device calls on_menu_pick, on Settings opens the settings, in the middle
+ * closes it. */
+bool ui_menu_show(const ui_menu_item_t *items, int count);
 
 /* ------------------------------------------------------ status line ----
  * Bottom of the screen: Bluetooth, battery. ui_set_status() replaces it for a few seconds. */

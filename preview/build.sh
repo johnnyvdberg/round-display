@@ -21,7 +21,7 @@ CFLAGS=(
     -Wno-incompatible-pointer-types-discards-qualifiers
 )
 
-SRCS=(port.c libc/libc.c ../knob_starter/main/ui.c ../knob_starter/main/app.c ../knob_starter/main/targets.c)
+SRCS=(port.c libc/libc.c ../knob_starter/main/ui.c ../knob_starter/main/app.c ../knob_starter/main/group.c ../knob_starter/main/lines.c ../knob_starter/main/targets.c)
 for f in ../knob_starter/main/fonts/*.c; do SRCS+=("$f"); done
 while IFS= read -r f; do SRCS+=("$f"); done < <(find "$LVGL_DIR/src" -name "*.c" | sort)
 

@@ -1,0 +1,18 @@
+/* fake.h — the knob's platform, screens and Bluetooth link for the host tests (fake.c). */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "ui.h"
+
+extern uint32_t fake_now;                 /* plat_ms() */
+extern ui_view_t fake_view;
+extern bool fake_connected, fake_lost;
+extern bool fake_finger;                  /* a long press still down: ui_menu_show shows */
+extern char fake_status[64];
+extern int fake_menu_count;               /* items of the last menu shown, -1 = none */
+extern ui_menu_item_t fake_menu[UI_MENU_LIMIT];
+
+void fake_reset(void);
+void fake_ha(const char *lines);          /* a write from Home Assistant, '\n' between lines */
+const char *fake_sent(void);              /* the next message the knob sent, NULL if none */
+void fake_clear_sent(void);

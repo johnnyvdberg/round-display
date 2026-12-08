@@ -193,8 +193,10 @@ blueprint:
                 - domain: sensor
                   device_class: volume_flow_rate
 
-mode: queued
-max: 50
+# parallel: a turn of the knob doesn't wait behind state updates. A run sends the states as
+# they are when it renders (not as its trigger saw them), so a run that ends late is not stale.
+mode: parallel
+max: 20
 max_exceeded: silent
 
 variables:
@@ -228,6 +230,14 @@ trigger:
   - platform: state
     entity_id: !input targets
     id: state
+  # The device list again after Home Assistant starts or automations reload (this one edited:
+  # its devices may have moved), so the knob's slots never point at the wrong device.
+  - platform: homeassistant
+    event: start
+    id: resync
+  - platform: event
+    event_type: automation_reloaded
+    id: resync
 
 # Every message to the knob is a line (knob_starter/main/targets.h). Lines are packed into
 # writes of up to 240 bytes, "\n" between them: each Bluetooth write costs the knob a
@@ -294,131 +304,151 @@ action:
                 data: { value: "{{ v }}" }
       - stop: Done
 
-  - if: "{{ verb not in ['sync', 'energy'] and trigger.id != 'state' }}"
+  - if: "{{ verb not in ['sync', 'energy'] and trigger.id not in ['state', 'resync'] }}"
     then:
       - stop: Nothing to send
 
   - variables:
-      lines: >-
-        {#- S, X and C for one device, from its state and attributes -#}
-        {%- macro now_lines(i, d, st, a) -%}
-          {%- set val -%}
-            {%- if d == 'scene' -%}0
-            {%- elif st in ['unavailable', 'unknown', None] -%}-
-            {%- elif d == 'light' -%}{{ ((a.get('brightness') | float(255)) / 2.55) | round(0) | int if st == 'on' else 0 }}
-            {%- elif d == 'cover' -%}{{ a.get('current_position') | float(100 if st == 'open' else 0) | round(0) | int }}
-            {%- elif d == 'fan' -%}{{ (a.get('percentage') | float(100)) | round(0) | int if st == 'on' else 0 }}
-            {%- elif d == 'media_player' -%}{{ ((a.get('volume_level') | float(0)) * 100) | round(0) | int }}
-            {%- elif d == 'climate' -%}{{ a.get('temperature') | float('-') }}
-            {%- else -%}{{ st | float('-') }}{%- endif -%}
-          {%- endset -%}
-          {%- set w = (a.get('hvac_action') or st) if d == 'climate' else 'scene' if d == 'scene' else st -%}
-          S {{ i }} {{ val }}|X {{ i }} {{ (w | string | replace(' ', '_'))[:12] }}
-          {%- if d == 'climate' -%}|C {{ i }} {{ a.get('current_temperature') | float('-') }}{%- endif -%}
-        {%- endmacro -%}
-        {%- set sync = verb == 'sync' -%}
-        {%- set ns = namespace(out=[]) -%}
-        {%- if sync -%}
-          {%- set ns.out = ['L ' ~ targets | count] -%}
-          {%- for p in presets -%}
-            {%- set ns.out = ns.out + ['N ' ~ loop.index0 ~ ' ' ~ (p.name | default('?') | string)[:16] | trim] -%}
-          {%- endfor -%}
-        {%- endif -%}
-        {%- for e in (targets if sync else [trigger.entity_id] if trigger.id == 'state' else []) -%}
-          {%- set i = targets.index(e) -%}
-          {%- set d = e.split('.')[0] -%}
-          {%- if sync -%}
-            {%- set lo -%}
-              {%- if d == 'climate' -%}{{ state_attr(e, 'min_temp') | float(7) }}
-              {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'min') | float(0) }}
-              {%- else -%}0{%- endif -%}
-            {%- endset -%}
-            {%- set hi -%}
-              {%- if d == 'climate' -%}{{ state_attr(e, 'max_temp') | float(35) }}
-              {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'max') | float(100) }}
-              {%- elif d == 'scene' -%}1
-              {%- else -%}100{%- endif -%}
-            {%- endset -%}
-            {%- set step -%}
-              {%- if d == 'climate' -%}{{ state_attr(e, 'target_temp_step') | float(0.5) }}
-              {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'step') | float(1) }}
-              {%- else -%}1{%- endif -%}
-            {%- endset -%}
-            {%- set unit -%}
-              {%- if d == 'climate' -%}°
-              {%- elif d in ['number', 'input_number'] -%}{{ (state_attr(e, 'unit_of_measurement') or '-') | replace(' ', '') }}
-              {%- elif d == 'scene' -%}-
-              {%- else -%}%{%- endif -%}
-            {%- endset -%}
-            {%- set name = (state_attr(e, 'friendly_name') or e)[:24] | trim -%}
-            {%- set area = (area_name(e) or state_attr(e, 'group_name') or '')[:24] | trim -%}
-            {%- set ns.out = ns.out + ['D ' ~ i ~ ' ' ~ lo ~ ' ' ~ hi ~ ' ' ~ step ~ ' ' ~ unit ~ ' ' ~ name,
-                                       'R ' ~ i ~ ' ' ~ d ~ (' ' ~ area if area else '')] -%}
-            {%- if d == 'cover' and presets | count > 0 -%}
-              {%- set pn = namespace(out=[]) -%}
-              {%- for p in presets -%}
-                {%- set pos = p.position if p.position is defined else '-' -%}
-                {%- if pos is mapping -%}{%- set pos = pos[e] if e in pos else pos.get('default', '-') -%}{%- endif -%}
-                {%- set pn.out = pn.out + [(pos | int(0)) | string if pos | string != '-' else '-'] -%}
-              {%- endfor -%}
-              {%- set ns.out = ns.out + ['P ' ~ i ~ ' ' ~ pn.out | join(' ')] -%}
-            {%- endif -%}
-            {%- set a = dict(brightness=state_attr(e, 'brightness'), current_position=state_attr(e, 'current_position'),
-                             percentage=state_attr(e, 'percentage'), volume_level=state_attr(e, 'volume_level'),
-                             temperature=state_attr(e, 'temperature'), hvac_action=state_attr(e, 'hvac_action'),
-                             current_temperature=state_attr(e, 'current_temperature')) -%}
-            {%- set ns.out = ns.out + now_lines(i, d, states(e), a).split('|') -%}
-          {%- else -%}
-            {#- a state change: only the lines that differ from before -#}
-            {%- set to = trigger.to_state -%}
-            {%- set fr = trigger.from_state -%}
-            {%- set new = now_lines(i, d, to.state if to else None, to.attributes if to else {}).split('|') -%}
-            {%- set old = now_lines(i, d, fr.state if fr else None, fr.attributes if fr else {}).split('|') if fr else [] -%}
-            {%- set ns.out = ns.out + (new | reject('in', old) | list) -%}
-          {%- endif -%}
-        {%- endfor -%}
-        {#- the house's energy: on sync, and when the knob asks ("energy") -#}
-        {%- if (energy_in.grid or energy_in.gas_day) and verb in ['sync', 'energy'] -%}
-          {%- for key, e in energy_in.items() if e -%}
-            {%- set v = states(e) | float(none) -%}
-            {%- set u = state_attr(e, 'unit_of_measurement') or '' -%}
-            {%- if v is none -%}
-              {%- set v = '-' -%}
-            {%- elif key.startswith('gas_') -%}
-              {#- litres: m³, L or ft³; flow per hour, from per minute too -#}
-              {%- set base = u.split('/')[0] -%}
-              {%- set v = v * (1000 if base == 'm³' else 28.3168 if base == 'ft³' else 1) -%}
-              {%- set v = v * 60 if u.endswith('/min') else v -%}
-              {%- set v = v / now().day if key == 'gas_avg' else v -%}
-              {%- set v = v | round(0) | int -%}
-            {%- elif key.startswith('day_') -%}
-              {%- set v = (v / 1000 if u == 'Wh' else v * 1000 if u == 'MWh' else v) | round(1) -%}
-            {%- else -%}
-              {%- set v = v * 1000 if u == 'kW' else v -%}
-              {%- set v = -v if (key == 'grid' and grid_invert) or (key == 'battery' and battery_invert) else v -%}
-              {%- set v = v | round(0) | int -%}
-            {%- endif -%}
-            {%- set ns.out = ns.out + ['E ' ~ key ~ ' ' ~ v] -%}
-          {%- endfor -%}
-        {%- endif -%}
-        {{ ns.out }}
-      writes: >-
-        {#- greedy packing; bytes counted high for anything outside printable ASCII -#}
-        {%- set w = namespace(out=[], cur='', n=0) -%}
-        {%- for l in lines -%}
-          {%- set n = l | length + 3 * (l | regex_findall('[^ -~]') | length) -%}
-          {%- if w.cur and w.n + 1 + n > 240 -%}
-            {%- set w.out = w.out + [w.cur] -%}
-            {%- set w.cur = l -%}
-            {%- set w.n = n -%}
-          {%- else -%}
-            {%- set w.cur = w.cur ~ '\n' ~ l if w.cur else l -%}
-            {%- set w.n = w.n + n + (1 if w.n else 0) -%}
-          {%- endif -%}
-        {%- endfor -%}
-        {{ w.out + ([w.cur] if w.cur else []) }}
+      sync: "{{ verb == 'sync' or trigger.id == 'resync' }}"
+      started: "{{ as_timestamp(utcnow()) }}"
+
+  # A sync takes a few writes, and runs are parallel: a state that changes meanwhile may reach
+  # the knob before the sync's older line for it. So a sync makes a second pass, with the
+  # devices that changed since it started.
   - repeat:
-      for_each: "{{ writes }}"
+      count: "{{ 2 if sync else 1 }}"
       sequence:
-        - action: "{{ send_action }}"
-          data: { msg: "{{ repeat.item }}" }
+        - variables:
+            late: "{{ repeat.index == 2 }}"
+            lines: >-
+              {#- S, X and C for one device, from its state and attributes -#}
+              {%- macro now_lines(i, d, st, a) -%}
+                {%- set val -%}
+                  {%- if d == 'scene' -%}0
+                  {%- elif st in ['unavailable', 'unknown', None] -%}-
+                  {%- elif d == 'light' -%}{{ ((a.get('brightness') | float(255)) / 2.55) | round(0) | int if st == 'on' else 0 }}
+                  {%- elif d == 'cover' -%}{{ a.get('current_position') | float(100 if st == 'open' else 0) | round(0) | int }}
+                  {%- elif d == 'fan' -%}{{ (a.get('percentage') | float(100)) | round(0) | int if st == 'on' else 0 }}
+                  {%- elif d == 'media_player' -%}{{ ((a.get('volume_level') | float(0)) * 100) | round(0) | int }}
+                  {%- elif d == 'climate' -%}{{ a.get('temperature') | float('-') }}
+                  {%- else -%}{{ st | float('-') }}{%- endif -%}
+                {%- endset -%}
+                {%- set w = (a.get('hvac_action') or st) if d == 'climate' else 'scene' if d == 'scene' else st -%}
+                S {{ i }} {{ val }}|X {{ i }} {{ (w | string | replace(' ', '_'))[:12] }}
+                {%- if d == 'climate' -%}|C {{ i }} {{ a.get('current_temperature') | float('-') }}{%- endif -%}
+              {%- endmacro -%}
+              {%- set ns = namespace(out=[]) -%}
+              {%- set full = sync and not late -%}
+              {%- if full -%}
+                {%- set ns.out = ['V 2', 'L ' ~ targets | count] -%}
+                {%- for p in presets -%}
+                  {%- set ns.out = ns.out + ['N ' ~ loop.index0 ~ ' ' ~ (p.name | default('?') | string)[:16] | trim] -%}
+                {%- endfor -%}
+              {%- endif -%}
+              {%- set ch = namespace(out=[]) -%}
+              {%- if late -%}
+                {%- for st in states if st.entity_id in targets and as_timestamp(st.last_updated, 0) > started | float(0) -%}
+                  {%- set ch.out = ch.out + [st.entity_id] -%}
+                {%- endfor -%}
+              {%- endif -%}
+              {%- set todo = targets if full else ch.out if late else
+                             [trigger.entity_id] if trigger.id == 'state' else [] -%}
+              {%- for e in todo -%}
+                {%- set i = targets.index(e) -%}
+                {%- set d = e.split('.')[0] -%}
+                {%- set a = dict(brightness=state_attr(e, 'brightness'), current_position=state_attr(e, 'current_position'),
+                                 percentage=state_attr(e, 'percentage'), volume_level=state_attr(e, 'volume_level'),
+                                 temperature=state_attr(e, 'temperature'), hvac_action=state_attr(e, 'hvac_action'),
+                                 current_temperature=state_attr(e, 'current_temperature')) -%}
+                {%- set cur = now_lines(i, d, states(e), a).split('|') -%}
+                {%- if full -%}
+                  {%- set lo -%}
+                    {%- if d == 'climate' -%}{{ state_attr(e, 'min_temp') | float(7) }}
+                    {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'min') | float(0) }}
+                    {%- else -%}0{%- endif -%}
+                  {%- endset -%}
+                  {%- set hi -%}
+                    {%- if d == 'climate' -%}{{ state_attr(e, 'max_temp') | float(35) }}
+                    {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'max') | float(100) }}
+                    {%- elif d == 'scene' -%}1
+                    {%- else -%}100{%- endif -%}
+                  {%- endset -%}
+                  {%- set step -%}
+                    {%- if d == 'climate' -%}{{ state_attr(e, 'target_temp_step') | float(0.5) }}
+                    {%- elif d in ['number', 'input_number'] -%}{{ state_attr(e, 'step') | float(1) }}
+                    {%- else -%}1{%- endif -%}
+                  {%- endset -%}
+                  {%- set unit -%}
+                    {%- if d == 'climate' -%}°
+                    {%- elif d in ['number', 'input_number'] -%}{{ (state_attr(e, 'unit_of_measurement') or '-') | replace(' ', '') }}
+                    {%- elif d == 'scene' -%}-
+                    {%- else -%}%{%- endif -%}
+                  {%- endset -%}
+                  {%- set name = (state_attr(e, 'friendly_name') or e)[:24] | trim -%}
+                  {%- set area = (area_name(e) or state_attr(e, 'group_name') or '')[:24] | trim -%}
+                  {%- set ns.out = ns.out + ['D ' ~ i ~ ' ' ~ lo ~ ' ' ~ hi ~ ' ' ~ step ~ ' ' ~ unit ~ ' ' ~ name,
+                                             'R ' ~ i ~ ' ' ~ d ~ (' ' ~ area if area else '')] -%}
+                  {%- if d == 'cover' and presets | count > 0 -%}
+                    {%- set pn = namespace(out=[]) -%}
+                    {%- for p in presets -%}
+                      {%- set pos = p.position if p.position is defined else '-' -%}
+                      {%- if pos is mapping -%}{%- set pos = pos[e] if e in pos else pos.get('default', '-') -%}{%- endif -%}
+                      {%- set pn.out = pn.out + [(pos | int(0)) | string if pos | string != '-' else '-'] -%}
+                    {%- endfor -%}
+                    {%- set ns.out = ns.out + ['P ' ~ i ~ ' ' ~ pn.out | join(' ')] -%}
+                  {%- endif -%}
+                  {%- set ns.out = ns.out + cur -%}
+                {%- elif late -%}
+                  {%- set ns.out = ns.out + cur -%}
+                {%- else -%}
+                  {#- a state change: the lines that differ from before it, with the values of now -#}
+                  {%- set fr = trigger.from_state -%}
+                  {%- set old = now_lines(i, d, fr.state, fr.attributes).split('|') if fr else [] -%}
+                  {%- set ns.out = ns.out + (cur | reject('in', old) | list) -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {#- the house's energy: on sync, and when the knob asks ("energy") -#}
+              {%- if (energy_in.grid or energy_in.gas_day) and (full or verb == 'energy') -%}
+                {%- for key, e in energy_in.items() if e -%}
+                  {%- set v = states(e) | float(none) -%}
+                  {%- set u = state_attr(e, 'unit_of_measurement') or '' -%}
+                  {%- if v is none -%}
+                    {%- set v = '-' -%}
+                  {%- elif key.startswith('gas_') -%}
+                    {#- litres: m³, L or ft³; flow per hour, from per minute too -#}
+                    {%- set base = u.split('/')[0] -%}
+                    {%- set v = v * (1000 if base == 'm³' else 28.3168 if base == 'ft³' else 1) -%}
+                    {%- set v = v * 60 if u.endswith('/min') else v -%}
+                    {%- set v = v / now().day if key == 'gas_avg' else v -%}
+                    {%- set v = v | round(0) | int -%}
+                  {%- elif key.startswith('day_') -%}
+                    {%- set v = (v / 1000 if u == 'Wh' else v * 1000 if u == 'MWh' else v) | round(1) -%}
+                  {%- else -%}
+                    {%- set v = v * 1000 if u == 'kW' else v -%}
+                    {%- set v = -v if (key == 'grid' and grid_invert) or (key == 'battery' and battery_invert) else v -%}
+                    {%- set v = v | round(0) | int -%}
+                  {%- endif -%}
+                  {%- set ns.out = ns.out + ['E ' ~ key ~ ' ' ~ v] -%}
+                {%- endfor -%}
+              {%- endif -%}
+              {{ ns.out }}
+            writes: >-
+              {#- greedy packing; bytes counted high for anything outside printable ASCII -#}
+              {%- set w = namespace(out=[], cur='', n=0) -%}
+              {%- for l in lines -%}
+                {%- set n = l | length + 3 * (l | regex_findall('[^ -~]') | length) -%}
+                {%- if w.cur and w.n + 1 + n > 240 -%}
+                  {%- set w.out = w.out + [w.cur] -%}
+                  {%- set w.cur = l -%}
+                  {%- set w.n = n -%}
+                {%- else -%}
+                  {%- set w.cur = w.cur ~ '\n' ~ l if w.cur else l -%}
+                  {%- set w.n = w.n + n + (1 if w.n else 0) -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {{ w.out + ([w.cur] if w.cur else []) }}
+        - repeat:
+            for_each: "{{ writes }}"
+            sequence:
+              - action: "{{ send_action }}"
+                data: { msg: "{{ repeat.item }}" }

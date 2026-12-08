@@ -14,7 +14,8 @@ chips**: an ESP32-S3 (display, knob, touch, haptics, Wi-Fi) and a classic ESP32 
 | `preview/` | `knob_starter`'s LVGL UI in the browser (WebAssembly), with a 60 fps budget check for the S3 |
 | `coproc_sleep/` | ESP-IDF app for the classic ESP32 co-processor: deep sleep forever (battery saver) |
 | `tools/batt-sd.mjs` | summarises the battery log the knob keeps on its SD card |
-| `firmware/` | factory images for both chips (restore) |
+| `firmware/` | factory images for both chips (restore); releases add the knob's own builds |
+| `tests/` | host tests of the knob's logic and the blueprint's templates (CI runs them) |
 | `docs/COMPARISON.md` | how this compares to other projects for this board, and what was borrowed |
 
 ## For users: no installs
@@ -58,7 +59,18 @@ knob-flash backup <s3|esp32>
 
 ### Building the binaries
 
-Everything builds on one Linux machine; CI (`.github/workflows/build.yml`) runs the same steps on each push.
+Everything builds on one Linux machine. CI (`.github/workflows/build.yml`) runs the tests and a
+firmware build on every push. Binaries are not committed: a tag (`v1.2.0`) builds them and
+publishes a GitHub Release with the firmware images, the flasher zips, the web preview
+(`knob-preview.html`) and the Home Assistant files.
+
+**Tests** (no hardware needed):
+
+```
+make -C tests/host                 # app logic, device list parser, line splitter (ASan + UBSan)
+python3 tests/blueprint_test.py    # the blueprint's templates against a mock Home Assistant
+cd flasher && npm test             # the flasher against a simulated board
+```
 
 **Firmware** (ESP-IDF 5.4.1, LVGL 9.6, `esp_lcd_sh8601` 1.0.1):
 

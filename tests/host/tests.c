@@ -1,0 +1,269 @@
+/* tests.c — host tests of the knob's logic: the line splitter, the device list parser and the
+ * app (home, groups, menu, the link to Home Assistant) against fake screens and a fake link.
+ * make -C tests/host */
+#include <stdio.h>
+#include <string.h>
+#include "app.h"
+#include "app_int.h"
+#include "fake.h"
+#include "lines.h"
+#include "link.h"
+#include "targets.h"
+
+static int s_failed, s_checks;
+#define CHECK(c) do { s_checks++; if (!(c)) { s_failed++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#define CHECK_STR(a, b) do { const char *a_ = (a), *b_ = (b); s_checks++; \
+    if (!a_ || strcmp(a_, b_)) { s_failed++; printf("  FAIL %s:%d: \"%s\" != \"%s\"\n", __FILE__, __LINE__, a_ ? a_ : "(null)", b_); } } while (0)
+
+/* ------------------------------------------------------------------ lines ---- */
+static char s_got[8][64];
+static int s_got_n, s_got_max = 8;
+static bool collect(const char *line, void *ctx)
+{
+    (void)ctx;
+    if (s_got_n >= s_got_max) return false;
+    snprintf(s_got[s_got_n++], sizeof s_got[0], "%s", line);
+    return true;
+}
+
+static void test_lines(void)
+{
+    char buf[128];
+    s_got_n = 0;
+    strcpy(buf, "L 3\r\n\nD 0 0 100 1 % Lamp\nS 0 50");
+    CHECK(lines_split(buf, 64, collect, NULL) == 3);
+    CHECK_STR(s_got[0], "L 3");
+    CHECK_STR(s_got[1], "D 0 0 100 1 % Lamp");
+    CHECK_STR(s_got[2], "S 0 50");
+
+    /* cut to max - 1 bytes, not inside a UTF-8 character: "ab" + "é" (2 bytes) + "c" */
+    s_got_n = 0;
+    strcpy(buf, "ab\xC3\xA9" "c");
+    CHECK(lines_split(buf, 4, collect, NULL) == 1);
+    CHECK_STR(s_got[0], "ab");
+
+    /* no room: -1 */
+    s_got_n = 0;
+    s_got_max = 1;
+    strcpy(buf, "a\nb");
+    CHECK(lines_split(buf, 64, collect, NULL) == -1);
+    s_got_max = 8;
+}
+
+/* ---------------------------------------------------------------- targets ---- */
+static void apply(const char *line)
+{
+    int slot;
+    targets_apply(line, &slot);
+}
+
+static void test_targets(void)
+{
+    targets_demo();
+    CHECK(!targets_from_ha());
+    CHECK(targets_room_count() == 2);
+
+    /* a long list in many areas: nothing caps it at the old 24 devices or 8 rooms */
+    char l[64];
+    apply("L 60");
+    CHECK(targets_count() == 60);
+    for (int i = 0; i < 60; i++) {
+        snprintf(l, sizeof l, "R %d light Room %d", i, i / 5);
+        apply(l);
+    }
+    CHECK(targets_room_count() == 12);
+    CHECK(targets_get(59)->room == 11);
+    apply("R 59 light room 0");               /* areas match without case */
+    CHECK(targets_get(59)->room == 0);
+
+    apply("L 1000");
+    CHECK(targets_count() == TARGETS_LIMIT);
+
+    apply("L 2");
+    apply("D 0 7 30 0.5 \xC2\xB0 Hallway");
+    apply("S 0 21.5");
+    const target_t *t = targets_get(0);
+    CHECK(t->min == 70 && t->max == 300 && t->step == 5);
+    CHECK(target_value(t, t->actual) == 215);
+    apply("V 2");
+    CHECK(targets_version() == 2);
+    CHECK(targets_get(2) == NULL);
+}
+
+/* -------------------------------------------------------------------- app ---- */
+static void tick(uint32_t ms)
+{
+    fake_now += ms;
+    app_tick();
+}
+
+/* the link comes up and Home Assistant answers the sync with this list */
+static void connect(const char *list)
+{
+    fake_reset();
+    app_init();
+    tick(10);                                /* the link was down: the app sees it */
+    fake_connected = true;
+    tick(10);
+    CHECK_STR(fake_sent(), "sync");
+    fake_ha(list);
+    tick(10);
+    tick(500);                               /* past the pause after "sync" */
+}
+
+static const char *const LIVING =
+    "V 2\nL 9\nN 0 Open\nN 1 Closed\n"
+    "D 0 0 100 1 % Living Ceiling\nR 0 light Living\nS 0 50\nX 0 on\n"
+    "D 1 0 100 1 % Living Floor\nR 1 light Living\nS 1 50\nX 1 on\n"
+    "D 2 0 100 1 % Living Corner\nR 2 light Living\nS 2 0\nX 2 off\n"
+    "D 3 0 1 1 - Living Relax\nR 3 scene Living\nS 3 0\nX 3 scene\n"
+    "D 4 0 100 1 % Living Left\nR 4 cover Living\nS 4 0\nX 4 closed\nP 4 100 0\n"
+    "D 5 0 100 1 % Living Right\nR 5 cover Living\nS 5 0\nX 5 closed\nP 5 100 0\n"
+    "D 6 0 100 1 % Living Speaker\nR 6 media_player Living\nS 6 20\nX 6 paused\n"
+    "D 7 0 100 1 % Kitchen Lamp\nR 7 light Kitchen\nS 7 0\nX 7 off\n"
+    "D 8 0 100 1 % Bedroom Fan\nR 8 fan Bedroom\nS 8 0\nX 8 off\n";
+
+static void test_sync_and_version(void)
+{
+    connect(LIVING);
+    CHECK(targets_from_ha());
+    CHECK(targets_count() == 9);
+    CHECK(targets_room_count() == 3);
+    CHECK(fake_status[0] == 0);              /* "V 2" came first */
+
+    /* an older blueprint: no "V" before the list */
+    fake_ha("L 1\nD 0 0 100 1 % Lamp\nR 0 light\n");
+    tick(10);
+    CHECK_STR(fake_status, "Update the blueprint");
+
+    /* lines were dropped: the knob asks for everything again */
+    fake_clear_sent();
+    fake_lost = true;
+    tick(200);
+    CHECK_STR(fake_sent(), "sync");
+}
+
+static void test_requests_and_menu(void)
+{
+    connect(LIVING);
+    /* the long press: the app task builds the menu, while the finger is still down */
+    fake_finger = true;
+    app_on_menu();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_MENU);
+    /* Lights, Curtains (one item each), Speaker; scenes are no item of their own */
+    CHECK(fake_menu_count == 3);
+    CHECK(fake_menu[0].id == APP_MENU_LIGHTS);
+    CHECK_STR(fake_menu[0].label, "Lights");
+    CHECK_STR(fake_menu[0].value, "33");     /* (50 + 50 + 0) / 3 */
+    CHECK(fake_menu[1].id == APP_MENU_COVERS);
+    CHECK_STR(fake_menu[2].label, "Speaker");
+
+    /* the finger let go before the app answered: no menu stays up */
+    fake_view = UI_VIEW_HOME;
+    fake_menu_count = -1;
+    fake_finger = false;
+    app_on_menu();
+    tick(10);
+    CHECK(fake_menu_count == -1 && fake_view == UI_VIEW_HOME);
+
+    /* many requests at once: the queue keeps what fits and drops the rest */
+    for (int i = 0; i < 20; i++) app_on_tap();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME || fake_view == UI_VIEW_COVERS);
+}
+
+static void test_big_menu(void)
+{
+    /* one room with 20 fans: the menu takes UI_MENU_LIMIT - 1 of them */
+    char list[4096] = "V 2\nL 20\n";
+    for (int i = 0; i < 20; i++) {
+        char l[160];
+        snprintf(l, sizeof l, "D %d 0 100 1 %% Fan %d\nR %d fan Hall\nS %d 0\nX %d off\n", i, i, i, i, i);
+        strcat(list, l);
+    }
+    connect(list);
+    fake_finger = true;
+    app_on_menu();
+    tick(10);
+    CHECK(fake_menu_count == UI_MENU_LIMIT - 1);
+}
+
+static void test_lights_pacing(void)
+{
+    connect(LIVING);
+    fake_clear_sent();
+    app_on_menu_pick(APP_MENU_LIGHTS);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_COVERS);
+    app_knob(1, 200);
+    tick(10);
+    CHECK_STR(fake_sent(), "set 0,1,2 34");  /* the three lights at once, one past 33 */
+    app_knob(1, 200);
+    tick(150);                               /* three lights: 300 ms before the next */
+    CHECK(fake_sent() == NULL);
+    tick(150);
+    CHECK_STR(fake_sent(), "set 0,1,2 35");
+
+    /* scenes: a tap on the ring, one detent right is the first scene */
+    app_on_ring(0);
+    tick(10);
+    app_knob(1, 200);
+    tick(400);
+    CHECK_STR(fake_sent(), "set 3 1");
+}
+
+static void test_curtains_settle(void)
+{
+    connect(LIVING);
+    fake_clear_sent();
+    app_on_menu_pick(APP_MENU_COVERS);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_COVERS);
+    app_knob(-1, 200);                       /* left: the more open preset, Open */
+    tick(200);
+    CHECK(fake_sent() == NULL);              /* the knob hasn't rested yet */
+    tick(250);
+    CHECK_STR(fake_sent(), "set 4,5 100");
+
+    /* a ring alone: its own value, also after the knob rests */
+    app_on_ring(0);
+    tick(10);
+    app_knob(-1, 200);                       /* left opens */
+    tick(100);
+    CHECK(fake_sent() == NULL);
+    tick(400);
+    const char *m = fake_sent();
+    CHECK(m && strncmp(m, "set 4 ", 6) == 0);
+}
+
+static void test_resync_on_wake(void)
+{
+    connect(LIVING);
+    fake_clear_sent();
+    fake_now += 31u * 60u * 1000u;            /* half an hour later the screen wakes */
+    app_home();
+    tick(10);
+    CHECK_STR(fake_sent(), "sync");
+}
+
+int main(void)
+{
+    struct { const char *name; void (*fn)(void); } tests[] = {
+        { "lines", test_lines },
+        { "targets", test_targets },
+        { "sync and version", test_sync_and_version },
+        { "requests and menu", test_requests_and_menu },
+        { "big menu", test_big_menu },
+        { "lights pacing", test_lights_pacing },
+        { "curtains settle", test_curtains_settle },
+        { "resync on wake", test_resync_on_wake },
+    };
+    for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
+        int before = s_failed;
+        tests[i].fn();
+        printf("%s %s\n", s_failed == before ? "ok  " : "FAIL", tests[i].name);
+    }
+    printf("%d checks, %d failed\n", s_checks, s_failed);
+    return s_failed != 0;
+}

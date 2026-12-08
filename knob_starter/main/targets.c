@@ -1,9 +1,12 @@
 #include "targets.h"
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
-static target_t s_t[TARGETS_MAX];
-static int s_count;
+static target_t *s_t;                 /* s_cap entries, s_count used; grows, never shrinks */
+static int s_count, s_cap;
+static int16_t *s_first;              /* rooms_rebuild: a device of each room (s_cap entries) */
+static int s_version;
 static bool s_from_ha;
 static int s_room_count;
 static char s_preset_name[PRESETS_MAX][PRESET_NAME_MAX + 1];
@@ -31,18 +34,31 @@ static void set_default(target_t *t, const char *name)
  * knob never shows their names. Devices without an area share a room too. */
 static void rooms_rebuild(void)
 {
-    int first[ROOMS_MAX];                  /* a device of each room, for its area */
     s_room_count = 0;
     for (int i = 0; i < s_count; i++) {
         int r = 0;
-        while (r < s_room_count && strcasecmp(s_t[first[r]].area, s_t[i].area) != 0) r++;
-        if (r == s_room_count) {
-            if (s_room_count < ROOMS_MAX) first[s_room_count++] = i;
-            else r = ROOMS_MAX - 1;        /* too many areas: they share the last room */
-        }
-        s_t[i].room = (int8_t)r;
+        while (r < s_room_count && strcasecmp(s_t[s_first[r]].area, s_t[i].area) != 0) r++;
+        if (r == s_room_count) s_first[s_room_count++] = (int16_t)i;
+        s_t[i].room = (int16_t)r;
     }
     if (s_room_count == 0) s_room_count = 1;
+}
+
+/* room for n devices; false (and the list unchanged) if there is no memory for it */
+static bool reserve(int n)
+{
+    if (n <= s_cap) return true;
+    int cap = s_cap ? s_cap : 16;
+    while (cap < n) cap *= 2;
+    if (cap > TARGETS_LIMIT) cap = TARGETS_LIMIT;
+    target_t *t = realloc(s_t, (size_t)cap * sizeof *t);
+    if (!t) return false;
+    s_t = t;
+    int16_t *f = realloc(s_first, (size_t)cap * sizeof *f);
+    if (!f) return false;
+    s_first = f;
+    s_cap = cap;
+    return true;
 }
 
 static void demo(int i, const char *room, const char *name, target_dom_t dom, int pct, const char *state)
@@ -72,6 +88,7 @@ void targets_demo(void)
 {
     static const char *const names[] = { "Open", "Default", "Closed" };
     static const int8_t pos[3][3] = { { 100, 60, 0 }, { 100, 60, 0 }, { 100, 20, 0 } };
+    if (!reserve(13)) return;
     s_count = 13;
     s_from_ha = false;
     demo(0,  "Living room", "Ceiling",      DOM_LIGHT,   70, "on");
@@ -104,6 +121,7 @@ void targets_demo(void)
 }
 
 int targets_room_count(void) { return s_room_count; }
+int targets_version(void) { return s_version; }
 
 const char *target_short_name(const target_t *t)
 {
@@ -252,10 +270,14 @@ tgt_change_t targets_apply(const char *line, int *slot)
     int i = 0;
     *slot = -1;
     switch (line[0]) {
+    case 'V':
+        if (!parse_int(&p, &s_version)) s_version = 0;
+        return TGT_VERSION;
     case 'L': {
         int n;
         if (!parse_int(&p, &n) || n < 0) return TGT_NONE;
-        if (n > TARGETS_MAX) n = TARGETS_MAX;
+        if (n > TARGETS_LIMIT) n = TARGETS_LIMIT;
+        if (!reserve(n)) n = s_cap;             /* out of memory: the first ones */
         for (int k = 0; k < n; k++) set_default(&s_t[k], "...");
         s_count = n;
         s_from_ha = true;
