@@ -148,6 +148,8 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
   Default → Open), **right:** the next more closed one; the presets show in the gap at the
   bottom. **Tap a ring:** the knob moves that cover alone (left opens); **tap the middle:** back to
   all of them, and again to the room. The presets and the names come from Home Assistant.
+  Nothing goes to Home Assistant until the knob rests for 0.4 s: a quick turn through Default to
+  Open sends Open only.
 - **Lights** (a room's lights, a Hue room for example): one ring, the room's brightness, lit from
   the left. **Turn:** dim or brighten all of them together; all the way left turns them off.
   **Tap the ring:** scenes. **Turn** one detent per scene, from Off (left) to the room's scenes,

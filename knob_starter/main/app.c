@@ -6,6 +6,8 @@
 #include "link.h"
 
 #define SEND_EVERY_MS      150   /* at most ~7 "set" messages per second while turning */
+#define COVER_SETTLE_MS    400   /* curtains: sent once the knob rests this long, so a motor
+                                    isn't started and reversed for every detent on the way */
 #define ADOPT_AFTER_MS    2000   /* a state from HA replaces the knob's value once it rests */
 #define DEMO_MS_PER_STEP    60   /* demo devices: "actual" follows at ~17 steps/s */
 
@@ -528,16 +530,20 @@ static void covers_step(int delta)
  * message, "set 0,1,2 40" (one service call in Home Assistant, not one per light). */
 static void send_goals(void)
 {
-    while (s_goal_pending) {
+    uint32_t ready = s_goal_pending;
+    if (plat_ms() - s_goal_ms < COVER_SETTLE_MS)        /* curtains wait for the knob to rest */
+        for (int i = 0; i < targets_count(); i++)
+            if (targets_get(i)->dom == DOM_COVER) ready &= ~(1u << i);
+    while (ready) {
         int first = 0;
-        while (!(s_goal_pending & (1u << first))) first++;
+        while (!(ready & (1u << first))) first++;
         target_t *t = targets_get(first);
         char msg[LINK_LINE_MAX], v[16];
         target_format(t, pct_index(t, s_goal[first]), false, v, sizeof v);
         uint32_t sent = 0;
         size_t n = (size_t)snprintf(msg, sizeof msg, "set ");
         for (int i = first; i < targets_count() && n + 16 + strlen(v) < sizeof msg; i++) {
-            if (!(s_goal_pending & (1u << i))) continue;
+            if (!(ready & (1u << i))) continue;
             target_t *o = targets_get(i);
             char w[16];
             target_format(o, pct_index(o, s_goal[i]), false, w, sizeof w);
@@ -548,6 +554,7 @@ static void send_goals(void)
         snprintf(msg + n, sizeof msg - n, " %s", v);
         if (!link_send(msg)) return;
         s_goal_pending &= ~sent;
+        ready &= ~sent;
         if (t->dom == DOM_SCENE)             /* turned on: nothing to wait for */
             for (int i = first; i < targets_count(); i++) if (sent & (1u << i)) s_goal[i] = -1;
         s_last_send_ms = plat_ms();
@@ -1078,7 +1085,9 @@ void app_tick(void)
         group_refresh();
     }
 
-    if (s_send_pending && up && now - s_last_send_ms >= SEND_EVERY_MS && send_cmd()) s_send_pending = false;
+    const target_t *sel = targets_get(s_sel);
+    bool settled = !sel || sel->dom != DOM_COVER || now - s_last_turn_ms >= COVER_SETTLE_MS;
+    if (s_send_pending && settled && up && now - s_last_send_ms >= SEND_EVERY_MS && send_cmd()) s_send_pending = false;
     if (s_goal_pending && up && now - s_last_send_ms >= SEND_EVERY_MS) send_goals();
     /* The house's energy only when someone may look: Home Assistant doesn't push it. */
     if (up && now - s_energy_ms >= ENERGY_EVERY_MS && targets_has_energy()) {

@@ -63,7 +63,8 @@ area named like its Hue room. The knob shows a scene's name without the area's n
 
 **Curtains.** A room's covers share one screen, a ring each. Turning left moves all of them to
 the next more open preset, turning right to the next more closed one; a tap on a ring hands the
-knob to that cover alone. The presets are the blueprint's *Curtain presets* input, a list of names
+knob to that cover alone. The knob sends a curtain's new position once it has rested for 0.4 s,
+so turning through several presets moves the motors once, to the last one. The presets are the blueprint's *Curtain presets* input, a list of names
 and positions, most open to most closed or in any order (the knob sorts them by how open they
 leave the room). A position is one number for every cover, or one per cover:
 
