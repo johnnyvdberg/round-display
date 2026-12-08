@@ -30,7 +30,7 @@
 #include "esp_err.h"
 
 #define LINK_LINE_MAX 160     /* a "D" line with a 24-character non-ASCII name fits */
-#define LINK_WRITE_MAX 253    /* one write: the 256-byte ATT MTU (sdkconfig) less 3 */
+#define LINK_WRITE_MAX 240    /* Home Assistant packs lines up to this: fits the 256-byte MTU */
 
 esp_err_t link_start(const char *name);
 bool      link_connected(void);                /* a central is connected and subscribed */

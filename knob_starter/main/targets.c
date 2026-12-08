@@ -55,13 +55,23 @@ static void demo(int i, const char *room, const char *name, target_dom_t dom, in
     strcpy(t->state, state);
 }
 
+/* The demo's living room scenes and the brightness each gives its lights. */
+static const struct { const char *name; int pct; } DEMO_SCENES[] = {
+    { "Relax", 40 }, { "Read", 100 }, { "Concentrate", 80 }, { "Nightlight", 5 },
+};
+
+int targets_demo_scene_pct(const target_t *t)
+{
+    if (s_from_ha || t->dom != DOM_SCENE) return -1;
+    for (size_t k = 0; k < sizeof DEMO_SCENES / sizeof DEMO_SCENES[0]; k++)
+        if (strcmp(t->name, DEMO_SCENES[k].name) == 0) return DEMO_SCENES[k].pct;
+    return -1;
+}
+
 void targets_demo(void)
 {
     static const char *const names[] = { "Open", "Default", "Closed" };
     static const int8_t pos[3][3] = { { 100, 60, 0 }, { 100, 60, 0 }, { 100, 20, 0 } };
-    static const struct { const char *name; int pct; } scenes[] = {
-        { "Relax", 40 }, { "Read", 100 }, { "Concentrate", 80 }, { "Nightlight", 5 },
-    };
     s_count = 13;
     s_from_ha = false;
     demo(0,  "Living room", "Ceiling",      DOM_LIGHT,   70, "on");
@@ -71,10 +81,7 @@ void targets_demo(void)
     demo(4,  "Living room", "Far side",     DOM_COVER,   20, "open");
     demo(5,  "Living room", "Heating",      DOM_CLIMATE, 0,  "heating");
     demo(6,  "Living room", "Speaker",      DOM_MEDIA,   34, "paused");
-    for (int k = 0; k < 4; k++) {
-        demo(7 + k, "Living room", scenes[k].name, DOM_SCENE, 0, "scene");
-        s_t[7 + k].current = scenes[k].pct;   /* what the demo's lights go to */
-    }
+    for (int k = 0; k < 4; k++) demo(7 + k, "Living room", DEMO_SCENES[k].name, DOM_SCENE, 0, "scene");
     demo(11, "Bedroom",     "Lamp",         DOM_LIGHT,   0,  "off");
     demo(12, "Bedroom",     "Fan",          DOM_FAN,     0,  "off");
     s_preset_count = 3;

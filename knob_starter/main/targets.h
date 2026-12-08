@@ -68,7 +68,7 @@ typedef struct {
     uint8_t dom;                 /* target_dom_t */
     int8_t  room;                /* its area's room, 0..targets_room_count()-1 */
     bool has_current;
-    int  current;                /* climate: room temperature, tenths; demo scene: its brightness */
+    int  current;                /* climate: room temperature, tenths */
     char state[TARGET_STATE_MAX + 1];  /* "" = not sent */
     char area[AREA_MAX + 1];     /* "" = none */
     int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */
@@ -83,6 +83,7 @@ typedef enum { EN_GRID, EN_SOLAR, EN_BATTERY, EN_HOME,            /* W */
 
 void         targets_demo(void);
 bool         targets_from_ha(void);     /* false while the demo device is shown */
+int          targets_demo_scene_pct(const target_t *t);   /* a demo scene's brightness, else -1 */
 int          targets_count(void);
 target_t    *targets_get(int slot);     /* NULL if out of range */
 int          targets_room_count(void);  /* at least 1 */

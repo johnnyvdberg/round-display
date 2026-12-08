@@ -14,6 +14,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "board_config.h"
 #include "knob.h"
+#include "targets.h"
 
 static const char *TAG = "link";
 
@@ -59,15 +60,11 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
             size_t n = (size_t)(end - p);
             while (n && (p[n - 1] == '\n' || p[n - 1] == '\r')) n--;
             if (!n) continue;
+            p[n] = 0;                              /* end was found already: safe to cut here */
             line_t l;
             /* a longer line is cut, not refused: with write-without-response nobody would
              * hear about a refusal, and targets_apply() copes with a shortened name */
-            if (n > sizeof l.text - 1) {
-                n = sizeof l.text - 1;
-                while (n && ((unsigned char)p[n] & 0xC0) == 0x80) n--;   /* not mid-character */
-            }
-            memcpy(l.text, p, n);
-            l.text[n] = 0;
+            copy_utf8(l.text, p, sizeof l.text);
             if (xQueueSend(s_rx, &l, 0) != pdTRUE) ESP_LOGW(TAG, "rx queue full, dropped \"%s\"", l.text);
         }
         knob_post(KNOB_SRC_POKE);                  /* the app task may be in a long wait */

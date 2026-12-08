@@ -231,11 +231,10 @@ static uint32_t s_ha_tick, s_ha_warm;
 
 /* HA -> knob: writes of up to 240 bytes, lines packed with '\n' like the blueprint does; each
  * write takes ~40 ms. knob -> HA: one line per notification. */
-#define HA_WRITE_MAX 240
-typedef struct { char text[HA_WRITE_MAX + 1]; uint32_t due; } msg_t;
+typedef struct { char text[LINK_WRITE_MAX + 1]; uint32_t due; } msg_t;
 static msg_t s_rx[48], s_out[8];
 static int s_rx_n, s_out_n;
-static char s_pack[HA_WRITE_MAX + 1];      /* the write being filled */
+static char s_pack[LINK_WRITE_MAX + 1];    /* the write being filled */
 static int s_rx_pos;                       /* read position in s_rx[0] */
 
 static void tenths(char *buf, size_t n, int v) { target_format_tenths(v, "", buf, n); }
@@ -254,14 +253,14 @@ static void ha_flush(void)
 static void ha_send(const char *text)
 {
     size_t have = lv_strlen(s_pack), n = lv_strlen(text);
-    if (have && have + 1 + n > HA_WRITE_MAX) { ha_flush(); have = 0; }
+    if (have && have + 1 + n > LINK_WRITE_MAX) { ha_flush(); have = 0; }
     if (have) s_pack[have++] = '\n';
     lv_strlcpy(s_pack + have, text, sizeof s_pack - have);
 }
 
 /* what the knob last got from each device: a state change sends only the lines that differ */
-static int s_sent_val[32], s_sent_cur[32];
-static const char *s_sent_word[32];
+static int s_sent_val[HA_N], s_sent_cur[HA_N];
+static const char *s_sent_word[HA_N];
 
 static void ha_state(int i)
 {
@@ -324,6 +323,14 @@ static void energy_sim(void)
     s_gas_day += s_gas_rate * 5 * 20 / 3600;                 /* a fast day, so it shows */
 }
 
+/* digits at *p as a number, -1 if none; *p moves past them */
+static int parse_uint(const char **p)
+{
+    int v = -1;
+    while (**p >= '0' && **p <= '9') v = (v < 0 ? 0 : v * 10) + (*(*p)++ - '0');
+    return v;
+}
+
 static void ha_handle(const char *cmd)
 {
     if (lv_strcmp(cmd, "energy") == 0) {           /* the knob asks; nothing is pushed */
@@ -352,20 +359,20 @@ static void ha_handle(const char *cmd)
         ha_energy();
     } else if (lv_strncmp(cmd, "set ", 4) == 0) {
         /* "set <slot> <value>" or "set <slot>,<slot>,... <value>" */
-        int slots[32], n = 0;
+        int slots[HA_N], n = 0;
         const char *p = cmd + 4;
         for (;;) {
-            int slot = -1;
-            while (*p >= '0' && *p <= '9') slot = (slot < 0 ? 0 : slot * 10) + (*p++ - '0');
-            if (slot >= 0 && slot < HA_N && n < 32) slots[n++] = slot;
+            int slot = parse_uint(&p);
+            if (slot >= 0 && slot < HA_N && n < HA_N) slots[n++] = slot;
             if (*p != ',') break;
             p++;
         }
         if (n == 0 || *p != ' ') return;
         p++;
-        int v = 0, frac = 0, neg = *p == '-';
+        int frac = 0, neg = *p == '-';
         if (neg) p++;
-        while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
+        int v = parse_uint(&p);
+        if (v < 0) v = 0;
         if (*p == '.' && p[1] >= '0' && p[1] <= '9') frac = p[1] - '0';
         v = v * 10 + frac;
         for (int k = 0; k < n; k++) {
@@ -374,10 +381,9 @@ static void ha_handle(const char *cmd)
                 const char *q = d->presets;
                 for (int i = 0; i < HA_N && *q; i++) {
                     if (lv_strcmp(s_ha[i].kind, "light") || lv_strcmp(s_ha[i].area, d->area)) continue;
-                    int pct = 0;
                     while (*q == ' ') q++;
-                    while (*q >= '0' && *q <= '9') pct = pct * 10 + (*q++ - '0');
-                    s_ha[i].target = pct * 10;
+                    int pct = parse_uint(&q);
+                    s_ha[i].target = (pct < 0 ? 0 : pct) * 10;
                 }
                 continue;
             }
