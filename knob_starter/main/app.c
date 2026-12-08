@@ -110,7 +110,7 @@ static void row_value(int slot, const target_t *t, char *buf, size_t n)
     case DOM_COVER:   if (target_is_on(t)) snprintf(buf, n, "%s %s", v, cover_word(t));
                       else snprintf(buf, n, "%s", cover_word(t));
                       break;
-    case DOM_MEDIA:   snprintf(buf, n, "%s", t->state[0] ? t->state : v); break;
+    case DOM_MEDIA:   snprintf(buf, n, "%s", t->state); break;
     case DOM_CLIMATE: climate_sub(t, idx, buf, n); break;
     default:          snprintf(buf, n, "%s", v); break;
     }

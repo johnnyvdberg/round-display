@@ -26,8 +26,8 @@ blueprint:
     targets:
       name: Devices
       description: >-
-        In the order the knob shows them. Give them areas in Home Assistant; devices without
-        one go to a room called Home. Add scenes too: the knob offers them on its lights screen,
+        In the order the knob shows them. Give them areas in Home Assistant: each area is a room
+        on the knob (unnamed), devices without one share a room. Add scenes too: the knob offers them on its lights screen,
         in this order. A Hue scene without an area goes to the room of its Hue room or zone.
       selector:
         entity:
@@ -351,9 +351,9 @@ action:
               {%- else -%}%{%- endif -%}
             {%- endset -%}
             {%- set name = (state_attr(e, 'friendly_name') or e)[:24] | trim -%}
-            {%- set area = (area_name(e) or state_attr(e, 'group_name') or 'Home')[:24] | trim -%}
+            {%- set area = (area_name(e) or state_attr(e, 'group_name') or '')[:24] | trim -%}
             {%- set ns.out = ns.out + ['D ' ~ i ~ ' ' ~ lo ~ ' ' ~ hi ~ ' ' ~ step ~ ' ' ~ unit ~ ' ' ~ name,
-                                       'R ' ~ i ~ ' ' ~ d ~ ' ' ~ area] -%}
+                                       'R ' ~ i ~ ' ' ~ d ~ (' ' ~ area if area else '')] -%}
             {%- if d == 'cover' and presets | count > 0 -%}
               {%- set pn = namespace(out=[]) -%}
               {%- for p in presets -%}

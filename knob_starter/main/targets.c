@@ -5,18 +5,15 @@
 static target_t s_t[TARGETS_MAX];
 static int s_count;
 static bool s_from_ha;
-static char s_rooms[ROOMS_MAX][ROOM_NAME_MAX + 1];
 static int s_room_count;
 static char s_preset_name[PRESETS_MAX][PRESET_NAME_MAX + 1];
-static int s_preset_count;            /* 0: none from HA, the built-in Open and Closed */
+static int s_preset_count;            /* cover presets from HA ("N" lines) */
 static int s_energy[EN_COUNT];
 static uint16_t s_energy_has;         /* bit per energy_key_t */
 static const char *const ENERGY_KEY[EN_COUNT] = {
     "grid", "solar", "battery", "home", "day_in", "day_out", "day_solar", "day_home",
     "gas_day", "gas_rate", "gas_avg",
 };
-
-#define ROOM_DEFAULT "Home"
 
 static void set_default(target_t *t, const char *name)
 {
@@ -30,25 +27,22 @@ static void set_default(target_t *t, const char *name)
 }
 
 
-/* Rooms in the order their first device comes in the list. */
+/* Rooms are Home Assistant's areas, in the order their first device comes in the list; the
+ * knob never shows their names. Devices without an area share a room too. */
 static void rooms_rebuild(void)
 {
+    int first[ROOMS_MAX];                  /* a device of each room, for its area */
     s_room_count = 0;
     for (int i = 0; i < s_count; i++) {
-        const char *name = s_t[i].area[0] ? s_t[i].area : ROOM_DEFAULT;
         int r = 0;
-        while (r < s_room_count && strcasecmp(s_rooms[r], name) != 0) r++;
+        while (r < s_room_count && strcasecmp(s_t[first[r]].area, s_t[i].area) != 0) r++;
         if (r == s_room_count) {
-            if (s_room_count < ROOMS_MAX) {
-                strcpy(s_rooms[s_room_count++], name);
-            } else {
-                r = ROOMS_MAX - 1;                 /* too many areas: they share the last room */
-                strcpy(s_rooms[r], "Other");
-            }
+            if (s_room_count < ROOMS_MAX) first[s_room_count++] = i;
+            else r = ROOMS_MAX - 1;        /* too many areas: they share the last room */
         }
         s_t[i].room = (int8_t)r;
     }
-    if (s_room_count == 0) { strcpy(s_rooms[0], ROOM_DEFAULT); s_room_count = 1; }
+    if (s_room_count == 0) s_room_count = 1;
 }
 
 static void demo(int i, const char *room, const char *name, target_dom_t dom, int pct, const char *state)
@@ -103,18 +97,12 @@ void targets_demo(void)
 }
 
 int targets_room_count(void) { return s_room_count; }
-const char *targets_room_name(int room) { return room >= 0 && room < s_room_count ? s_rooms[room] : ""; }
 
 const char *target_short_name(const target_t *t)
 {
-    const char *room = s_rooms[t->room >= 0 && t->room < s_room_count ? t->room : 0];
-    size_t n = strlen(room);
-    if (n && strlen(t->name) > n + 1 && t->name[n] == ' ') {
-        char head[ROOM_NAME_MAX + 1];
-        memcpy(head, t->name, n);
-        head[n] = 0;
-        if (strcasecmp(head, room) == 0) return t->name + n + 1;
-    }
+    size_t n = strlen(t->area);
+    if (n && strlen(t->name) > n + 1 && t->name[n] == ' ' && strncasecmp(t->name, t->area, n) == 0)
+        return t->name + n + 1;
     return t->name;
 }
 
@@ -122,25 +110,21 @@ bool target_is_on(const target_t *t)
 {
     if (t->dom == DOM_SCENE) return false;
     static const char *const off[] = { "off", "closed", "paused", "idle", "standby", "unavailable", "unknown" };
-    if (t->state[0]) {
-        for (size_t i = 0; i < sizeof off / sizeof off[0]; i++)
-            if (strcmp(t->state, off[i]) == 0) return false;
-        return true;
-    }
-    return t->actual > 0;
+    if (!t->state[0]) return false;          /* no "X" yet */
+    for (size_t i = 0; i < sizeof off / sizeof off[0]; i++)
+        if (strcmp(t->state, off[i]) == 0) return false;
+    return true;
 }
 
-int targets_preset_count(void) { return s_preset_count ? s_preset_count : 2; }
+int targets_preset_count(void) { return s_preset_count; }
 
 const char *targets_preset_name(int k)
 {
-    if (!s_preset_count) return k == 0 ? "Open" : k == 1 ? "Closed" : "";
     return k >= 0 && k < s_preset_count ? s_preset_name[k] : "";
 }
 
 int target_preset_pos(const target_t *t, int k)
 {
-    if (!s_preset_count) return k == 0 ? 100 : k == 1 ? 0 : -1;
     return k >= 0 && k < s_preset_count ? t->preset[k] : -1;
 }
 

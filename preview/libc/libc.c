@@ -115,13 +115,15 @@ float sinf(float x)
 }
 float cosf(float x) { return sinf(x + (float)M_PI / 2); }
 long lroundf(float x) { return (long)(x < 0 ? x - 0.5f : x + 0.5f); }
-int strcasecmp(const char *a, const char *b)
+int strncasecmp(const char *a, const char *b, size_t n)
 {
-    for (;; a++, b++) {
+    for (; n; n--, a++, b++) {
         int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
         if (x != y || !x) return x - y;
     }
+    return 0;
 }
+int strcasecmp(const char *a, const char *b) { return strncasecmp(a, b, (size_t)-1); }
 
 char *strncat(char *d, const char *s, size_t n)
 {

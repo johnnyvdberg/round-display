@@ -29,9 +29,9 @@ The knob's setup page hands out both, with the knob's Bluetooth address already 
    - enter the knob id;
    - pick the devices in the order you want them on the knob.
 4. **Areas.** Give the devices (or their entities) areas in Home Assistant: the knob makes a room
-   of each area, in the order its first device has in the list. Devices without an area go to a
-   room called *Home*. A name that starts with its area's name is shortened on the knob
-   ("Living Room Lamp" shows as "Lamp" in the Living Room). 8 rooms at most; more areas share the
+   of each area, in the order its first device has in the list. Devices without an area share a
+   room. The knob never shows an area's name: a device name that starts with it is shortened
+   ("Living Room Lamp" shows as "Lamp"). 8 rooms at most; more areas share the
    last one.
 
 When the proxy connects, the knob asks for the list (`sync`). The Bluetooth icon in the status
@@ -59,7 +59,7 @@ ring switches to scenes: each detent turns on the next scene, and left of the fi
 scenes to the blueprint's *Devices* with the lights, in the order the knob should offer them. For a
 Hue setup, pick the Hue room's lights (or just its group light, `light.living_room`) and its
 scenes (`scene.living_room_relax`...). A Hue scene without an area in Home Assistant goes to the
-area named like its Hue room. The knob shows a scene's name without the room's name in front.
+area named like its Hue room. The knob shows a scene's name without the area's name in front.
 
 **Curtains.** A room's covers share one screen, a ring each. Turning left moves all of them to
 the next more open preset, turning right to the next more closed one; a tap on a ring hands the
@@ -76,8 +76,8 @@ leave the room). A position is one number for every cover, or one per cover:
   position: 0
 ```
 
-A cover that a preset doesn't name (and that has no `default`) stays where it is. Without the
-input, the knob has two presets of its own, Open and Closed.
+A cover that a preset doesn't name (and that has no `default`) stays where it is. With an empty
+list there are no presets: turning moves no curtains until you tap a ring.
 
 **Energy.** Fill in the blueprint's optional *Energy* sensors (at least grid power, or a gas
 meter) and the knob's menu gets an Energy item, next to Settings. Its pages are below, and the
@@ -112,16 +112,14 @@ Bluetooth link, and nothing is sent while the screen is off.
   - **Home Assistant → knob:** the blueprint answers with `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`,
     `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>`, for climate
     `C <slot> <room temperature>`, and for the curtain presets `N <k> <name>` and
-    `P <slot> <position per preset>`, and the house's energy as `E <key> <value>`, through the proxy's `<proxy>_<knob_id>_send` action. `R`,
-    `X` and `C` came with the room screens, `N` and `P` with the curtains, `E` with the energy pages; a knob with older
-    firmware ignores them, and newer firmware works with an older blueprint (everything in one
-    room, *Home*, and only Open and Closed). Re-import the blueprint to get them.
+    `P <slot> <position per preset>`, and the house's energy as `E <key> <value>`, through the
+    proxy's `<proxy>_<knob_id>_send` action. The blueprint and the knob's firmware go together:
+    after flashing a new firmware, re-import the blueprint (*Settings → Automations & scenes →
+    Blueprints*, the knob's blueprint, *Re-import*).
   - **Few writes:** every Bluetooth write costs the knob a connection event (30–50 ms awake, up
     to a second with the screen off), so the blueprint packs lines into writes of up to 240
     bytes, `\n` between them (a sync: about ten writes), and on a state change sends only the
-    lines that changed (a Hue light reporting a new colour sends nothing). The knob's firmware
-    reads both packed and single lines, so **update the knob before re-importing the blueprint**:
-    older firmware reads a packed write as one line.
+    lines that changed (a Hue light reporting a new colour sends nothing).
 - **Captive portal DNS:** `knob_starter/components/dns_server` is ESP-IDF's captive-portal example
   component, with two parser bugs fixed (marked in the file).
 - **One proxy only:** the knob remembers the first proxy that connects and refuses others. Use

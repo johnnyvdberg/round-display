@@ -7,7 +7,7 @@
  *   L <count>                                   a new list of <count> devices follows
  *   D <slot> <min> <max> <step> <unit> <name>   describes one device ("-" = no unit)
  *   S <slot> <value>                            its current value ("-" = unavailable)
- *   R <slot> <kind> <room>                      what it is (light, cover, fan, media_player,
+ *   R <slot> <kind> [<area>]                    what it is (light, cover, fan, media_player,
  *                                               climate, number, scene...) and its area
  *   X <slot> <word>                             its state in a word (on, open, paused, heating)
  *   C <slot> <value>                            climate: the room temperature ("-" = none)
@@ -33,8 +33,9 @@
  *   N 2 Closed
  *   P 3 100 60 0
  *
- * R, X, C, N and P are optional (an older blueprint sends none): devices without an area go
- * to a room called "Home"; without presets, covers get two: Open (100) and Closed (0). The knob
+ * The blueprint and the firmware go together: every device gets D, R, S and X (climate also
+ * C), and the cover presets come as N and P. Areas only group devices into rooms (devices
+ * without one share a room); no screen shows them. The knob
  * sends "sync" (send me everything), "energy" (the E lines, please) and "set <slot> <value>",
  * also "set <slot>,<slot>,... <value>" (link.h). Until the first list arrives there are two local demo rooms.
  * Only app.c changes them, from the app task, holding the display lock (ui.c callbacks read
@@ -50,7 +51,7 @@
 #define TARGET_STEPS_MAX 1000    /* a finer range gets a coarser step */
 #define TARGET_STATE_MAX 12
 #define ROOMS_MAX        8       /* more areas than this share the last room */
-#define ROOM_NAME_MAX    24
+#define AREA_MAX         24      /* bytes of an area's name: only to group and shorten names */
 #define PRESETS_MAX      6       /* cover presets */
 #define PRESET_NAME_MAX  16
 
@@ -65,11 +66,11 @@ typedef struct {
     int  min, max, step;         /* tenths */
     int  actual;                 /* step index 0..target_steps(), -1 = unknown or unavailable */
     uint8_t dom;                 /* target_dom_t */
-    int8_t  room;                /* index for targets_room_name() */
+    int8_t  room;                /* its area's room, 0..targets_room_count()-1 */
     bool has_current;
     int  current;                /* climate: room temperature, tenths; demo scene: its brightness */
     char state[TARGET_STATE_MAX + 1];  /* "" = not sent */
-    char area[ROOM_NAME_MAX + 1];
+    char area[AREA_MAX + 1];     /* "" = none */
     int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */
 } target_t;
 
@@ -85,9 +86,8 @@ bool         targets_from_ha(void);     /* false while the demo device is shown 
 int          targets_count(void);
 target_t    *targets_get(int slot);     /* NULL if out of range */
 int          targets_room_count(void);  /* at least 1 */
-const char  *targets_room_name(int room);
 
-/* Cover presets, as Home Assistant names them (or Open and Closed). */
+/* Cover presets, as Home Assistant names them ("N" and "P"; none: the group doesn't step). */
 int          targets_preset_count(void);
 const char  *targets_preset_name(int k);
 int          target_preset_pos(const target_t *t, int k);   /* 0-100, -1 = stays */
@@ -108,7 +108,7 @@ void target_format(const target_t *t, int index, bool with_unit, char *buf, size
 void target_format_tenths(int tenths, const char *unit, char *buf, size_t n);
 /* copy into a buffer of size bytes without cutting a UTF-8 sequence */
 void copy_utf8(char *dst, const char *src, size_t size);
-/* Short name: the room's name taken off the front ("Living room Lamp" -> "Lamp"). */
+/* Short name: the area's name taken off the front ("Living room Lamp" -> "Lamp"). */
 const char *target_short_name(const target_t *t);
-/* On, open or playing: from the state word if there is one, else the value. */
+/* On, open or playing, from the state word ("X"). */
 bool target_is_on(const target_t *t);
