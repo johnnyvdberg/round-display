@@ -43,3 +43,6 @@ esp_err_t netcfg_start(bool setup);   /* setup = force the access point */
 void      netcfg_stop(void);
 void      netcfg_get(net_info_t *out);
 bool      netcfg_has_wifi(void);      /* a home network is saved */
+
+/* The network stack has been started at least once (lwIP exists): for the console. */
+bool netcfg_started(void);

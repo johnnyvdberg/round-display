@@ -24,6 +24,7 @@ void app_on_ring(int k);
 void app_on_menu(void);
 void app_on_menu_hover(int id);
 void app_on_menu_pick(int id);
+void app_go_home(void);                       /* back to the room from a device, energy or the menu */
 
 /* provided by the platform */
 typedef enum { PLAT_TICK, PLAT_TICK_FAST, PLAT_LIMIT, PLAT_SELECT } plat_haptic_t;

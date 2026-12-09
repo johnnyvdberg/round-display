@@ -63,7 +63,8 @@ typedef struct __attribute__((__packed__))
 
 // DNS server handle
 struct dns_server_handle {
-    bool started;
+    volatile bool started;
+    volatile bool done;                 /* the task has closed its socket and is exiting */
     TaskHandle_t task;
     int num_of_entries;
     dns_entry_pair_t entry[];
@@ -227,6 +228,10 @@ void dns_server_task(void *pvParameters)
             ESP_LOGE(TAG, "Socket unable to bind: errno %d", errno);
         }
         ESP_LOGI(TAG, "Socket bound, port %d", DNS_PORT);
+        /* knob_starter: wake every 500 ms to see whether stop_dns_server() was called, so the
+         * task closes its own socket instead of being deleted while it waits in recvfrom() */
+        struct timeval tv = { .tv_sec = 0, .tv_usec = 500 * 1000 };
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
         while (handle->started) {
             ESP_LOGI(TAG, "Waiting for data");
@@ -234,10 +239,12 @@ void dns_server_task(void *pvParameters)
             socklen_t socklen = sizeof(source_addr);
             int len = recvfrom(sock, rx_buffer, sizeof(rx_buffer) - 1, 0, (struct sockaddr *)&source_addr, &socklen);
 
+            if (len < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;   /* timeout */
             // Error occurred during receiving
             if (len < 0) {
                 ESP_LOGE(TAG, "recvfrom failed: errno %d", errno);
                 close(sock);
+                sock = -1;
                 break;
             }
             // Data received
@@ -269,11 +276,13 @@ void dns_server_task(void *pvParameters)
         }
 
         if (sock != -1) {
-            ESP_LOGE(TAG, "Shutting down socket");
+            ESP_LOGI(TAG, "Shutting down socket");
             shutdown(sock, 0);
             close(sock);
         }
+        if (handle->started) vTaskDelay(pdMS_TO_TICKS(1000));   /* bind or receive failed: retry */
     }
+    handle->done = true;
     vTaskDelete(NULL);
 }
 
@@ -286,15 +295,21 @@ dns_server_handle_t start_dns_server(dns_server_config_t *config)
     handle->num_of_entries = config->num_of_entries;
     memcpy(handle->entry, config->item, config->num_of_entries * sizeof(dns_entry_pair_t));
 
-    xTaskCreate(dns_server_task, "dns_server", 4096, handle, 5, &handle->task);
+    if (xTaskCreate(dns_server_task, "dns_server", 4096, handle, 5, &handle->task) != pdPASS) {
+        free(handle);
+        return NULL;
+    }
     return handle;
 }
 
 void stop_dns_server(dns_server_handle_t handle)
 {
     if (handle) {
+        /* knob_starter: let the task close its socket and exit (it checks every 500 ms). If it
+         * doesn't, leave it and its handle alone rather than delete it holding the socket. */
         handle->started = false;
-        vTaskDelete(handle->task);
-        free(handle);
+        for (int i = 0; i < 40 && !handle->done; i++) vTaskDelay(pdMS_TO_TICKS(50));
+        if (handle->done) free(handle);
+        else ESP_LOGW(TAG, "DNS server task did not stop");
     }
 }

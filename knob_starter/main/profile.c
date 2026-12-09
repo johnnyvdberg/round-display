@@ -45,14 +45,15 @@ void profile_service(void)
     bool stress = false;
     if (display_lock(20)) { stress = ui_stress_running(); display_unlock(); }
 
-    uint64_t cpu = 0, bus = 0, frame = 0, px = 0;
+    uint64_t cpu = 0, bus = 0, frame = 0, px = 0, fl = 0;
     uint32_t cpu_max = 0;
     for (size_t i = 0; i < n; i++) {
         cpu += s_buf[i].cpu_us; bus += s_buf[i].bus_us; frame += s_buf[i].frame_us; px += s_buf[i].px;
+        fl += s_buf[i].flushes;
         if (s_buf[i].cpu_us > cpu_max) cpu_max = s_buf[i].cpu_us;
     }
-    ESP_LOGI(TAG, "%u cycles  avg px %u  cpu %u us (max %u)  bus %u us  frame %u us",
-             (unsigned)n, (unsigned)(px / n), (unsigned)(cpu / n), (unsigned)cpu_max,
+    ESP_LOGI(TAG, "%u cycles  avg px %u  flushes %.1f  cpu %u us (max %u)  bus %u us  frame %u us",
+             (unsigned)n, (unsigned)(px / n), (double)fl / n, (unsigned)(cpu / n), (unsigned)cpu_max,
              (unsigned)(bus / n), (unsigned)(frame / n));
 
     if (!sdcard_ok() || usbdisk_active()) return;

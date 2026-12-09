@@ -1,7 +1,8 @@
 CONFIG_IDF_TARGET="esp32s3"
 
-# Module: ESP32-S3R8 + 16 MB flash (W25Q128). Vendor ESP-IDF demo builds in DIO.
-CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+# Module: ESP32-S3R8 + 16 MB flash (W25Q128). The vendor demo builds in DIO; the W25Q128 does quad I/O,
+# which halves every instruction-cache refill (the image header still says "dio": the bootloader switches).
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
@@ -9,7 +10,7 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=10000
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
@@ -57,7 +58,12 @@ CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
 CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
 CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
 
-# Internal RAM (README, "Memory"). LVGL's draw hot paths go to IRAM through main/lvgl_fast.lf
+# Instruction cache 32 KB (default 16). LVGL's per-widget work (events, styles, layers) runs
+# from flash and did not fit in 16 KB: a full home redraw took ~42 ms, now 16 (with QIO). It costs 16 KB of
+# internal RAM, won back by keeping only the per-pixel loops in IRAM (main/lvgl_fast.lf).
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+
+# Internal RAM (README, "Speed and memory"). LVGL's per-pixel loops go to IRAM through main/lvgl_fast.lf
 # (Kconfig BOARD_LVGL_FAST_IRAM). These two give ~6.6 KB of it back: nothing here posts events
 # from an IRAM ISR, and the SPI (LCD) DMA-done interrupt may wait while the flash cache is off.
 # FREERTOS/HEAP/RINGBUF_PLACE_FUNCTIONS_INTO_FLASH would free ~17 KB more, but the BT
@@ -72,3 +78,9 @@ CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_AMPDU_TX_ENABLED=n
 CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n
+
+# Serial console (main/console.c): tasks, top and perf read FreeRTOS' task list and run-time
+# counters (esp_timer, microseconds). A few bytes per task and a counter read per switch.
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y

@@ -1,0 +1,637 @@
+/*
+ * console.c — a command line on the USB serial port, for tests and profiling on the knob.
+ *
+ * One command per line; every command ends with one line a script can wait for:
+ *   @ok <command> <ms>          it worked; <ms> is how long it took
+ *   @err <command>: <reason>    it didn't
+ * Log lines from the rest of the firmware can come in between. "help" lists the commands;
+ * flasher/ has "knob-flash run" (scripts) and "knob-flash console" (typing).
+ *
+ * Commands that act like a person (knob, tap, press, swipe) go through the same paths as the
+ * real knob and touch screen, and wait until the gesture is over, so a script runs in order.
+ * The console's task waits on the port and costs nothing while nobody types.
+ */
+#include "console.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "esp_app_desc.h"
+#include "lwip/tcpip.h"
+#include "lwip/priv/tcp_priv.h"
+#include "board_config.h"
+#include "display.h"
+#include "knob.h"
+#include "ui.h"
+#include "app.h"
+#include "app_int.h"
+#include "haptic.h"
+#include "netcfg.h"
+#include "battery.h"
+#include "lvgl.h"
+#include "settings.h"
+
+#define LINE_MAX_LEN  160
+#define ARGS_MAX      12
+#define TASKS_MAX     40
+
+static const console_hooks_t *s_hooks;
+
+/* ------------------------------------------------------------- helpers ---- */
+static int arg_int(int argc, char **argv, int i, int def)
+{
+    return i < argc ? (int)strtol(argv[i], NULL, 0) : def;
+}
+
+static const char *view_name(void)
+{
+    const char *n = "?";
+    if (display_lock(200)) { n = ui_screen_name(); display_unlock(); }
+    return n;
+}
+
+/* ------------------------------------------------------------ memory ---- */
+static void print_heap(const char *name, uint32_t caps)
+{
+    printf("%-9s free %7u  min %7u  largest %7u\n", name, (unsigned)heap_caps_get_free_size(caps),
+           (unsigned)heap_caps_get_minimum_free_size(caps), (unsigned)heap_caps_get_largest_free_block(caps));
+}
+
+static const char *cmd_mem(int argc, char **argv)
+{
+    print_heap("internal", MALLOC_CAP_INTERNAL);
+    print_heap("dma", MALLOC_CAP_DMA);
+    print_heap("psram", MALLOC_CAP_SPIRAM);
+    printf("lvgl stack left %u\n", display_stack_left());
+    return NULL;
+}
+
+/* -------------------------------------------------------------- tasks ---- */
+#if CONFIG_FREERTOS_USE_TRACE_FACILITY && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+typedef struct { TaskStatus_t t[TASKS_MAX]; UBaseType_t n; configRUN_TIME_COUNTER_TYPE total; } snap_t;
+
+static void snap_take(snap_t *s)
+{
+    s->n = uxTaskGetSystemState(s->t, TASKS_MAX, &s->total);
+}
+
+static const TaskStatus_t *snap_find(const snap_t *s, TaskHandle_t h)
+{
+    for (UBaseType_t i = 0; i < s->n; i++) if (s->t[i].xHandle == h) return &s->t[i];
+    return NULL;
+}
+
+static char state_char(eTaskState st)
+{
+    switch (st) {
+    case eRunning:   return 'X';
+    case eReady:     return 'R';
+    case eBlocked:   return 'B';
+    case eSuspended: return 'S';
+    default:         return 'D';
+    }
+}
+
+/* CPU % of one core per task between two snapshots; -1 if the task is new */
+static float snap_cpu(const snap_t *a, const snap_t *b, const TaskStatus_t *t)
+{
+    const TaskStatus_t *was = snap_find(a, t->xHandle);
+    configRUN_TIME_COUNTER_TYPE dt = b->total - a->total;
+    if (!was || !dt) return -1;
+    return 100.0f * (float)(t->ulRunTimeCounter - was->ulRunTimeCounter) / (float)dt;
+}
+
+static void print_tasks(const snap_t *a, const snap_t *b)
+{
+    printf("%-16s st pri core stack_free%s\n", "task", a ? "   cpu%" : "");
+    for (UBaseType_t i = 0; i < b->n; i++) {
+        const TaskStatus_t *t = &b->t[i];
+        int core = t->xCoreID == tskNO_AFFINITY ? -1 : (int)t->xCoreID;
+        printf("%-16s %c %4u %4d %10u", t->pcTaskName, state_char(t->eCurrentState),
+               (unsigned)t->uxCurrentPriority, core, (unsigned)t->usStackHighWaterMark);
+        if (a) {
+            float c = snap_cpu(a, b, t);
+            if (c >= 0) printf("  %6.1f", c);
+            else printf("     new");
+        }
+        printf("\n");
+    }
+}
+
+static const char *cmd_tasks(int argc, char **argv)
+{
+    snap_t *b = malloc(sizeof *b);
+    if (!b) return "out of memory";
+    snap_take(b);
+    print_tasks(NULL, b);
+    free(b);
+    return NULL;
+}
+
+static const char *cmd_top(int argc, char **argv)
+{
+    int ms = arg_int(argc, argv, 1, 2000);
+    snap_t *a = malloc(sizeof *a), *b = malloc(sizeof *b);
+    if (!a || !b) { free(a); free(b); return "out of memory"; }
+    snap_take(a);
+    vTaskDelay(pdMS_TO_TICKS(ms));
+    snap_take(b);
+    print_tasks(a, b);
+    free(a);
+    free(b);
+    return NULL;
+}
+
+/* CPU % of a task by name over the window, -1 if not found */
+static float task_cpu(const snap_t *a, const snap_t *b, const char *name)
+{
+    for (UBaseType_t i = 0; i < b->n; i++)
+        if (!strcmp(b->t[i].pcTaskName, name)) return snap_cpu(a, b, &b->t[i]);
+    return -1;
+}
+#else
+static const char *cmd_tasks(int argc, char **argv) { return "needs CONFIG_FREERTOS_USE_TRACE_FACILITY and _GENERATE_RUN_TIME_STATS"; }
+static const char *cmd_top(int argc, char **argv) { return cmd_tasks(argc, argv); }
+#endif
+
+/* --------------------------------------------------------------- perf ---- */
+/* Frames and drawing cost over a window: run it while something moves (stress on, a knob
+ * script in another session, the energy flow page). */
+static const char *cmd_perf(int argc, char **argv)
+{
+    int ms = arg_int(argc, argv, 1, 3000);
+    uint32_t f0, p0, f1, p1;
+    bool te;
+#if CONFIG_FREERTOS_USE_TRACE_FACILITY && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    snap_t *a = malloc(sizeof *a), *b = malloc(sizeof *b);
+    if (!a || !b) { free(a); free(b); return "out of memory"; }
+    snap_take(a);
+#endif
+    int64_t t0 = esp_timer_get_time();
+    display_stats(&f0, &p0, &te);
+    vTaskDelay(pdMS_TO_TICKS(ms));
+    display_stats(&f1, &p1, &te);
+    float secs = (float)(esp_timer_get_time() - t0) / 1e6f;
+    printf("window %.2f s  screen %s\n", secs, view_name());
+    printf("fps %.1f  screens/s %.2f  px/frame %u  te %s\n", (f1 - f0) / secs,
+           (float)(p1 - p0) / (BOARD_LCD_H_RES * BOARD_LCD_V_RES) / secs,
+           f1 != f0 ? (unsigned)((p1 - p0) / (f1 - f0)) : 0, te ? "on" : "off");
+#if CONFIG_FREERTOS_USE_TRACE_FACILITY && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    snap_take(b);
+    printf("cpu%%  lvgl %.1f  app %.1f  idle0 %.1f  idle1 %.1f\n", task_cpu(a, b, "lvgl"),
+           task_cpu(a, b, "app"), task_cpu(a, b, "IDLE0"), task_cpu(a, b, "IDLE1"));
+    free(a);
+    free(b);
+#endif
+    printf("lvgl stack left %u  internal free %u (min %u)\n", display_stack_left(),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    return NULL;
+}
+
+/* -------------------------------------------------------------- input ---- */
+static const char *cmd_knob(int argc, char **argv)
+{
+    int n = arg_int(argc, argv, 1, 1), gap = arg_int(argc, argv, 2, 80);
+    if (!n) return "knob <detents, - for counter-clockwise> [ms between]";
+    QueueHandle_t q = knob_queue();
+    for (int i = 0; i < abs(n); i++) {
+        knob_event_t ev = { .delta = n > 0 ? 1 : -1, .src = KNOB_SRC_TURN, .dt_ms = (uint32_t)gap };
+        if (xQueueSend(q, &ev, pdMS_TO_TICKS(500)) != pdTRUE) return "the knob queue is full";
+        vTaskDelay(pdMS_TO_TICKS(gap));
+    }
+    return NULL;
+}
+
+static void touch_wait(int x1, int y1, int x2, int y2, int ms)
+{
+    if (display_is_asleep()) {                      /* like a finger: the first touch only wakes */
+        if (s_hooks && s_hooks->wake) s_hooks->wake();
+        printf("the screen was off: this touch woke it\n");
+        return;
+    }
+    display_touch_inject(x1, y1, x2, y2, (uint32_t)ms);
+    vTaskDelay(pdMS_TO_TICKS(ms + 60));             /* released and read by LVGL */
+}
+
+static const char *cmd_tap(int argc, char **argv)
+{
+    touch_wait(arg_int(argc, argv, 1, 180), arg_int(argc, argv, 2, 180),
+               arg_int(argc, argv, 1, 180), arg_int(argc, argv, 2, 180), 80);
+    return NULL;
+}
+
+static const char *cmd_press(int argc, char **argv)
+{
+    int x = arg_int(argc, argv, 1, 180), y = arg_int(argc, argv, 2, 180);
+    touch_wait(x, y, x, y, arg_int(argc, argv, 3, 800));
+    return NULL;
+}
+
+/* Like press, but returns at once: look at the screen while the finger is still down. */
+static const char *cmd_hold(int argc, char **argv)
+{
+    if (display_is_asleep()) return "the screen is off: wake first";
+    int x = arg_int(argc, argv, 1, 180), y = arg_int(argc, argv, 2, 180);
+    display_touch_inject(x, y, x, y, (uint32_t)arg_int(argc, argv, 3, 1500));
+    return NULL;
+}
+
+static const char *cmd_swipe(int argc, char **argv)
+{
+    if (argc < 5) return "swipe x1 y1 x2 y2 [ms]";
+    touch_wait(arg_int(argc, argv, 1, 0), arg_int(argc, argv, 2, 0), arg_int(argc, argv, 3, 0),
+               arg_int(argc, argv, 4, 0), arg_int(argc, argv, 5, 300));
+    return NULL;
+}
+
+static void hover_trace(int k, const char *label)
+{
+    ESP_LOGI("console", "menu hover %d %s", k, label);
+}
+
+static const char *cmd_touchlog(int argc, char **argv)
+{
+    bool on = argc > 1 && !strcmp(argv[1], "on");
+    display_touch_log = on;
+    ui_hover_trace = on ? hover_trace : NULL;
+    printf("touchlog %s\n", on ? "on" : "off");
+    return NULL;
+}
+
+static const char *cmd_wake(int argc, char **argv)
+{
+    if (display_is_asleep() && s_hooks && s_hooks->wake) s_hooks->wake();
+    return NULL;
+}
+
+static const char *cmd_sleep(int argc, char **argv)
+{
+    if (!display_is_asleep() && s_hooks && s_hooks->sleep) s_hooks->sleep();
+    return NULL;
+}
+
+/* --------------------------------------------------------------- open ---- */
+static const char *cmd_open(int argc, char **argv)
+{
+    const char *what = argc > 1 ? argv[1] : "";
+    if (display_is_asleep()) return "the screen is off: wake first";
+    if (!strcmp(what, "menu")) {
+        if (display_lock(500)) { ui_menu_request(); display_unlock(); }
+        app_on_menu();
+    }
+    else if (!strcmp(what, "energy")) app_on_menu_pick(APP_MENU_ENERGY);
+    else if (!strcmp(what, "covers")) app_on_menu_pick(APP_MENU_COVERS);
+    else if (!strcmp(what, "lights")) app_on_menu_pick(APP_MENU_LIGHTS);
+    else if (!strcmp(what, "device")) app_on_menu_pick(arg_int(argc, argv, 2, 0));
+    else if (!strcmp(what, "home")) {
+        if (display_lock(500)) { ui_close_screens(); display_unlock(); }
+        app_go_home();
+    } else if (!strcmp(what, "settings") || !strcmp(what, "wifi")) {
+        if (!display_lock(500)) return "display busy";
+        ui_close_screens();
+        if (what[0] == 's') ui_open_settings();
+        else ui_open_network(false);
+        display_unlock();
+    } else {
+        return "open <home|menu|energy|covers|lights|device N|settings|wifi>";
+    }
+    vTaskDelay(pdMS_TO_TICKS(150));                 /* the app task has drawn it */
+    printf("screen %s\n", view_name());
+    return NULL;
+}
+
+/* Time LVGL drawing the screen once: what is dirty now, or (full) all of it, including sending
+ * it to the panel as a real frame does. It runs in the LVGL task (lv_async_call): rendering
+ * needs that task's stack, not the console's. */
+typedef struct { bool full; int64_t us; SemaphoreHandle_t done; } refr_job_t;
+
+static void refr_async(void *arg)
+{
+    refr_job_t *j = arg;
+    if (j->full) lv_obj_invalidate(lv_screen_active());
+    int64_t t = esp_timer_get_time();
+    lv_refr_now(NULL);
+    j->us = esp_timer_get_time() - t;
+    xSemaphoreGive(j->done);
+}
+
+#if LV_USE_PROFILER_BUILTIN
+#include "src/debugging/profiler/lv_profiler_builtin_private.h"
+static uint64_t lvprof_tick(void) { return (uint64_t)esp_timer_get_time(); }
+static void lvprof_out(const char *buf) { fputs(buf, stdout); }
+
+/* LVGL's built-in profiler (docs: debugging/profiler): start, run the scene, stop to print the
+ * trace in systrace form for the host to sum up or for Perfetto. */
+static const char *cmd_lvprof(int argc, char **argv)
+{
+    static bool inited;
+    if (argc < 2) return "usage: lvprof start|stop";
+    if (!display_lock(500)) return "display busy";
+    if (!inited) {
+        lv_profiler_builtin_config_t c;
+        lv_profiler_builtin_config_init(&c);
+        c.tick_per_sec = 1000000;
+        c.tick_get_cb = lvprof_tick;
+        c.flush_cb = lvprof_out;
+        lv_profiler_builtin_init(&c);
+        inited = true;
+    }
+    if (!strcmp(argv[1], "start")) lv_profiler_builtin_set_enable(true);
+    else { lv_profiler_builtin_set_enable(false); lv_profiler_builtin_flush(); }
+    display_unlock();
+    return NULL;
+}
+#endif
+
+static const char *cmd_refr(int argc, char **argv)
+{
+    bool full = argc > 1 && !strcmp(argv[1], "full");
+    int n = arg_int(argc, argv, full ? 2 : 1, 1);
+    if (display_is_asleep()) return "the screen is off: wake first";
+    static refr_job_t j;
+    if (!j.done) j.done = xSemaphoreCreateBinary();
+    j.full = full;
+    int64_t total = 0, worst = 0;
+    for (int i = 0; i < n; i++) {
+        if (!display_lock(500)) return "display busy";
+        lv_async_call(refr_async, &j);
+        display_unlock();
+        if (xSemaphoreTake(j.done, pdMS_TO_TICKS(2000)) != pdTRUE) return "LVGL did not run it";
+        total += j.us;
+        if (j.us > worst) worst = j.us;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    printf("refr%s %d x  avg %.2f ms  max %.2f ms  screen %s\n", full ? " full" : "", n, total / 1e3 / n,
+           worst / 1e3, view_name());
+    return NULL;
+}
+
+static const char *cmd_view(int argc, char **argv)
+{
+    printf("screen %s%s\n", view_name(), display_is_asleep() ? " (asleep)" : "");
+    return NULL;
+}
+
+/* --------------------------------------------------------------- wifi ---- */
+typedef struct { char buf[768]; size_t len; SemaphoreHandle_t done; } tcp_dump_t;
+
+static const char *tcp_state(enum tcp_state st)
+{
+    static const char *const names[] = { "CLOSED", "LISTEN", "SYN_SENT", "SYN_RCVD", "ESTABLISHED",
+        "FIN_WAIT_1", "FIN_WAIT_2", "CLOSE_WAIT", "CLOSING", "LAST_ACK", "TIME_WAIT" };
+    return (unsigned)st < sizeof names / sizeof names[0] ? names[st] : "?";
+}
+
+static void tcp_line(tcp_dump_t *d, const char *kind, const struct tcp_pcb *p)
+{
+    if (d->len >= sizeof d->buf - 64) return;
+    d->len += snprintf(d->buf + d->len, sizeof d->buf - d->len, "%-8s local %5u  remote %s:%u  %s\n", kind,
+                       p->local_port, ipaddr_ntoa(&p->remote_ip), p->remote_port, tcp_state(p->state));
+}
+
+static void tcp_dump_cb(void *arg)                 /* in lwIP's thread: the lists are its own */
+{
+    tcp_dump_t *d = arg;
+    for (struct tcp_pcb_listen *l = tcp_listen_pcbs.listen_pcbs; l; l = l->next)
+        if (d->len < sizeof d->buf - 64)
+            d->len += snprintf(d->buf + d->len, sizeof d->buf - d->len, "listen   local %5u\n", l->local_port);
+    for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next) tcp_line(d, "active", p);
+    for (struct tcp_pcb *p = tcp_tw_pcbs; p; p = p->next) tcp_line(d, "timewait", p);
+    for (struct tcp_pcb *p = tcp_bound_pcbs; p; p = p->next) tcp_line(d, "bound", p);
+    xSemaphoreGive(d->done);
+}
+
+static const char *cmd_wifi(int argc, char **argv)
+{
+    const char *what = argc > 1 ? argv[1] : "status";
+    if (!strcmp(what, "setup") || !strcmp(what, "on")) {
+        esp_err_t e = netcfg_start(what[0] == 's');
+        if (e != ESP_OK) return esp_err_to_name(e);
+    } else if (!strcmp(what, "off")) {
+        netcfg_stop();
+    } else if (!strcmp(what, "tcp")) {
+        if (!netcfg_started()) { printf("network stack not started yet\n"); return NULL; }
+        tcp_dump_t *d = calloc(1, sizeof *d);
+        if (!d) return "out of memory";
+        d->done = xSemaphoreCreateBinary();
+        bool ok = d->done && tcpip_callback(tcp_dump_cb, d) == ERR_OK &&
+                  xSemaphoreTake(d->done, pdMS_TO_TICKS(1000)) == pdTRUE;
+        if (ok) fputs(d->len ? d->buf : "no TCP sockets\n", stdout);
+        if (d->done && ok) vSemaphoreDelete(d->done);   /* not ok: the callback may still give it */
+        if (ok) free(d);
+        return ok ? NULL : "lwIP did not answer";
+    } else if (strcmp(what, "status")) {
+        return "wifi <status|setup|on|off|tcp>";
+    }
+    static const char *const st[] = { "off", "setup", "setup-joined", "connecting", "ready", "failed" };
+    net_info_t ni;
+    netcfg_get(&ni);
+    printf("wifi %s  ssid \"%s\"  url %s\n", (unsigned)ni.state < sizeof st / sizeof st[0] ? st[ni.state] : "?",
+           ni.ssid, ni.url);
+    return NULL;
+}
+
+/* -------------------------------------------------------------- other ---- */
+static const char *cmd_info(int argc, char **argv)
+{
+    const esp_app_desc_t *d = esp_app_get_description();
+    battery_t b = battery_get();
+    printf("%s %s  built %s %s  IDF %s\n", d->project_name, d->version, d->date, d->time, d->idf_ver);
+    printf("up %.1f s  reset reason %d  screen %s%s\n", esp_timer_get_time() / 1e6, (int)esp_reset_reason(),
+           view_name(), display_is_asleep() ? " (asleep)" : "");
+    printf("battery %d%%  %d mV  usb %d  charging %d\n", b.soc, b.mv, b.usb, b.charging);
+    return NULL;
+}
+
+static const char *cmd_settings(int argc, char **argv)
+{
+    settings_t st = settings_get();
+    printf("name \"%s\"  haptics %d  sleep_s %u  deep_h %u  onboarded %d\n", st.name, st.haptics,
+           (unsigned)st.sleep_s, (unsigned)st.deep_h, st.onboarded);
+    return NULL;
+}
+
+static const char *cmd_haptic(int argc, char **argv)
+{
+    if (!haptic_ready()) return "no haptic driver";
+    haptic_play((haptic_effect_t)arg_int(argc, argv, 1, HAPTIC_STRONG_CLICK));
+    return NULL;
+}
+
+static const char *cmd_stress(int argc, char **argv)
+{
+    bool on = argc > 1 && !strcmp(argv[1], "on");
+    if (argc > 1 && !on && strcmp(argv[1], "off")) return "stress <on|off>";
+    if (!display_lock(500)) return "display busy";
+    if (argc > 1) ui_stress_set(on);
+    printf("stress %s\n", ui_stress_running() ? "on" : "off");
+    display_unlock();
+    return NULL;
+}
+
+static const char *cmd_log(int argc, char **argv)
+{
+    static const char *const lv[] = { "none", "error", "warn", "info", "debug", "verbose" };
+    if (argc < 3) return "log <tag|*> <none|error|warn|info|debug|verbose>";
+    for (int i = 0; i < 6; i++) {
+        if (!strcmp(argv[2], lv[i])) { esp_log_level_set(argv[1], (esp_log_level_t)i); return NULL; }
+    }
+    return "unknown level";
+}
+
+static const char *cmd_wait(int argc, char **argv)
+{
+    vTaskDelay(pdMS_TO_TICKS(arg_int(argc, argv, 1, 1000)));
+    return NULL;
+}
+
+static const char *cmd_echo(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) printf(i > 1 ? " %s" : "%s", argv[i]);
+    printf("\n");
+    return NULL;
+}
+
+static const char *cmd_reboot(int argc, char **argv)
+{
+    printf("@ok reboot 0\n");
+    fflush(stdout);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_restart();
+    return NULL;
+}
+
+static const char *cmd_help(int argc, char **argv);
+static const char *cmd_bench(int argc, char **argv);
+
+typedef struct { const char *name, *args, *help; const char *(*fn)(int argc, char **argv); } cmd_t;
+static const cmd_t CMDS[] = {
+    { "help",   "",                    "this list",                                         cmd_help },
+    { "info",   "",                    "firmware, uptime, screen, battery",                 cmd_info },
+    { "settings", "",                  "the saved settings",                                cmd_settings },
+    { "mem",    "",                    "heap: internal, DMA, PSRAM; LVGL stack left",       cmd_mem },
+    { "tasks",  "",                    "tasks: state, priority, core, least free stack",    cmd_tasks },
+    { "top",    "[ms]",                "tasks with CPU % over a window (2000)",             cmd_top },
+    { "perf",   "[ms]",                "fps, pixels, CPU of lvgl/app/idle over a window",   cmd_perf },
+#if LV_USE_PROFILER_BUILTIN
+    { "lvprof", "start|stop",          "LVGL's built-in profiler: stop prints the trace", cmd_lvprof },
+#endif
+    { "refr",   "[full] [n]",          "time drawing the screen now (full: all of it), n times", cmd_refr },
+    { "view",   "",                    "what is on screen",                                 cmd_view },
+    { "knob",   "<n> [ms]",            "turn n detents (- = counter-clockwise), 80 ms apart", cmd_knob },
+    { "tap",    "[x y]",               "tap (centre: 180 180)",                             cmd_tap },
+    { "press",  "[x y] [ms]",          "press and hold (800 ms: opens the menu)",           cmd_press },
+    { "hold",   "[x y] [ms]",          "press without waiting (1500 ms): check the screen meanwhile", cmd_hold },
+    { "swipe",  "x1 y1 x2 y2 [ms]",    "drag from one point to another",                    cmd_swipe },
+    { "touchlog", "<on|off>",          "log every touch reading and menu hover change",     cmd_touchlog },
+    { "wake",   "",                    "screen on, as a knob turn would",                   cmd_wake },
+    { "sleep",  "",                    "screen off now",                                    cmd_sleep },
+    { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, wifi", cmd_open },
+    { "wifi",   "<status|setup|on|off|tcp>", "Wi-Fi: state, start (setup = access point), stop, TCP sockets", cmd_wifi },
+    { "haptic", "[effect]",            "play a DRV2605 effect (1 = strong click)",          cmd_haptic },
+    { "stress", "[on|off]",            "the full-screen redraw test",                       cmd_stress },
+    { "log",    "<tag|*> <level>",     "log level for a tag (app: the stats line)",         cmd_log },
+    { "wait",   "[ms]",                "do nothing for a while (1000)",                     cmd_wait },
+    { "bench",  "<n> <command...>",    "run a command n times: min/avg/max ms",             cmd_bench },
+    { "echo",   "<text>",              "print the text (marks a place in a log)",           cmd_echo },
+    { "reboot", "",                    "restart the knob",                                  cmd_reboot },
+};
+#define N_CMDS (sizeof CMDS / sizeof CMDS[0])
+
+static const char *cmd_help(int argc, char **argv)
+{
+    for (size_t i = 0; i < N_CMDS; i++) {
+        char head[48];
+        snprintf(head, sizeof head, "%s %s", CMDS[i].name, CMDS[i].args);
+        printf("  %-30s %s\n", head, CMDS[i].help);
+    }
+    return NULL;
+}
+
+static const cmd_t *find(const char *name)
+{
+    for (size_t i = 0; i < N_CMDS; i++) if (!strcmp(CMDS[i].name, name)) return &CMDS[i];
+    return NULL;
+}
+
+static const char *cmd_bench(int argc, char **argv)
+{
+    int n = arg_int(argc, argv, 1, 0);
+    const cmd_t *c = argc > 2 ? find(argv[2]) : NULL;
+    if (n < 1 || !c) return "bench <n> <command...>";
+    if (c->fn == cmd_bench || c->fn == cmd_reboot) return "not that one";
+    int64_t min = INT64_MAX, max = 0, sum = 0;
+    for (int i = 0; i < n; i++) {
+        int64_t t = esp_timer_get_time();
+        const char *err = c->fn(argc - 2, argv + 2);
+        t = esp_timer_get_time() - t;
+        if (err) return err;
+        if (t < min) min = t;
+        if (t > max) max = t;
+        sum += t;
+    }
+    printf("%d runs  min %.2f  avg %.2f  max %.2f ms\n", n, min / 1e3, sum / 1e3 / n, max / 1e3);
+    return NULL;
+}
+
+/* -------------------------------------------------------------- the loop ---- */
+static void run_line(char *line)
+{
+    char *argv[ARGS_MAX];
+    int argc = 0;
+    for (char *t = strtok(line, " \t"); t && argc < ARGS_MAX; t = strtok(NULL, " \t")) argv[argc++] = t;
+    if (!argc || argv[0][0] == '#') return;
+    const cmd_t *c = find(argv[0]);
+    if (!c) { printf("@err %s: unknown command (try help)\n", argv[0]); return; }
+    int64_t t = esp_timer_get_time();
+    const char *err = c->fn(argc, argv);
+    if (err) printf("@err %s: %s\n", c->name, err);
+    else printf("@ok %s %lld\n", c->name, (long long)((esp_timer_get_time() - t) / 1000));
+    fflush(stdout);
+}
+
+static void console_task(void *arg)
+{
+    char line[LINE_MAX_LEN];
+    size_t n = 0;
+    printf("@console ready (type help)\n");
+    for (;;) {
+        uint8_t ch;
+        if (usb_serial_jtag_read_bytes(&ch, 1, portMAX_DELAY) <= 0) continue;
+        if (ch == '\r' || ch == '\n') {
+            line[n] = 0;
+            n = 0;
+            run_line(line);
+        } else if (ch == 0x08 || ch == 0x7f) {
+            if (n) n--;
+        } else if (n < sizeof line - 1 && ch >= ' ') {
+            line[n++] = (char)ch;
+        }
+    }
+}
+
+esp_err_t console_start(const console_hooks_t *hooks)
+{
+    s_hooks = hooks;
+    usb_serial_jtag_driver_config_t cfg = { .rx_buffer_size = 256, .tx_buffer_size = 1024 };
+    esp_err_t e = usb_serial_jtag_driver_install(&cfg);
+    if (e != ESP_OK) return e;
+    if (xTaskCreate(console_task, "console", CONSOLE_STACK_BYTES, NULL, 3, NULL) != pdPASS) {
+        usb_serial_jtag_driver_uninstall();
+        return ESP_ERR_NO_MEM;
+    }
+    /* Output through the driver too, or the two would fight over the port. With nobody
+     * reading, a write waits at most 50 ms once and then drops: logging never hangs. */
+    usb_serial_jtag_vfs_use_driver();
+    return ESP_OK;
+}

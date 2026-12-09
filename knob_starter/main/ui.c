@@ -5,6 +5,7 @@
 #include "lvgl.h"
 #include "usbdisk.h"
 #include "netcfg.h"
+#include "settings.h"
 
 /* fonts/: Jost (SIL Open Font License) and Material Symbols Rounded (Apache 2.0), converted
  * with lv_font_conv; see fonts/README.md */
@@ -686,7 +687,7 @@ void ui_show_covers(void) { show_view(s_covview); }
 #define EN_DOTS      3
 #define EN_DOT_R     4
 #define EN_MIN_W     10                   /* less than this: no dots */
-#define EN_TICK_MS   40
+#define EN_TICK_MS   33                   /* 30 fps: every other panel refresh */
 
 enum { N_SOLAR, N_GRID, N_HOME, N_BATT, N_COUNT };
 static const lv_point_t EN_NODE_AT[N_COUNT] = { { 180, 72 }, { 72, 180 }, { 288, 180 }, { 180, 288 } };
@@ -755,13 +756,30 @@ static void en_invalidate_dots(int p)
     }
 }
 
+/* Each moving dot invalidates its own small area, and LVGL calls this once per area: draw only
+ * the paths and dots that touch the area being drawn. A path is a quarter circle between two
+ * axis-aligned points or a straight line, so its box is the box of its ends. */
+static bool en_overlap(const lv_area_t *a, const lv_area_t *b)
+{
+    return a->x1 <= b->x2 && b->x1 <= a->x2 && a->y1 <= b->y2 && b->y1 <= a->y2;
+}
+
+static bool en_box_hits(const lv_area_t *clip, int x1, int y1, int x2, int y2, int pad)
+{
+    lv_area_t a = { LV_MIN(x1, x2) - pad, LV_MIN(y1, y2) - pad, LV_MAX(x1, x2) + pad, LV_MAX(y1, y2) + pad };
+    return en_overlap(&a, clip);
+}
+
 static void en_flow_draw_cb(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
+    const lv_area_t *clip = &layer->_clip_area;
     lv_area_t c;
     lv_obj_get_coords(s_en_flow, &c);
     for (int p = 0; p < EN_PATHS; p++) {
         if (!en_path_shown(p)) continue;
+        lv_point_t pa = en_point(p, 0), pb = en_point(p, 1);
+        if (!en_box_hits(clip, c.x1 + pa.x, c.y1 + pa.y, c.x1 + pb.x, c.y1 + pb.y, EN_DOT_R + 3)) continue;
         bool on = s_en_w[p] >= EN_MIN_W;
         lv_color_t col = on ? lv_color_mix(en_dot_color(p), lv_color_black(), 90) : COLOR_OFF;
         if (EN_PATH[p].arc) {
@@ -795,6 +813,7 @@ static void en_flow_draw_cb(lv_event_t *e)
         for (int k = 0; k < EN_DOTS; k++) {
             lv_point_t q = en_point(p, en_dot_t(p, k));
             lv_area_t a = { c.x1 + q.x - EN_DOT_R, c.y1 + q.y - EN_DOT_R, c.x1 + q.x + EN_DOT_R, c.y1 + q.y + EN_DOT_R };
+            if (!en_overlap(&a, clip)) continue;
             lv_draw_rect(layer, &r, &a);
         }
     }
@@ -1239,9 +1258,12 @@ static void menu_item_style(int k, bool lit)
     lv_obj_set_style_text_font(s_m_label[k], lit ? &jost_medium_14 : &jost_14, 0);
 }
 
+void (*ui_hover_trace)(int k, const char *label);   /* the console's touchlog */
+
 static void menu_hover(int k)
 {
     if (k == s_m_hover) return;
+    if (ui_hover_trace) ui_hover_trace(k, k >= 0 ? s_m_items[k].label : "-");
     int old = s_m_hover;
     s_m_hover = k;                       /* before the redraws: ring_draw_cb reads it */
     if (old >= 0) menu_item_style(old, false);
@@ -1327,8 +1349,14 @@ bool ui_menu_show(const ui_menu_item_t *items, int count)
     s_m_state = dots_label(s_menu, &jost_14, COLOR_MUTED, 38, 140);
     s_m_hover = -1;
     menu_center_update();
+    /* Positions now, not at the next refresh: the finger's next PRESSING event hit-tests
+     * against the ring's coordinates, and before layout they are (0,0), which put the middle
+     * of the screen on the last segment for one frame. */
+    lv_obj_update_layout(s_menu);
     return true;
 }
+
+void ui_menu_request(void) { s_menu_wanted = true; }
 
 void ui_menu_cancel(void)
 {
@@ -1676,7 +1704,22 @@ static void net_refresh(lv_timer_t *t)
     }
 }
 
-static void net_done_cb(lv_event_t *e) { netcfg_stop(); net_close(); }
+/* Done/Skip restarts the knob: lwIP's task (tiT) can't be stopped once Wi-Fi has run, and a
+ * restart is the only way to give its RAM back. Settings are already in flash. Leaving the
+ * screen from the console (ui_close_screens) doesn't restart, so tests can cycle Wi-Fi. */
+static void net_done_cb(lv_event_t *e)
+{
+    netcfg_stop();
+    if (s_net_welcome && s_cb && s_cb->on_welcome_done) s_cb->on_welcome_done();
+    s_net_welcome = false;
+    if (s_net_timer) { lv_timer_delete(s_net_timer); s_net_timer = NULL; }
+    lv_obj_set_hidden(s_net_qr, true);
+    lv_obj_set_hidden(s_net_done, true);
+    lv_obj_set_hidden(s_net_new, true);
+    lv_obj_align(s_net_text, LV_ALIGN_CENTER, 0, 0);
+    lv_label_set_text(s_net_text, "Restarting...");
+    settings_request(SET_REQ_REBOOT);            /* the app task restarts in ~0.3 s */
+}
 
 static void net_new_cb(lv_event_t *e)
 {
@@ -1784,4 +1827,27 @@ bool ui_open_usb_drive(void)
     s_usb_timer = lv_timer_create(usb_refresh, 200, NULL);
     lv_screen_load(s_usb_scr);
     return true;
+}
+
+/* --------------------------------------------------------- console hooks ----
+ * For the serial console (console.c): what is on screen, closing the full screens, the
+ * stress test. Display lock held. */
+const char *ui_screen_name(void)
+{
+    if (s_usb_scr) return "usb";
+    if (s_net_scr) return "wifi";
+    if (s_set_scr) return "settings";
+    static const char *const names[] = { "home", "dial", "covers", "energy", "menu", "other" };
+    return names[ui_view()];
+}
+
+void ui_close_screens(void)
+{
+    if (s_set_scr) set_close();
+    if (s_net_scr) { netcfg_stop(); net_close(); }
+}
+
+void ui_stress_set(bool on)
+{
+    if (on != s_stress) stress_toggle();
 }

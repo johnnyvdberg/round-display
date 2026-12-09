@@ -120,6 +120,7 @@ void ui_format_power(int w, char *num, size_t n, const char **unit);
  * lit; lifting on a device calls on_menu_pick, on Settings opens the settings, in the middle
  * closes it. */
 bool ui_menu_show(const ui_menu_item_t *items, int count);
+void ui_menu_request(void);         /* the console: open it without a finger down (app_on_menu next) */
 void ui_menu_cancel(void);          /* close it without a pick: its items are out of date */
 
 /* ------------------------------------------------------ status line ----
@@ -130,6 +131,14 @@ void ui_set_battery(int soc, bool usb, bool charging);   /* soc < 0: hidden */
 void ui_set_status(const char *text);
 void ui_set_fps(const char *text);    /* shown during the stress test */
 bool ui_stress_running(void);
+void ui_stress_set(bool on);
+
+/* The serial console (console.c): the screen's name ("home", "energy", "settings", "wifi",
+ * ...), and closing the full screens (settings, Wi-Fi: that turns Wi-Fi off). Lock held. */
+const char *ui_screen_name(void);
+void ui_close_screens(void);
+/* Set by the console's touchlog: called whenever the menu's lit segment changes (-1 = none). */
+extern void (*ui_hover_trace)(int k, const char *label);
 
 /* Settings (the menu's Settings item): Wi-Fi & setup, USB drive, haptics, stress test. */
 void ui_open_settings(void);

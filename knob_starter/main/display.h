@@ -24,6 +24,11 @@ bool      display_is_asleep(void);
 
 /* Running totals since boot: refresh cycles flushed, pixels sent, TE sync active. */
 void      display_stats(uint32_t *frames, uint32_t *pixels, bool *te_synced);
+unsigned  display_stack_left(void);
+/* The serial console's touch: pressed for ms, moving from (x1, y1) to (x2, y2) in screen
+ * coordinates, then released. Replaces a touch still being injected. */
+extern bool display_touch_log;                /* console: log every touch reading */
+void      display_touch_inject(int x1, int y1, int x2, int y2, uint32_t ms);          /* least free stack the LVGL task has had, bytes */
 
 /* Profiler (BOARD_PROFILE 1): one sample per refresh cycle. Times in microseconds.
  *   cpu_us    lv_timer_handler() time that was not waiting: layout, timers, rendering

@@ -27,6 +27,9 @@ export const TARGETS = {
     bootloaderOffset: 0x1000,
     expectedFlashBytes: 4 * 1024 * 1024,
     defaultBaud: 460800,       // goes through a USB-UART bridge; 921600 is flaky on some bridges
+    // The CH340 bridge (notably on macOS's built-in driver, behind hubs) drops the odd byte in long
+    // reads at any baud. Backups are therefore read in pieces, each retried on its own.
+    readChunkBytes: 256 * 1024,
     usbIds: ['1A86:7523', '1A86:55D3', '1A86:55D4', '10C4:EA60', '0403:6001'],
     notRespondingHint:
       'Unplug and replug USB in the same orientation. If it still fails, try a different USB-C cable.',

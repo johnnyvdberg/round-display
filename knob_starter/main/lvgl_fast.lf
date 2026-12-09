@@ -1,27 +1,24 @@
 # lvgl_fast.lf — run LVGL's software-render inner loops from IRAM (Kconfig BOARD_LVGL_FAST_IRAM, menuconfig "knob_starter").
 #
 # LV_ATTRIBUTE_FAST_MEM_USE_IRAM moves ~110 KB of LVGL into IRAM, which pushes the exception
-# vectors' "j xt_debugexception" out of range and the link fails. This maps only the code
-# every partial redraw runs, per pixel or per row, for an RGB565_SWAPPED panel:
-#   blend           per-row dispatch and the RGB565_SWAPPED colour/image blenders
+# vectors' "j xt_debugexception" out of range and the link fails. This maps only the code that
+# runs per pixel or per row for an RGB565_SWAPPED panel, about 14 KB:
+#   blend           per-row dispatch and the solid-colour RGB565_SWAPPED blender
 #   fill/line/arc/border/mask/mask_rect   the shapes the dial and the widgets use
-#   letter + font   glyph lookup and bitmap fetch for every character drawn
-#   area            lv_area_* helpers the loops above call per row
+# Measured with the 32 KB instruction cache (sdkconfig.defaults): the image blenders, glyph
+# drawing and lv_area helpers run as fast from the cache, so they stay in flash and their
+# ~20 KB stays heap. Without this file a full-screen redraw takes 48 ms instead of 31.
 # Text only (noflash_text): constant tables stay in flash, where the data cache serves them.
-# The other blenders (ARGB8888, L8, I1, ...) are never used for this panel and stay in flash.
 
 [mapping:lvgl_fast]
 archive: liblvgl__lvgl.a
 entries:
     if BOARD_LVGL_FAST_IRAM = y:
         lv_draw_sw_blend (noflash_text)
-        lv_draw_sw_blend_to_rgb565_swapped (noflash_text)
+        lv_draw_sw_blend_to_rgb565_swapped:lv_draw_sw_blend_color_to_rgb565_swapped (noflash_text)
         lv_draw_sw_fill (noflash_text)
         lv_draw_sw_line (noflash_text)
         lv_draw_sw_arc (noflash_text)
         lv_draw_sw_border (noflash_text)
         lv_draw_sw_mask (noflash_text)
         lv_draw_sw_mask_rect (noflash_text)
-        lv_draw_sw_letter (noflash_text)
-        lv_font_fmt_txt (noflash_text)
-        lv_area (noflash_text)

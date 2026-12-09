@@ -7,6 +7,12 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseIdentity } from '../lib/esptool.mjs';
+import { createHash } from 'node:crypto';
+import { checkBackupFile } from '../lib/verify.mjs';
+import { appRegions } from '../lib/engine.mjs';
+import { parseIoreg } from '../lib/ports.mjs';
+import { commandTimeout, openConsole } from '../lib/console.mjs';
+import { parse } from '../lib/e2e.mjs';
 import { classifyChipName } from '../lib/targets.mjs';
 import { parsePyserial, parsePowershell } from '../lib/ports.mjs';
 import { inspectImage } from '../lib/image.mjs';
@@ -25,6 +31,49 @@ function esp32Full(size = 64 * 1024) {
 function s3App(size = 64 * 1024) {
   const b = Buffer.alloc(size, 0); b[0] = 0xe9; b.writeUInt16LE(9, 12); b.writeUInt32LE(0xabcd5432, 0x20);
   b.write('my_app', 0x20 + 48); return b;
+}
+
+// A valid ESP-IDF image: one segment, XOR checksum, SHA-256 appended.
+function espImage(chipId, payload = Buffer.from('hello knob'.repeat(40)), appName = null) {
+  let data = payload;
+  if (appName) {
+    data = Buffer.alloc(256 + payload.length);
+    data.writeUInt32LE(0xabcd5432, 0); data.write('1.0', 16); data.write(appName, 48); data.write('Dec  9 2026', 96);
+    payload.copy(data, 256);
+  }
+  const hdr = Buffer.alloc(24); hdr[0] = 0xe9; hdr[1] = 1; hdr.writeUInt16LE(chipId, 12); hdr[23] = 1;
+  const seg = Buffer.alloc(8); seg.writeUInt32LE(0x3fc00000, 0); seg.writeUInt32LE(data.length, 4);
+  let body = Buffer.concat([hdr, seg, data]);
+  let sum = 0xef; for (const b of data) sum ^= b;
+  const pad = 15 - (body.length % 16);
+  body = Buffer.concat([body, Buffer.alloc(pad), Buffer.from([sum])]);
+  return Buffer.concat([body, createHash('sha256').update(body).digest()]);
+}
+
+// A complete backup: bootloader, partition table (with MD5), nvs, otadata, app0 (valid), app1 (empty).
+function backupImage(key) {
+  const size = key === 's3' ? 16 * 1024 * 1024 : 4 * 1024 * 1024;
+  const chipId = key === 's3' ? 9 : 0;
+  const b = Buffer.alloc(size, 0xff);
+  espImage(chipId).copy(b, key === 's3' ? 0 : 0x1000);
+  const parts = [[1, 2, 0x9000, 0x5000, 'nvs'], [1, 0, 0xe000, 0x2000, 'otadata'],
+    [0, 0x10, 0x10000, 0x100000, 'app0'], [0, 0x11, 0x110000, 0x100000, 'app1']];
+  parts.forEach(([type, sub, off, len, label], i) => {
+    const e = 0x8000 + i * 32;
+    b.writeUInt16LE(0x50aa, e); b[e + 2] = type; b[e + 3] = sub; b.writeUInt32LE(off, e + 4); b.writeUInt32LE(len, e + 8);
+    b.fill(0, e + 12, e + 28); b.write(label, e + 12); b.writeUInt32LE(0, e + 28);
+  });
+  const m = 0x8000 + parts.length * 32;
+  b.writeUInt16LE(0xebeb, m); createHash('md5').update(b.subarray(0x8000, m)).digest().copy(b, m + 16);
+  b.fill(0, 0x9000, 0x9100);                                 // some NVS content
+  espImage(chipId, undefined, 'my_app').copy(b, 0x10000);
+  return b;
+}
+const FAKE_MAC = { s3: '3c8427aabb01', esp32: '240ac4ccdd02' };
+function putBackup(dir, key, mutate) {
+  const b = backupImage(key); mutate?.(b);
+  const f = join(dir, 'bk', `${key}_${FAKE_MAC[key]}_2026-12-09-10-00-00.bin`);
+  writeFileSync(f, b); return f;
 }
 
 function setup(state = {}) {
@@ -131,6 +180,101 @@ test('incomplete backup aborts before any write', () => {
   assert.equal(r.st.written, undefined);
 });
 
+test('ESP32 backup is read in pieces; a corrupt piece is retried, slower after two tries', () => {
+  const dir = setup({ orientation: 'esp32', corruptReads: [3, 4, 5] });
+  const r = cli(dir, ['backup', 'esp32']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /came in corrupt; retrying that piece/);
+  const reads = r.st.log.filter((l) => l.includes('read_flash'));
+  assert.equal(reads.length, 16 + 3);              // 16 pieces of 256 KB, 3 retries
+  assert.match(reads[2], /0x80000 0x40000/);       // third call: third piece, comes in corrupt
+  assert.match(reads[3], /--baud 460800 read_flash 0x80000/); // second try: same piece, same speed
+  assert.match(reads[4], /--baud 115200 read_flash 0x80000/); // third try: slow
+  const files = readdirSync(join(dir, 'bk'));
+  assert.deepEqual(files.filter((f) => !f.endsWith('.bin')), []);
+  const bin = readFileSync(join(dir, 'bk', files[0]));
+  assert.equal(bin.length, 4 * 1024 * 1024);
+  for (const off of [0, 0x3f000, 0x40000, 0x7f000, 0x3ff000]) assert.equal(bin.readUInt32LE(off), off >>> 12);
+});
+
+test('ESP32 backup that keeps failing leaves no partial file', () => {
+  const dir = setup({ orientation: 'esp32', corruptReads: 'all' });
+  const r = cli(dir, ['backup', 'esp32']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /Backup failed, nothing was written/);
+  assert.equal(r.st.reads, 5);
+  assert.deepEqual(readdirSync(join(dir, 'bk')), []);
+});
+
+test('verify: file check accepts an intact backup and lists its regions', () => {
+  const dir = setup();
+  const r = checkBackupFile(putBackup(dir, 'esp32'));
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.target, 'esp32');
+  assert.equal(r.mac, '24:0a:c4:cc:dd:02');
+  const app0 = r.regions.find((x) => x.label === 'app0');
+  assert.equal(app0.status, 'ok');
+  assert.match(app0.note, /my_app 1\.0/);
+  assert.equal(r.regions.find((x) => x.label === 'app1').status, 'empty');
+  assert.equal(r.regions.find((x) => x.label === 'partition table').status, 'ok');
+});
+
+test('verify: file check catches a flipped byte, a truncated file and a broken partition table', () => {
+  const dir = setup();
+  const flipped = checkBackupFile(putBackup(dir, 's3', (b) => { b[0x10000 + 400] ^= 0x01; }));
+  assert.match(flipped.problems.join('\n'), /app0 .*(checksum|SHA-256)/);
+  const pt = checkBackupFile(putBackup(dir, 'esp32', (b) => { b[0x8000 + 40] ^= 0x01; }));
+  assert.match(pt.problems.join('\n'), /partition table .*MD5 mismatch/);
+  const f = putBackup(dir, 'esp32');
+  writeFileSync(f, readFileSync(f).subarray(0, 1024 * 1024));
+  assert.match(checkBackupFile(f).problems.join('\n'), /1 MB, but a full ESP32 \(co-processor\) backup is 4 MB/);
+});
+
+test('verify --offline fails on a damaged backup and never touches the knob', () => {
+  const dir = setup();
+  const f = putBackup(dir, 's3', (b) => { b[100] ^= 0xff; });
+  const r = cli(dir, ['verify', f, '--offline']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /damaged or incomplete; do not restore it/);
+  assert.equal(r.st.calls, undefined);
+});
+
+test('verify compares every region with the chip; NVS differing is explained as expected', () => {
+  const dir = setup({ orientation: 'esp32', verifyMismatch: [0x9000], v5: true });
+  const r = cli(dir, ['verify', putBackup(dir, 'esp32')]);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.st.verified.slice(0, 5), [0, 0x8000, 0x9000, 0xe000, 0x10000]);
+  assert.match(r.out, /nvs: data the firmware changes while it runs/);
+  assert.match(r.out, /Identical on the chip: bootloader, partition table, app0/);
+  assert.equal(r.st.written, undefined);
+});
+
+test('verify with v4 esptool: a perfect match is reported as such', () => {
+  const dir = setup({ orientation: 'esp32' });
+  const r = cli(dir, ['verify', putBackup(dir, 'esp32')]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /perfect copy/);
+});
+
+test('verify refuses to compare a backup with a different chip', () => {
+  const dir = setup({ orientation: 'esp32' });
+  const f = join(dir, 'bk', 'esp32_aabbccddeeff_2026-12-09-10-00-00.bin');
+  writeFileSync(f, backupImage('esp32'));
+  const r = cli(dir, ['verify', f]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /MAC aa:bb:cc:dd:ee:ff, but the connected one is 24:0a:c4:cc:dd:02/);
+  assert.equal(r.st.verified, undefined);
+});
+
+test('verify all: checks every backup file and fails if one is damaged', () => {
+  const dir = setup();
+  putBackup(dir, 's3');
+  writeFileSync(join(dir, 'bk', 'esp32_240ac4ccdd02_2026-12-09-11-00-00.bin'), backupImage('esp32').subarray(0, 4096));
+  const r = cli(dir, ['verify', 'all']);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /1 of 2 backup file\(s\) failed/);
+});
+
 test('missing MD5 verification is reported as failure', () => {
   const dir = setup({ badVerify: true });
   const r = cli(dir, ['image', 's3', join(dir, 'fw', 's3.bin'), '--yes']);
@@ -148,7 +292,7 @@ test('second run reuses the existing backup; ESP32 restore erases and asks to fl
   const r2 = cli(dir, ['image', 'esp32', join(dir, 'fw', 'esp32.bin'), '--yes']);
   assert.equal(r2.code, 0, r2.out);
   assert.match(r2.out, /Backup already exists/);
-  assert.equal(r2.st.log.filter((l) => l.includes('read_flash')).length, 1);
+  assert.equal(r2.st.log.filter((l) => l.includes('read_flash')).length, 16); // no new reads
 });
 
 test('answering "no" at the confirmation writes nothing', () => {
@@ -307,4 +451,74 @@ test('monitor --log saves the serial output', () => {
   const r = cli(dir, ['monitor', '--port', portFile, '--log', logFile]);
   assert.equal(r.code, 0, r.out);
   assert.match(readFileSync(logFile, 'utf8'), /BATLOG,1000,3912/);
+});
+
+test('app flash writes code only: bootloader + table and app partitions, never NVS', () => {
+  const b = backupImage('s3');
+  const r = appRegions(b);
+  assert.deepEqual(r.map(([o]) => o), ['0x0', '0x10000']);           // app1 is empty: skipped
+  assert.equal(r[0][1].length, 0x9000);                                // stops where NVS starts
+  assert.equal(r[1][1].length % 4096, 0);
+  assert.ok(r[1][1].length < 0x100000, 'trailing 0xFF cut off');
+  const noTable = Buffer.alloc(0x20000, 0xff);
+  assert.equal(appRegions(noTable), null);
+});
+
+test('macOS port USB IDs from ioreg', () => {
+  const text = [
+    '  |   "idProduct" = 39481', '  |   "idVendor" = 1086', '  |     "IOCalloutDevice" = "/dev/cu.usbmodemLG"',
+    '  | |   "idProduct" = 4097', '  | |   "idVendor" = 12346', '  | |       "IOCalloutDevice" = "/dev/cu.usbmodem1101"',
+  ].join('\n');
+  const m = parseIoreg(text);
+  assert.equal(m.get('/dev/cu.usbmodem1101'), '303A:1001');
+  assert.equal(m.get('/dev/cu.usbmodemLG'), '043E:9A39');
+});
+
+test('console command timeouts grow with what the command waits for', () => {
+  assert.equal(commandTimeout('info'), 15000);
+  assert.equal(commandTimeout('perf 5000'), 20000);
+  assert.equal(commandTimeout('knob -10 100'), 10 * 120 + 15000);
+  assert.ok(commandTimeout('bench 3 wait 1000') >= 3 * 1000);
+});
+
+/* A pretend knob console: answers each line after a log line, like the firmware does. */
+function fakeConsole(answers) {
+  return (port, onData) => {
+    let close;
+    const closed = new Promise((r) => { close = r; });
+    const say = (t) => setTimeout(() => onData(Buffer.from(t)), 1);
+    return {
+      send: (text) => {
+        for (const line of text.split('\n').filter(Boolean)) {
+          const name = line.split(' ')[0];
+          const a = answers[line] ?? answers[name] ?? `@err ${name}: unknown command (try help)\n`;
+          say(`I (123) app: 1 fps  0% scr/s\n${a}`);
+        }
+      },
+      close: () => close(), closed,
+    };
+  };
+}
+
+test('console session: output, interleaved logs, errors and crashes kept apart', async () => {
+  const c = await openConsole('fake', { open: fakeConsole({
+    mem: 'internal  free   51543  min    9783  largest   17408\nlvgl stack left 6568\n@ok mem 1\n',
+    knob: '@err knob: the knob queue is full\n',
+    view: 'screen energy\n@ok view 0\n',
+    boom: 'Guru Meditation Error: Core  0 panic\'ed (LoadProhibited)\n@ok boom 0\n',
+  }) });
+  const m = await c.run('mem');
+  assert.equal(m.ok, true);
+  assert.equal(m.lines.length, 2);                         // the fps log line is not output
+  assert.equal(m.logs.length, 1);
+  assert.deepEqual(parse.mem(m.lines.join('\n')), { internal: 51543, internalMin: 9783, largest: 17408, stack: 6568 });
+  const k = await c.run('knob 3');
+  assert.equal(k.ok, false);
+  assert.equal(k.error, 'the knob queue is full');
+  assert.equal((await c.run('nope')).ok, false);
+  assert.equal(parse.screen((await c.run('view')).lines.join('\n')), 'energy');
+  assert.equal(c.crashed, null);
+  await c.run('boom');
+  assert.match(c.crashed, /Guru Meditation/);
+  c.close();
 });

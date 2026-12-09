@@ -26,7 +26,7 @@ if (args[0] === 'version') { out(v5 ? 'esptool v5.0.2' : 'esptool.py v4.8.1'); o
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
 const chipArg = opt('--chip');
 const port = opt('--port');
-const cmds = ['flash_id', 'flash-id', 'read_flash', 'read-flash', 'write_flash', 'write-flash'];
+const cmds = ['flash_id', 'flash-id', 'read_flash', 'read-flash', 'write_flash', 'write-flash', 'verify_flash', 'verify-flash'];
 const cmd = args.find((a) => cmds.includes(a));
 st.calls = (st.calls || 0) + 1;
 (st.log ??= []).push(args.join(' '));
@@ -57,12 +57,45 @@ if (cmd === 'flash_id' || cmd === 'flash-id') {
 }
 if (cmd === 'read_flash' || cmd === 'read-flash') {
   const i = args.indexOf(cmd);
+  const offset = parseInt(args[i + 1], 16);
   const size = parseInt(args[i + 2], 16);
   const file = args[i + 3];
+  st.reads = (st.reads || 0) + 1;
+  // corruptReads: list of read-call numbers (1-based) that come in corrupt, or 'all'
+  if (st.corruptReads === 'all' || (st.corruptReads ?? []).includes(st.reads)) {
+    out('A fatal error occurred: Corrupt data, expected 0x1000 bytes but received 0xd0c bytes.');
+    writeFileSync(file, Buffer.alloc(Math.min(size, 0x1000)));
+    save(); process.exit(2);
+  }
   for (const p of [10, 50, 100]) out(`${Math.round(size * p / 100)} (${p} %)`);
-  closeSync(openSync(file, 'w')); truncateSync(file, st.shortBackup ? size - 1 : size);
-  out(`Read ${size} bytes at 0x00000000 in 1.0 seconds`);
+  if (st.shortBackup) { closeSync(openSync(file, 'w')); truncateSync(file, size - 1); }
+  else {
+    // every 4 KB sector holds its own sector number, so tests can check pieces landed in order
+    const b = Buffer.alloc(size);
+    for (let k = 0; k < size; k += 4) b.writeUInt32LE(((offset + k) >>> 12), k);
+    writeFileSync(file, b);
+  }
+  out(`Read ${size} bytes at 0x${offset.toString(16).padStart(8, '0')} in 1.0 seconds`);
   save(); process.exit(0);
+}
+if (cmd === 'verify_flash' || cmd === 'verify-flash') {
+  // verifyMismatch: offsets (numbers) whose region differs on the "chip"
+  const rest = args.slice(args.indexOf(cmd) + 1);
+  let bad = false;
+  (st.verified ??= []);
+  for (let k = 0; k + 1 < rest.length; k += 2) {
+    const off = parseInt(rest[k], 16);
+    const size = existsSync(rest[k + 1]) ? readFileSync(rest[k + 1]).length : 0;
+    st.verified.push(off);
+    out(`Verifying 0x${size.toString(16)} (${size}) bytes at 0x${off.toString(16).padStart(8, '0')} in flash against '${rest[k + 1]}'...`);
+    const same = !(st.verifyMismatch ?? []).includes(off);
+    bad ||= !same;
+    out(v5 ? (same ? 'Verification successful (digest matched).' : 'Verification failed (digest mismatch).')
+      : (same ? '-- verify OK (digest matched)' : '-- verify FAILED (digest mismatch)'));
+  }
+  out('Hard resetting via RTS pin...');
+  if (bad) out('A fatal error occurred: Verification failed.');
+  save(); process.exit(bad ? 2 : 0);
 }
 if (cmd === 'write_flash' || cmd === 'write-flash') {
   const i = args.indexOf(cmd);

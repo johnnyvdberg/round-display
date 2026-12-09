@@ -51,8 +51,13 @@ knob-flash starter             flash knob_starter
 knob-flash image s3 <file>     complete image (factory/backup); add --erase for a clean slate
 knob-flash build <idf-dir>     an ESP-IDF build (uses build/flasher_args.json)
 knob-flash monitor [--log f]   S3 serial output (optionally saved to a file)
+knob-flash console             type commands to knob_starter ("help" lists them)
+knob-flash run "<cmd>" ...     run console commands and exit (--script f: one per line)
+knob-flash test [name]         end-to-end tests of knob_starter on the knob (about 30 s)
 knob-flash coproc-sleep        park the ESP32 co-processor (deep sleep, ~µA instead of ~20-40 mA)
 knob-flash backup <s3|esp32>
+knob-flash verify <file|all>   check a backup (checksums of bootloader, partition table, apps),
+                               then compare it with its chip by MD5; --offline or "all" skips the chip
 ```
 
 ## For developers
@@ -187,7 +192,10 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
 
 Wi-Fi is on only while the setup screen is open (10 minutes at most without a request). The setup
 page needs the one-time token from the QR code, so only someone who can see the screen can change
-settings.
+settings. Done (or Skip) on that screen restarts the knob: once Wi-Fi has run,
+lwIP's task (`tiT`) can't be stopped, and a restart gives its RAM back (settings are already in
+flash). Leaving the screen from the console (`open home`, `wifi off`) doesn't restart, so tests can
+cycle Wi-Fi.
 
 ### USB drive mode (SD card on your computer)
 
@@ -219,6 +227,33 @@ A FAT32 microSD card is optional; everything runs without one. With one in:
   `LV_USE_FS_STDIO` and load from `/sdcard`), and event logs. Open, append, close: a pulled card or flat battery then
   costs at most the last line.
 - **Getting files on and off:** USB drive mode (above), or take the card out.
+
+### Serial console and end-to-end tests (`BOARD_CONSOLE`)
+
+knob_starter has a command line on its USB port (`main/console.c`, on unless `BOARD_CONSOLE 0`;
+4 KB stack in internal RAM; measured peak 3.4 KB, see `tasks`). It acts like a person and reports what the firmware sees:
+
+- **input:** `knob 5`, `knob -3 40` (detents, ms apart), `tap [x y]`, `press [x y] [ms]` (800 ms
+  opens the menu), `hold` (the same without waiting), `swipe x1 y1 x2 y2 [ms]`, `wake`, `sleep`;
+- **screens:** `open home|menu|energy|covers|lights|device N|settings|wifi`, `view`;
+- **state:** `info`, `settings`, `mem` (internal/DMA/PSRAM heap, LVGL stack left), `tasks`;
+- **profiling:** `top [ms]` (CPU % per task), `perf [ms]` (fps, pixels, LVGL/app/idle CPU),
+  `stress on|off`, `refr [full] [n]` (time one redraw), `bench <n> <command>`, and `lvprof start|stop`
+  (LVGL's built-in profiler, when built with `CONFIG_LV_USE_PROFILER_BUILTIN`; see "Speed and memory");
+- **Wi-Fi:** `wifi status|setup|on|off|tcp` (`tcp` lists the open sockets);
+- **debugging:** `touchlog on` (every touch reading and menu hover change), `log <tag> <level>`.
+
+Every command ends with `@ok <command> <ms>` or `@err <command>: <reason>`, so scripts can wait
+for it. `knob-flash run "open energy" "perf 3000"` runs a few; `knob-flash run --script f.txt`
+runs a file.
+
+`knob-flash test` runs `flasher/lib/e2e.mjs` on the knob: menu long press (nothing lit under a
+centred finger), the energy pages looping, settings and Wi-Fi screens, three Wi-Fi rounds (setup
+page server listening, port and RAM given back), the stress test's frame rate, sleep/wake,
+haptics, and settings surviving a flash. Any panic, assert or watchdog in the log fails the
+test that was running, and a reboot during the suite fails it too. Tests that need Home
+Assistant data are skipped without it. `--verbose` shows a failed test's commands and answers,
+`--json f` saves the results.
 
 ### Display profiling (`BOARD_PROFILE`)
 
@@ -277,36 +312,54 @@ off, BLE connected, for a few minutes per step. Then turn switches on one at a t
 (`power:` lines), and the first screen-off says whether touch wake was armed. Put the results into
 `BOARD_BATT_MA_SCREEN_ON/OFF`.
 
-### Memory: LVGL in IRAM
+### Speed and memory: cache, flash mode, LVGL in IRAM
 
-`LV_ATTRIBUTE_FAST_MEM_USE_IRAM` puts ~110 KB of LVGL into IRAM, and the link then fails with
-`dangerous relocation: j: cannot encode xt_debugexception`. That is a branch-range limit in the
-exception vectors, not a lack of RAM. Instead, `main/lvgl_fast.lf` places only the software-render
-inner loops in IRAM (~34 KB): the blenders for this panel's RGB565_SWAPPED format, fill, line, arc,
-border, masks, glyph drawing and the `lv_area` helpers. ldgen puts them after IDF's own IRAM code, so
-`xt_debugexception` stays ~31 KB from the vectors. Switch: `BOARD_LVGL_FAST_IRAM` in menuconfig
-("knob_starter"), because linker fragments can't read `board_config.h`.
+Measured with the serial console (`knob-flash run "refr full 5" "perf 3000" "stress on" ...`):
 
-`idf.py size` (DIRAM = internal RAM shared by code and data, 341 760 B):
+| | before | now |
+|---|---|---|
+| Home, full redraw (`refr full`) | ~42 ms | 16 ms |
+| Energy, full redraw | ~47 ms | 23 ms |
+| Full-screen animation (`stress on`) | 20 fps | 45 fps |
+| Energy flow page | 23–25 fps, ~60 % of a core | 29 fps (its 30 fps tick), 34 % |
+| Internal RAM free at home / Wi-Fi setup open | ~60 KB / ~12 KB | ~75 KB / ~13 KB |
 
-| build | DIRAM used | of which IRAM code | free |
-|---|---|---|---|
-| before (no LVGL in IRAM) | 139 463 | 85 147 | 202 297 |
-| + `lvgl_fast.lf` | 173 119 | 118 803 | 168 641 |
-| + event post / SPI ISR out of IRAM | 166 435 | 112 207 | 175 325 |
-| + power management (this build) | 174 519 | 119 971 | 167 241 |
+What did it, in order of effect (LVGL's own profiler, `CONFIG_LV_USE_PROFILER_BUILTIN` and the
+`lvprof start|stop` console command, showed time spread thinly over every widget drawn, with gaps
+between calls: code waiting on flash):
+
+- **32 KB instruction cache** (`CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB`, default 16). LVGL's
+  per-widget code (events, style lookups, layers) didn't fit in 16 KB. Costs 16 KB of internal RAM.
+- **Quad I/O flash** (`CONFIG_ESPTOOLPY_FLASHMODE_QIO`; the vendor demo uses DIO). The W25Q128 does
+  QIO, and each cache refill then takes half as long. The image header still says `dio`: the
+  bootloader switches. A flash chip without QIO would not boot; USB download mode still reflashes.
+- **Less LVGL in IRAM.** `LV_ATTRIBUTE_FAST_MEM_USE_IRAM` puts ~110 KB of LVGL into IRAM and the
+  link fails (`dangerous relocation: j: cannot encode xt_debugexception`, a branch-range limit in
+  the exception vectors). `main/lvgl_fast.lf` maps only the per-pixel loops (~14 KB): the
+  solid-colour RGB565_SWAPPED blender, fill, line, arc, border and masks. Image blenders, glyph
+  drawing and `lv_area` helpers used to be there too (~34 KB in all); with the bigger cache they are
+  as fast from flash, and the 20 KB is heap again. All of `lvgl_fast.lf` off: full-screen redraws
+  get ~50 % slower. Switch: `BOARD_LVGL_FAST_IRAM` in menuconfig ("knob_starter").
+- **V-blank wait only for small frames** (`BOARD_LCD_TE_MAX_PX`, a third of the screen). Syncing to
+  TE avoids tearing only if the frame is sent within one panel refresh; a full frame takes longer
+  than that, so it now starts at once instead of waiting up to 16 ms.
+- **Energy flow page**: draws only the paths and dots that touch the area LVGL is redrawing (each
+  moving dot is its own small area).
 
 Not used: `CONFIG_{FREERTOS,HEAP,RINGBUF}_PLACE_FUNCTIONS_INTO_FLASH` would free another 16.5 KB,
 but the BT controller's IRAM interrupt calls into them while NVS writes have the flash cache off.
-`BT_CTRL_RUN_IN_FLASH_ONLY` doesn't exist for the S3 in IDF 5.4.
+`BT_CTRL_RUN_IN_FLASH_ONLY` doesn't exist for the S3 in IDF 5.4. Rendering on both cores
+(`LV_USE_OS` + `LV_DRAW_SW_DRAW_UNIT_CNT 2`) would speed up full-screen frames further but puts an
+8 KB draw-thread stack per core in internal RAM, which the Wi-Fi setup page can't spare.
 
-The two draw buffers are `BOARD_LCD_BUF_LINES` lines each (now 45, was 36: 8 flushes per full frame
-instead of 10). The boot log and the fps line print the internal RAM left (`int free/min`); keep the
-minimum above ~30 KB with the Wi-Fi setup page open before raising it. Task stacks stay internal:
-the app, HTTP server and LVGL tasks all write NVS, which a PSRAM stack can't do.
+The two draw buffers are `BOARD_LCD_BUF_LINES` (36) lines each, in internal DMA RAM. The boot log and
+the fps line print the internal RAM left (`int free/min`); keep the minimum above ~10 KB with the
+Wi-Fi setup page open (`knob-flash test wifi`) before raising it. Task stacks stay internal: the app,
+HTTP server and LVGL tasks all write NVS, which a PSRAM stack can't do.
 
-To compare render times, build with `BOARD_PROFILE 1`, once with `BOARD_LVGL_FAST_IRAM` and once
-without, and load both CSVs in the web preview.
+To compare render times, build with `BOARD_PROFILE 1` (a per-frame CSV on the SD card and a
+`profile:` log line with pixels, flushes, CPU and bus time per frame), or time one redraw with the
+console's `refr [full] [n]`.
 
 ### Co-processor
 

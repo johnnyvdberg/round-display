@@ -50,6 +50,7 @@ static const char *TAG = "display";
 #define LVGL_TASK_MIN_MS    5
 #define LVGL_TASK_MAX_MS    500
 #define LVGL_BUF_LINES      BOARD_LCD_BUF_LINES
+#define LVGL_STACK_BYTES    (12 * 1024)
 #define QSPI_WRITE_CMD      0x02            /* ST77916 sec. 8.8.5: 0x02, then 0x00 cmd 0x00 */
 
 static SemaphoreHandle_t s_lvgl_mux;
@@ -66,6 +67,7 @@ static SemaphoreHandle_t s_te_sem;
 static volatile uint32_t s_te_count;
 static bool s_te_ok;
 static bool s_cycle_started;
+static uint32_t s_frame_px;                 /* dirty pixels LVGL will draw next (TE decision) */
 
 #if BOARD_PROFILE
 /* profiler (display_profile_take): per refresh cycle, where the time went */
@@ -245,7 +247,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
     esp_lcd_panel_handle_t panel = (esp_lcd_panel_handle_t)lv_display_get_user_data(disp);
     bool last = lv_display_flush_is_last(disp);
 #if BOARD_LCD_TE_SYNC
-    if (s_te_ok && !s_cycle_started) {
+    if (s_te_ok && !s_cycle_started && s_frame_px <= BOARD_LCD_TE_MAX_PX) {
 #if BOARD_PROFILE
         int64_t t0 = esp_timer_get_time();
 #endif
@@ -274,6 +276,15 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
     esp_lcd_panel_draw_bitmap(panel, a->x1, a->y1, a->x2 + 1, a->y2 + 1, px);
 }
 
+/* Count what the next frame will draw (areas inside others count twice: it only decides
+ * whether the frame waits for V-blank) and start again when a frame is done. */
+static void frame_px_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_REFR_READY) { s_frame_px = 0; return; }
+    const lv_area_t *a = lv_event_get_invalidated_area(e);
+    s_frame_px += (uint32_t)(a->x2 - a->x1 + 1) * (uint32_t)(a->y2 - a->y1 + 1);
+}
+
 #if BOARD_LCD_EVEN_ALIGN
 static void rounder_event_cb(lv_event_t *e)        /* LVGL 9: the rounder is an event */
 {
@@ -285,10 +296,44 @@ static void rounder_event_cb(lv_event_t *e)        /* LVGL 9: the rounder is an 
 }
 #endif
 
+/* A touch from the serial console (display_touch_inject): pressed from the start for ms,
+ * moving in a straight line, in screen coordinates. */
+static portMUX_TYPE s_inj_mux = portMUX_INITIALIZER_UNLOCKED;
+static int64_t s_inj_start_us, s_inj_end_us;
+static int16_t s_inj_x1, s_inj_y1, s_inj_x2, s_inj_y2;
+
+void display_touch_inject(int x1, int y1, int x2, int y2, uint32_t ms)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_inj_mux);
+    s_inj_x1 = x1; s_inj_y1 = y1; s_inj_x2 = x2; s_inj_y2 = y2;
+    s_inj_start_us = now;
+    s_inj_end_us = now + (int64_t)(ms ? ms : 1) * 1000;
+    portEXIT_CRITICAL(&s_inj_mux);
+}
+
+static bool injected_touch(lv_indev_data_t *data)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_inj_mux);
+    bool on = now < s_inj_end_us;
+    if (on) {
+        float f = (float)(now - s_inj_start_us) / (float)(s_inj_end_us - s_inj_start_us);
+        data->point.x = s_inj_x1 + (int32_t)((s_inj_x2 - s_inj_x1) * f);
+        data->point.y = s_inj_y1 + (int32_t)((s_inj_y2 - s_inj_y1) * f);
+    }
+    portEXIT_CRITICAL(&s_inj_mux);
+    return on;
+}
+
+bool display_touch_log;                           /* the console's touchlog: every reading */
+
 static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     uint16_t x, y;
-    if (touch_read(&x, &y)) {
+    if (injected_touch(data)) {
+        data->state = LV_INDEV_STATE_PRESSED;
+    } else if (touch_read(&x, &y)) {
 #ifdef BOARD_LCD_ROTATE_90
         data->point.x = y;
         data->point.y = BOARD_LCD_V_RES - 1 - x;
@@ -300,6 +345,11 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
     }
+    static bool was_pressed;
+    bool pressed = data->state == LV_INDEV_STATE_PRESSED;
+    if (display_touch_log && (pressed || was_pressed))
+        ESP_LOGI(TAG, "touch %s %d %d", pressed ? "down" : "up", (int)data->point.x, (int)data->point.y);
+    was_pressed = pressed;
 }
 
 /* LVGL 9 asks for the time instead of being ticked: no periodic timer interrupt needed. */
@@ -307,11 +357,12 @@ static uint32_t tick_get_cb(void) { return (uint32_t)(esp_timer_get_time() / 100
 
 bool display_lock(int timeout_ms)
 {
+    if (!s_lvgl_mux) return false;                 /* not started yet (the console can ask early) */
     TickType_t t = timeout_ms < 0 ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
     return xSemaphoreTakeRecursive(s_lvgl_mux, t) == pdTRUE;
 }
 
-void display_unlock(void) { xSemaphoreGiveRecursive(s_lvgl_mux); }
+void display_unlock(void) { if (s_lvgl_mux) xSemaphoreGiveRecursive(s_lvgl_mux); }
 
 static void lvgl_task(void *arg)
 {
@@ -402,6 +453,8 @@ esp_err_t display_start(void)
 #if BOARD_LCD_EVEN_ALIGN
     lv_display_add_event_cb(disp, rounder_event_cb, LV_EVENT_INVALIDATE_AREA, NULL);
 #endif
+    lv_display_add_event_cb(disp, frame_px_cb, LV_EVENT_INVALIDATE_AREA, NULL);   /* after rounding */
+    lv_display_add_event_cb(disp, frame_px_cb, LV_EVENT_REFR_READY, NULL);
 
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
@@ -411,7 +464,9 @@ esp_err_t display_start(void)
 
     s_lvgl_mux = xSemaphoreCreateRecursiveMutex();
     if (!s_lvgl_mux) return ESP_ERR_NO_MEM;
-    if (xTaskCreatePinnedToCore(lvgl_task, "lvgl", 6 * 1024, NULL, 2, &s_lvgl_task, 1) != pdPASS) return ESP_ERR_NO_MEM;
+    /* 6 KB overflowed on the energy flow page: LVGL's software arcs and round dots keep their
+     * masks on the stack. 12 KB leaves room; the stats log shows what is left. */
+    if (xTaskCreatePinnedToCore(lvgl_task, "lvgl", LVGL_STACK_BYTES, NULL, 2, &s_lvgl_task, 1) != pdPASS) return ESP_ERR_NO_MEM;
 
     ESP_LOGI(TAG, "panel %dx%d up, LVGL %d.%d.%d, 2 x %d-line buffers (%lu B), internal RAM free %u B "
              "(backlight off until display_show())", BOARD_LCD_H_RES, BOARD_LCD_V_RES, LVGL_VERSION_MAJOR,
@@ -478,6 +533,11 @@ void display_wake(void)
 }
 
 bool display_is_asleep(void) { return s_asleep; }
+
+unsigned display_stack_left(void)
+{
+    return s_lvgl_task ? (unsigned)uxTaskGetStackHighWaterMark(s_lvgl_task) : 0;
+}
 
 void display_stats(uint32_t *frames, uint32_t *pixels, bool *te_synced)
 {

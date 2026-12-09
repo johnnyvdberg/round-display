@@ -19,7 +19,10 @@ import { TARGETS, otherTarget } from './targets.mjs';
 import { findEsptool, identify, readFlash, writeFlash, cmdName, commandLine } from './esptool.mjs';
 import { listPorts } from './ports.mjs';
 import { checkImageForTarget, inspectImage, readIdfBuild } from './image.mjs';
-import { statSync } from 'node:fs';
+import { statSync, rmSync, readFileSync, appendFileSync, renameSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parsePartitionTable } from './verify.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mb = (b) => `${(b / 1048576).toFixed(b % 1048576 ? 1 : 0)} MB`;
@@ -135,15 +138,57 @@ export async function ensureBackup(ctx, key, port, id) {
     return out;
   }
   ui.info(`Reading all ${mb(size)} of flash to ${out}. This takes a few minutes.`);
-  const r = await readFlash(esp, t, port, size, out, (p) => ui.progress(p, 'Reading flash'));
+  const r = t.readChunkBytes
+    ? await readInChunks(ctx, t, port, size, out)
+    : await readFlash(esp, t, port, { size, outFile: out }, (p) => ui.progress(p, 'Reading flash'));
   let okSize = false;
   try { okSize = statSync(out).size === size; } catch { /* missing */ }
   if (r.code !== 0 || !okSize) {
+    rmSync(out, { force: true });
     throw new FlashError(`Backup failed, nothing was written.\n${tail(r.out)}`);
   }
   ui.progress(100, 'Reading flash');
   ui.success(`Backup saved: ${out}`);
   return out;
+}
+
+/**
+ * Read the whole flash piece by piece, retrying a piece that arrives corrupt. Pieces go into a
+ * .partial file (never picked up as a backup) that becomes `out` only once every piece is in.
+ */
+async function readInChunks(ctx, t, port, size, out) {
+  const { ui, esp } = ctx;
+  const chunk = t.readChunkBytes;
+  const partial = `${out}.partial`;
+  const piece = `${out}.piece`;
+  const ATTEMPTS = 5;
+  rmSync(partial, { force: true });
+  let r = { code: 0, out: '' };
+  try {
+    for (let offset = 0; offset < size; offset += chunk) {
+      const len = Math.min(chunk, size - offset);
+      for (let attempt = 1; ; attempt++) {
+        if (ctx.aborted) return { code: -1, out: 'cancelled' };
+        // Later attempts also drop to 115200 in case the bridge is struggling with the speed.
+        const baud = attempt > 2 ? 115200 : undefined;
+        rmSync(piece, { force: true });
+        r = await readFlash(esp, t, port, { offset, size: len, outFile: piece, baud },
+          (p) => ui.progress(((offset + (len * p) / 100) / size) * 100, 'Reading flash'));
+        let ok = false;
+        try { ok = r.code === 0 && statSync(piece).size === len; } catch { /* missing */ }
+        if (ok) break;
+        if (/This chip is .* not /i.test(r.out) || attempt >= ATTEMPTS) return r;
+        ui.warn(`Read of ${(offset / 1024) | 0}–${((offset + len) / 1024) | 0} KB came in corrupt; ` +
+          `retrying that piece (${attempt + 1}/${ATTEMPTS}${attempt + 1 > 2 ? ', at 115200 baud' : ''})…`);
+      }
+      appendFileSync(partial, readFileSync(piece));
+    }
+    renameSync(partial, out);
+    return r;
+  } finally {
+    rmSync(piece, { force: true });
+    rmSync(partial, { force: true });
+  }
 }
 
 function tail(s, n = 12) {
@@ -232,7 +277,29 @@ async function acquireAny(ctx) {
 }
 
 /** Flash a complete image file (factory restore, backup restore, merged build) at 0x0. */
-export async function jobFlashImage(ctx, key, file, { erase = false } = {}) {
+/**
+ * The parts of a merged image that are code: bootloader and partition table (0x0-0x9000) and
+ * every app partition, each cut at its last non-0xFF 4 KB. A merged image fills the data
+ * partitions (NVS, PHY calibration) with 0xFF; writing that would wipe the saved settings,
+ * Wi-Fi and trusted proxies. Returns [[offsetHex, Buffer]] or null without a partition table.
+ */
+export function appRegions(buf) {
+  const pt = parsePartitionTable(buf);
+  if (pt.problem || pt.md5 === false || !pt.entries.some((e) => e.type === 0)) return null;
+  const trim = (b) => {
+    let end = b.length;
+    while (end > 0 && b[end - 1] === 0xff) end--;
+    return b.subarray(0, Math.min(b.length, Math.ceil(end / 4096) * 4096));
+  };
+  const out = [['0x0', buf.subarray(0, 0x9000)]];
+  for (const e of pt.entries.filter((x) => x.type === 0 && x.offset < buf.length)) {
+    const part = trim(buf.subarray(e.offset, Math.min(buf.length, e.offset + e.size)));
+    if (part.length) out.push([`0x${e.offset.toString(16)}`, part]);
+  }
+  return out;
+}
+
+export async function jobFlashImage(ctx, key, file, { erase = false, keepData = false } = {}) {
   await preflight(ctx);
   const { ui } = ctx;
   const t = TARGETS[key];
@@ -246,8 +313,22 @@ export async function jobFlashImage(ctx, key, file, { erase = false } = {}) {
   const problems = checkImageForTarget(info, key, id.flashBytes);
   if (problems.length) throw new FlashError(`Refusing ${file}:\n  - ${problems.join('\n  - ')}`);
   await ensureBackup(ctx, key, port, id);
-  await confirmPlan(ctx, key, port, id, [`  image : ${file}`, `  at    : 0x0 (complete image)${erase ? ', after erasing the whole chip' : ''}`]);
-  await doWrite(ctx, key, port, { files: [['0x0', info.file]], extraArgs: [], erase });
+  // An app of ours: only its code goes on, the settings in the data partitions stay.
+  const regions = keepData && !erase ? appRegions(readFileSync(info.file)) : null;
+  if (keepData && !erase && !regions) ui.warn('No partition table in the image: writing all of it (saved settings will be reset).');
+  let tmp = null;
+  let files = [['0x0', info.file]];
+  if (regions) {
+    tmp = mkdtempSync(join(tmpdir(), 'knob-app-'));
+    files = regions.map(([off, b], i) => { const f = join(tmp, `part${i}.bin`); writeFileSync(f, b); return [off, f]; });
+  }
+  const where = regions ? `${regions.map(([o]) => o).join(', ')} (code only; settings in NVS kept)` : `0x0 (complete image)${erase ? ', after erasing the whole chip' : ''}`;
+  try {
+    await confirmPlan(ctx, key, port, id, [`  image : ${file}`, `  at    : ${where}`]);
+    await doWrite(ctx, key, port, { files, extraArgs: [], erase });
+  } finally {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+  }
   if (key === 'esp32') ui.info('Done. Flip the USB-C plug back to reach the ESP32-S3 again.');
   return { port, app: info.app };
 }

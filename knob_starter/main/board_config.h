@@ -23,7 +23,7 @@
 #ifndef BOARD_REV                    /* can also be set with -DBOARD_REV=... */
 #define BOARD_REV                    BOARD_REV_UART_LINK
 #endif
-#define BOARD_HAPTIC_EN_DRIVE        0   /* 1 only if the probe said GPIO38 is DRV2605 EN      */
+#define BOARD_HAPTIC_EN_DRIVE        1   /* rev_probe: no vibration unless GPIO38 is HIGH      */
 #define BOARD_HAPTIC_CLOSED_LOOP     0   /* 0 = ERM open loop (vendor demos), 1 = ERM closed loop
                                             with RATED_V/OD_CLAMP from RostiMelk/knob          */
 #define BOARD_KNOB_MODE              KNOB_MODE_BIDI
@@ -50,6 +50,9 @@
                                            against any output use). */
 #define BOARD_LCD_TE_SYNC       1       /* start each frame at the panel's V-blank (no tearing);
                                            falls back automatically if no TE pulses arrive */
+#define BOARD_LCD_TE_MAX_PX     (360 * 360 / 3)  /* wait for V-blank only when the frame's dirty area is at
+                                           most this: a bigger one takes longer than one panel
+                                           refresh to render and send, so waiting gains nothing */
 #define BOARD_LCD_EVEN_ALIGN    1       /* widen dirty areas to even coordinates. The ST77916
                                            datasheet states no such rule (it comes from SH8601
                                            AMOLED examples): try 0, keep 1 if artefacts appear */
@@ -58,11 +61,15 @@
  * /sdcard/profile/pNNNN.csv once a second (profile.h). Copy the CSV off with USB drive mode and
  * load it in the web preview to calibrate its timing model. Costs a few us per cycle. */
 #define BOARD_PROFILE           0
+/* 1: a command line on the USB serial port for tests and profiling (console.h): turn the knob,
+ * tap, open screens, Wi-Fi on/off, memory, tasks, CPU, fps. Costs 5 KB of internal RAM for its
+ * task and nothing while nobody types. Driven by "knob-flash run" / "knob-flash console". */
+#define BOARD_CONSOLE           1
 /* Lines per LVGL draw buffer (two buffers, internal DMA RAM, 720 B per line each). More lines,
  * fewer flushes per frame. 36 = 1/10 screen (52 KB for both); 45 = 1/8 (65 KB). The boot log
  * and the fps line print the internal RAM left ("int free/min"): keep min above ~30 KB with
  * Wi-Fi setup open before going higher. */
-#define BOARD_LCD_BUF_LINES     45
+#define BOARD_LCD_BUF_LINES     36
 #define BOARD_DISPLAY_SLEEP_S   30      /* default screen timeout (the setup page changes it): panel + backlight sleep after this many idle seconds;
                                            0 = never. Wake: turn the knob or touch the screen */
 

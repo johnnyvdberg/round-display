@@ -127,7 +127,9 @@ esp_err_t haptic_init(i2c_master_bus_handle_t bus)
         return err;
     }
     uint8_t id = st >> 5;
-    if (id != 3 && id != 4 && id != 6 && id != 7) {
+    /* TI: 3 DRV2605, 4 DRV2604, 6 DRV2604L, 7 DRV2605L. Some knobs carry a compatible chip that
+     * reports 5 and plays the same ROM effects (rev_probe, Dec 2026). */
+    if (id < 3 || id > 7) {
         ESP_LOGW(TAG, "unexpected device id %u", id);
         return ESP_ERR_NOT_FOUND;
     }

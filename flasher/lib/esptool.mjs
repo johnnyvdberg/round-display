@@ -131,9 +131,10 @@ export function parseProgress(line) {
   return m ? Math.min(100, parseFloat(m[1])) : null;
 }
 
-export async function readFlash(esp, target, port, size, outFile, onProgress) {
-  const args = [...base(esp, target.chipArg, port, target.defaultBaud), cmdName(esp, 'read_flash'),
-    '0', '0x' + size.toString(16), outFile];
+/** Read `size` bytes from `offset` into outFile. esptool's stub checks the read with MD5 itself. */
+export async function readFlash(esp, target, port, { offset = 0, size, outFile, baud }, onProgress) {
+  const args = [...base(esp, target.chipArg, port, baud ?? target.defaultBaud), cmdName(esp, 'read_flash'),
+    '0x' + offset.toString(16), '0x' + size.toString(16), outFile];
   return run(esp.cmd, args, { onLine: (l) => { const p = parseProgress(l); if (p !== null) onProgress?.(p, l); } });
 }
 
@@ -150,6 +151,26 @@ export async function writeFlash(esp, target, port, { files, extraArgs = [], cwd
   const r = await run(esp.cmd, args, { cwd, onLine: (l) => { const p = parseProgress(l); if (p !== null) onProgress?.(p, l); } });
   const verified = (r.out.match(/Hash of data verified/gi) || []).length;
   return { ...r, verified, expectedVerified: files.length };
+}
+
+/**
+ * Compare regions of the chip's flash with files, by MD5 computed on the chip (nothing bulk is
+ * read back, so it is fast and unaffected by flaky USB-UART bridges). Read-only.
+ * regions: [[offset, file], ...]. Returns { code, out, results: [true|false|null per region] }.
+ */
+export async function verifyFlash(esp, target, port, regions, onProgress) {
+  const args = [...base(esp, target.chipArg, port, target.defaultBaud), cmdName(esp, 'verify_flash')];
+  for (const [offset, file] of regions) args.push('0x' + offset.toString(16), file);
+  let seen = 0;
+  const r = await run(esp.cmd, args, {
+    timeoutMs: 10 * 60 * 1000,
+    onLine: (l) => { if (/^Verifying 0x/i.test(l.trim())) onProgress?.((seen++ / regions.length) * 100, l); },
+  });
+  // v5: "Verification successful (digest matched)." / "Verification failed (digest mismatch)."
+  // v4: "-- verify OK (digest matched)" / "-- verify FAILED (digest mismatch)"
+  const verdicts = [...r.out.matchAll(/Verification successful|verify OK|Verification failed \(digest|verify FAILED/gi)]
+    .map((m) => /successful|OK/i.test(m[0]));
+  return { ...r, results: regions.map((_, i) => verdicts[i] ?? null) };
 }
 
 export function commandLine(esp, args) {

@@ -37,7 +37,8 @@ extern const char proxy_end[]         asm("_binary_knob_proxy_yaml_end");
 static SemaphoreHandle_t s_mux;              /* netcfg_start/stop */
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;   /* s_info */
 static net_info_t s_info;
-static bool s_inited, s_setup_flow;
+static bool s_inited, s_wifi_up, s_setup_flow;
+static esp_netif_t *s_netif_ap, *s_netif_sta;
 static int s_tries;
 static char s_token[12];
 static httpd_handle_t s_http;
@@ -94,14 +95,21 @@ static void random_text(char *out, size_t len)
  * (components/dns_server, unchanged). */
 static void dns_start(void)
 {
-    /* Started once and left running: stop_dns_server() deletes the task while it waits in
-     * recvfrom(), which leaks the socket and keeps port 53 bound, so a restart would fail.
-     * It listens on all interfaces: on the home network it would answer a DNS query sent to
-     * the knob with the access point's address. Nothing on a normal network asks it. */
+    /* Runs while Wi-Fi is on; dns_stop() ends it with Wi-Fi. The component is changed so its
+     * task notices the stop and closes its own socket (it was deleted holding port 53). It
+     * listens on all interfaces: on the home network it would answer a DNS query sent to the
+     * knob with the access point's address. Nothing on a normal network asks it. */
     if (s_dns) return;
     esp_log_level_set("example_dns_redirect_server", ESP_LOG_WARN);   /* one line per query */
     dns_server_config_t c = DNS_SERVER_CONFIG_SINGLE("*", "WIFI_AP_DEF");
     s_dns = start_dns_server(&c);
+}
+
+static void dns_stop(void)
+{
+    if (!s_dns) return;
+    stop_dns_server(s_dns);
+    s_dns = NULL;
 }
 
 /* ----------------------------------------------------------------- HTTP ---- */
@@ -345,7 +353,9 @@ static void http_start(void)
     c.uri_match_fn = httpd_uri_match_wildcard;
     c.lru_purge_enable = true;
     c.stack_size = 8192;
-    if (httpd_start(&s_http, &c) != ESP_OK) { s_http = NULL; return; }
+    esp_err_t e = httpd_start(&s_http, &c);
+    ESP_LOGI(TAG, "web server start: %s", esp_err_to_name(e));
+    if (e != ESP_OK) { s_http = NULL; return; }
     const httpd_uri_t uris[] = {
         { .uri = "/",               .method = HTTP_GET,  .handler = page_get },
         { .uri = "/blueprint.yaml", .method = HTTP_GET,  .handler = blueprint_get },
@@ -422,16 +432,6 @@ static esp_err_t init_once(void)
 {
     if (s_inited) return ESP_OK;
     ESP_ERROR_CHECK(esp_netif_init());
-    esp_err_t e = esp_event_loop_create_default();
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return e;
-    esp_netif_create_default_wifi_ap();
-    esp_netif_create_default_wifi_sta();
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    if ((e = esp_wifi_init(&cfg)) != ESP_OK) return e;
-    /* RAM: a network typed on the page is kept (saved_wifi) only once it worked */
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
     const esp_timer_create_args_t idle = { .callback = idle_check, .name = "net_idle" };
     const esp_timer_create_args_t linger = { .callback = linger_done, .name = "net_linger" };
     esp_timer_create(&idle, &s_idle_timer);
@@ -440,14 +440,59 @@ static esp_err_t init_once(void)
     return ESP_OK;
 }
 
+/* The driver only while Wi-Fi is on: stopped but initialised it keeps about 50 KB of internal
+ * RAM (its task, buffers and the netifs), which the display and Bluetooth need. The default
+ * event loop (task sys_evt) carries only Wi-Fi's events here, so it comes and goes with it.
+ * lwIP's own task (tiT) stays once started: ESP-IDF can't deinitialise esp_netif. */
+static esp_err_t wifi_up(void)
+{
+    if (s_wifi_up) return ESP_OK;
+    esp_err_t le = esp_event_loop_create_default();
+    if (le != ESP_OK && le != ESP_ERR_INVALID_STATE) return le;
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
+    s_netif_ap = esp_netif_create_default_wifi_ap();
+    s_netif_sta = esp_netif_create_default_wifi_sta();
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_err_t e = esp_wifi_init(&cfg);
+    if (e != ESP_OK) {
+        esp_netif_destroy_default_wifi(s_netif_ap);
+        esp_netif_destroy_default_wifi(s_netif_sta);
+        s_netif_ap = s_netif_sta = NULL;
+        esp_event_loop_delete_default();
+        return e;
+    }
+    /* RAM: a network typed on the page is kept (saved_wifi) only once it worked */
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    s_wifi_up = true;
+    return ESP_OK;
+}
+
+static void wifi_down(void)
+{
+    if (!s_wifi_up) return;
+    esp_wifi_stop();
+    esp_wifi_deinit();
+    esp_netif_destroy_default_wifi(s_netif_ap);
+    esp_netif_destroy_default_wifi(s_netif_sta);
+    s_netif_ap = s_netif_sta = NULL;
+    esp_event_loop_delete_default();             /* and the handlers registered on it */
+    s_wifi_up = false;
+}
+
 static void stop_locked(void)
 {
-    if (s_http) { httpd_stop(s_http); s_http = NULL; }
+    if (s_http) {
+        esp_err_t e = httpd_stop(s_http);
+        ESP_LOGI(TAG, "web server stopped: %s", esp_err_to_name(e));
+        s_http = NULL;
+    }
+    dns_stop();
     if (s_inited) {
         esp_timer_stop(s_idle_timer);
         esp_timer_stop(s_linger_timer);
-        esp_wifi_stop();
     }
+    wifi_down();
     s_setup_flow = false;
     s_token[0] = 0;
 }
@@ -459,6 +504,12 @@ esp_err_t netcfg_start(bool setup)
     esp_err_t e = init_once();
     if (e != ESP_OK) { xSemaphoreGive(s_mux); return e; }
     stop_locked();
+    if ((e = wifi_up()) != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi init: %s", esp_err_to_name(e));
+        set_state(NET_FAILED, NULL);
+        xSemaphoreGive(s_mux);
+        return e;
+    }
     random_text(s_token, 8);
     s_last_req_us = esp_timer_get_time();
     s_tries = 0;
@@ -518,3 +569,5 @@ void netcfg_stop(void)
     set_state(NET_OFF, "");
     xSemaphoreGive(s_mux);
 }
+
+bool netcfg_started(void) { return s_inited; }

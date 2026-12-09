@@ -9,6 +9,10 @@ import { listPorts } from './ports.mjs';
 import { findEsptool } from './esptool.mjs';
 import { jobIdentify, jobFlashImage, jobFlashBuild, jobBackup, FlashError } from './engine.mjs';
 import { REPO_DIR, FIRMWARE_DIR, BACKUP_DIR, STATE_FILE } from './paths.mjs';
+import { jobVerifyBackup, jobVerifyAllFiles, listBackups } from './verify.mjs';
+import { runCommands, readScript } from './console.mjs';
+import { runSuite } from './e2e.mjs';
+import { writeFileSync } from 'node:fs';
 
 export { REPO_DIR, FIRMWARE_DIR, BACKUP_DIR };
 
@@ -19,9 +23,17 @@ export const USAGE = `knob-flash — safe flashing for the Waveshare ESP32-S3-Kn
   knob-flash build <project-dir>     flash an ESP-IDF build to the ESP32-S3 (e.g. knob_starter)
   knob-flash image <s3|esp32> <file> flash a complete .bin (factory firmware or a backup)
   knob-flash backup <s3|esp32>       make a fresh full-flash backup
+  knob-flash verify <file|all>       check a backup file, then compare it with its chip
+                                     ("all": file check of every backup, no knob needed)
   knob-flash probe                   flash the revision probe and show its report
   knob-flash starter                 flash knob_starter (prebuilt image or local build)
   knob-flash monitor [--log <file>]  show the ESP32-S3 serial output (and save it)
+  knob-flash console                 type commands to knob_starter (try "help")
+  knob-flash run <command>...        run knob_starter console commands and exit; each
+                                     command is one argument: run "open energy" "perf 3000"
+  knob-flash run --script <file>     the same from a file (one command per line, # comments)
+  knob-flash test [name]             end-to-end tests of knob_starter on the knob (about 2 min;
+                                     leaves it on the home screen with Wi-Fi off)
   knob-flash coproc-sleep            put the ESP32 co-processor to sleep permanently
 
 options:
@@ -31,7 +43,12 @@ options:
   --yes           don't ask for confirmation
   --no-backup     allow writing without a backup (asks once more unless --yes)
   --all-ports     probe every serial port, not only known USB IDs
+  --offline       verify: check the file only, don't compare with the chip
   --plain         plain text UI instead of the Ink UI
+  --logs          run: show the knob's log lines too
+  --keep-going    run: carry on after a command fails
+  --verbose       test: show each failed test's commands and answers
+  --json <file>   test: write the results as JSON
 `;
 
 export function parseArgs(argv) {
@@ -45,7 +62,13 @@ export function parseArgs(argv) {
     else if (a === '--no-backup') opts.noBackup = true;
     else if (a === '--all-ports') opts.allPorts = true;
     else if (a === '--plain') opts.plain = true;
+    else if (a === '--offline') opts.offline = true;
     else if (a === '--log') opts.log = argv[++i];
+    else if (a === '--script') opts.script = argv[++i];
+    else if (a === '--logs') opts.logs = true;
+    else if (a === '--keep-going') opts.keepGoing = true;
+    else if (a === '--verbose') opts.verbose = true;
+    else if (a === '--json') opts.json = argv[++i];
     else if (a === '--help' || a === '-h') opts.help = true;
     else if (a.startsWith('--')) throw new FlashError(`unknown option ${a}\n\n${USAGE}`);
     else opts._.push(a);
@@ -113,7 +136,7 @@ async function flashApp(ctx, name, key = 's3') {
   const src = srcs.length === 1 || ctx.yes ? srcs[0]
     : await ctx.ui.choose(`Which ${name}?`, srcs.map((x) => ({ label: x.label, value: x })));
   // App images may only replace the app: keep the rest of the flash, no erase.
-  return src.kind === 'build' ? jobFlashBuild(ctx, src.dir) : jobFlashImage(ctx, key, src.file, { erase: false });
+  return src.kind === 'build' ? jobFlashBuild(ctx, src.dir) : jobFlashImage(ctx, key, src.file, { erase: false, keepData: true });
 }
 
 async function coprocSleep(ctx) {
@@ -130,9 +153,10 @@ async function probe(ctx) {
   const r = await flashApp(ctx, 'rev_probe');
   if (ctx.dryRun) return r;
   ctx.ui.info('The probe is running now. Its report follows; keep the USB cable in.\n' +
-    'Follow its prompts (Bluetooth music, haptic test, knob turns). It ends with a block to paste\n' +
+    'Follow its prompts (Bluetooth music, haptic test, knob turns). After each of those steps,\n' +
+    'press R to retry it or Enter to accept the result. It ends with a block to paste\n' +
     'into knob_starter/main/board_config.h.');
-  return { ...r, monitor: true, stopWhen: (t) => /Probe finished/.test(t) };
+  return { ...r, monitor: true, input: true, stopWhen: (t) => /Probe finished/.test(t) };
 }
 
 async function findS3Port(opts) {
@@ -156,13 +180,43 @@ export async function runCommand(opts, ui) {
     case 'build': return jobFlashBuild(ctx, a1 ?? join(REPO_DIR, 'knob_starter'));
     case 'image': return jobFlashImage(ctx, key(a1), a2 ?? '', { erase: !!opts.erase });
     case 'backup': return jobBackup(ctx, key(a1));
+    case 'verify':
+      if (!a1) throw new FlashError(`verify needs a backup file or "all"\n\n${USAGE}`);
+      return a1 === 'all' ? jobVerifyAllFiles(ctx, BACKUP_DIR) : jobVerifyBackup(ctx, a1, { compare: !opts.offline });
     case 'probe': return probe(ctx);
     case 'starter': return flashApp(ctx, 'knob_starter');
     case 'monitor': return { port: await findS3Port(opts), monitor: true, log: opts.log };
+    case 'console':
+      ctx.ui.info('knob_starter console: one command per line ("help" lists them), Ctrl+C to quit.');
+      return { port: await findS3Port(opts), monitor: true, input: 'line', log: opts.log };
+    case 'run': return runScript(ctx, opts);
+    case 'test': return runTests(ctx, opts, a1);
     case 'coproc-sleep': return coprocSleep(ctx);
     case undefined: return interactive(ctx, opts);
     default: throw new FlashError(`unknown command "${cmd}"\n\n${USAGE}`);
   }
+}
+
+async function runScript(ctx, opts) {
+  const commands = [...(opts.script ? readScript(opts.script) : []), ...opts._.slice(1)];
+  if (!commands.length) throw new FlashError(`run needs commands or --script <file>\n\n${USAGE}`);
+  const port = await findS3Port(opts);
+  if (opts.dryRun) { ctx.ui.info(`would run on ${port}:\n  ${commands.join('\n  ')}`); return null; }
+  const r = await runCommands(port, commands, { logs: opts.logs, keepGoing: opts.keepGoing });
+  const failed = r.results.filter((x) => !x.ok);
+  if (failed.length || !r.ok) throw new FlashError(`${failed.length || 'some'} command(s) failed or did not run`);
+  return r;
+}
+
+async function runTests(ctx, opts, only) {
+  const port = await findS3Port(opts);
+  ctx.ui.step(`End-to-end tests on ${port}`);
+  const r = await runSuite(port, { only, verbose: opts.verbose });
+  if (opts.json) writeFileSync(opts.json, JSON.stringify(r, null, 2));
+  const summary = `${r.passed} passed, ${r.failed} failed, ${r.skipped} skipped`;
+  if (r.failed || !r.results.length) throw new FlashError(`${summary}${r.crashed ? `\n  the knob crashed: ${r.crashed}` : ''}`);
+  ctx.ui.success(summary);
+  return r;
 }
 
 async function interactive(ctx, opts) {
@@ -176,7 +230,9 @@ async function interactive(ctx, opts) {
     { label: 'Park the ESP32 co-processor (sleep permanently)', value: 'coproc-sleep', hint: 'saves battery; no BT speaker' },
     { label: 'Restore ESP32 co-processor (factory image or backup)', value: 'img-esp32', hint: 'stock BT speaker firmware' },
     { label: 'Back up a chip', value: 'backup' },
+    { label: 'Verify a backup', value: 'verify', hint: 'file check; optionally compare with the chip' },
     { label: 'Show ESP32-S3 serial output', value: 'monitor' },
+    { label: 'knob_starter console (test commands)', value: 'console', hint: 'turn, tap, open screens, memory, CPU' },
     { label: 'Quit', value: 'quit' },
   ]);
   if (choice === 'quit') return;
@@ -202,6 +258,20 @@ async function interactive(ctx, opts) {
     return jobFlashImage(ctx, k, file, { erase });
   }
   if (choice === 'monitor') return { port: await findS3Port(opts), monitor: true };
+  if (choice === 'console') return { port: await findS3Port(opts), monitor: true, input: 'line' };
+  if (choice === 'verify') {
+    const backups = listBackups(BACKUP_DIR);
+    if (!backups.length) throw new FlashError(`no backups in ${BACKUP_DIR} yet. Use "Back up a chip" first.`);
+    const file = await ui.choose('Which backup?', [
+      ...backups.map((b) => ({
+        label: b.file.split(/[\\/]/).pop(), value: b.file,
+        hint: `${b.target ? TARGETS[b.target].short : 'unknown chip'} · ${(b.size / 1048576).toFixed(0)} MB`,
+      })),
+      ...(backups.length > 1 ? [{ label: 'All backups (file check only)', value: 'all', hint: 'no knob needed' }] : []),
+    ]);
+    if (file === 'all') return jobVerifyAllFiles(ctx, BACKUP_DIR);
+    return jobVerifyBackup(ctx, file, { compare: opts.offline ? false : 'ask' });
+  }
   if (choice === 'backup') {
     const k = await ui.choose('Which chip?', [
       { label: TARGETS.s3.label, value: 's3' }, { label: TARGETS.esp32.label, value: 'esp32' },

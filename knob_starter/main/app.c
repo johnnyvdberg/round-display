@@ -45,6 +45,7 @@ static uint32_t s_stale_seq;     /* requests before this one name slots of an ol
 #define REQ_TAP   1000           /* else: a slot or an APP_MENU_* id */
 #define REQ_RING  2000           /* + k: a tap on ring k */
 #define REQ_MENU  (-6)           /* a long press: build the menu */
+#define REQ_HOME  (-7)           /* the serial console: back to the room */
 #define REQ_Q     8
 
 static volatile int s_req_q[REQ_Q];
@@ -538,16 +539,16 @@ void app_knob(int delta, uint32_t dt_ms)
         show_home();
         return;
     }
-    if (v == UI_VIEW_ENERGY) {                            /* through the pages, no wrap */
+    if (v == UI_VIEW_ENERGY) {                            /* through the pages, round and round */
         int page[UI_EN_PAGES], n = energy_pages(page), at = 0;
-        while (at < n && page[at] != s_en_page) at++;
-        int next = at + (delta > 0 ? 1 : -1);
-        if (next < 0 || next >= n) {
+        if (n < 2) {
             app_hit_limit();
             return;
         }
+        while (at < n && page[at] != s_en_page) at++;
+        if (at == n) at = 0;
         app_at_limit = false;
-        s_en_page = page[next];
+        s_en_page = page[(at + (delta > 0 ? 1 : n - 1)) % n];
         plat_haptic(PLAT_TICK);
         if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
         return;
@@ -565,6 +566,7 @@ void app_on_tap(void) { req_post(REQ_TAP); }
 void app_on_ring(int k) { req_post(REQ_RING + k); }
 void app_on_menu(void) { req_post(REQ_MENU); }
 void app_on_menu_pick(int id) { req_post(id); }
+void app_go_home(void) { req_post(REQ_HOME); }
 void app_on_menu_hover(int id) { (void)id; plat_haptic(PLAT_TICK); }
 
 static void energy_item(ui_menu_item_t *it)
@@ -651,6 +653,13 @@ static void handle_request(int req)
 {
     ui_view_t v = app_view();
     if (req == REQ_MENU) { if (v == UI_VIEW_HOME || v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY) open_menu(); return; }
+    if (req == REQ_HOME) {
+        if (v == UI_VIEW_OTHER) return;               /* a full screen: ui_close_screens() */
+        if (v == UI_VIEW_MENU && plat_lock()) { ui_menu_cancel(); plat_unlock(); }
+        app_flush_send();
+        show_home();
+        return;
+    }
     if (req == APP_MENU_ENERGY) { open_energy(); return; }
     if (req == APP_MENU_COVERS) { group_open(DOM_COVER, app_room, -1); return; }
     if (req == APP_MENU_LIGHTS) { group_open(DOM_LIGHT, app_room, -1); return; }

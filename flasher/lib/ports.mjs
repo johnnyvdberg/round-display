@@ -57,6 +57,26 @@ export function parsePowershell(out) {
   return ports;
 }
 
+/**
+ * macOS without pyserial: USB VID:PID per serial port from `ioreg -r -c IOUSBHostDevice -l`.
+ * A port's IOCalloutDevice line comes after the properties of the device it belongs to, so
+ * the latest idVendor/idProduct seen is that device's.
+ */
+export function parseIoreg(text) {
+  const map = new Map();
+  let vid = null, pid = null;
+  for (const line of text.split('\n')) {
+    let m;
+    if ((m = /"idVendor" = (\d+)/.exec(line))) vid = +m[1];
+    else if ((m = /"idProduct" = (\d+)/.exec(line))) pid = +m[1];
+    else if ((m = /"IOCalloutDevice" = "([^"]+)"/.exec(line)) && vid !== null && pid !== null) {
+      const hex = (n) => n.toString(16).toUpperCase().padStart(4, '0');
+      map.set(m[1], `${hex(vid)}:${hex(pid)}`);
+    }
+  }
+  return map;
+}
+
 export async function listPorts(esp, { allPorts = false } = {}) {
   let ports = null;
 
@@ -86,6 +106,10 @@ export async function listPorts(esp, { allPorts = false } = {}) {
         usbId: process.platform === 'linux' ? linuxUsbId(d) : null,
       }));
     } catch { ports = []; }
+    if (process.platform === 'darwin' && ports.length) {
+      const ids = parseIoreg((await run('ioreg', ['-r', '-c', 'IOUSBHostDevice', '-l', '-w0'], { timeoutMs: 10000 })).out ?? '');
+      for (const p of ports) p.usbId = ids.get(p.device) ?? null;
+    }
   }
   ports ??= [];
   // Without VID:PID info (bare /dev scan) we cannot filter; keep them all.

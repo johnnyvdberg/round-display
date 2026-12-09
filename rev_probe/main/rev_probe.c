@@ -14,8 +14,10 @@
  *   3. It never touches: flash/PSRAM pins (26-37), USB (19/20), the LCD bus
  *      (13-18, 21), the backlight (47), the SD card pins, the mic pins (45/46), or the
  *      console UART pins (43/44).
- *   4. The DRV2605 haptic driver is put into ERM open-loop mode, which is exactly what
- *      both vendor demos do, and only short library effects are played.
+ *   4. The DRV2605 haptic driver plays only short ROM library effects: first in ERM open-loop
+ *      mode (what both vendor demos and the stock firmware do), and, only if nothing was felt,
+ *      in LRA closed-loop mode after the chip's own auto-calibration, at a moderate drive
+ *      level (~2 V rms, 2.5 V peak). It drives the motor, never a GPIO.
  *
  * What it reports:
  *   A. Chip, flash and PSRAM (confirms the S3 is an ESP32-S3R8 with 16 MB flash)
@@ -23,14 +25,17 @@
  *   C. Whether GPIO39/40 carry the UART link to the classic ESP32 (and its baud/traffic)
  *      or are free for I2S as 07_Audio_Test assumes
  *   D. I2C devices: CST816 touch (0x15), DRV2605 haptic (0x5A), how HAPTIC_EN is wired
- *   E. DRV2605 chip ID, register dump, actuator diagnostics and a short "feel test"
+ *   E. DRV2605 chip ID, register dump, a feel test per waveform library (you answer
+ *      Y/N), LRA auto-calibration if nothing was felt, and actuator diagnostics
  *   F. The rotary knob: quadrature vs. per-direction "bidi switch", direction mapping,
  *      pulses per detent, pulse widths (for debounce)
  *   G. Battery voltage on GPIO1
  *   and a summary with the values to paste into knob_starter/main/board_config.h.
  *
- * The probe is timed (no keyboard input needed). Watch the serial monitor and follow
- * the prompts when it asks you to turn the knob or play Bluetooth audio.
+ * Watch the serial monitor and follow the prompts when it asks you to turn the knob or play
+ * Bluetooth audio. After each interactive step it asks: R to retry the step, Enter to accept
+ * the result. Without an answer it accepts after ASK_TIMEOUT_S, so it also runs unattended
+ * (and with monitors that cannot send keys).
  */
 
 #include <stdio.h>
@@ -49,6 +54,8 @@
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -76,6 +83,7 @@
 #define KNOB_PHASE_SECONDS      8
 #define KNOB_DETENTS_ASKED      5
 #define KNOB_SAMPLE_US          250
+#define ASK_TIMEOUT_S           60
 
 static const char *TAG = "probe";
 
@@ -95,6 +103,46 @@ static void countdown(const char *what, int seconds)
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     printf("    GO\n");
+}
+
+/*
+ * Keyboard input over the same USB-Serial/JTAG port as the console. Installing the driver (and
+ * routing stdio through it) is what makes reads possible; without it the probe stays timed.
+ */
+static bool s_input;
+
+static void input_init(void)
+{
+    usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    if (usb_serial_jtag_driver_install(&cfg) == ESP_OK) {
+        usb_serial_jtag_vfs_use_driver();
+        s_input = true;
+    }
+}
+
+/*
+ * Ask whether to repeat the step that just ran. Returns true for "retry".
+ * R retries; Enter (or A / Y) accepts; no answer within ASK_TIMEOUT_S accepts.
+ */
+static bool ask_retry(const char *step, bool looks_ok)
+{
+    if (!s_input) return false;
+    uint8_t c;
+    while (usb_serial_jtag_read_bytes(&c, 1, 0) > 0) { }      /* drop keys pressed during the step */
+    printf("\n>>> %s: %s.\n    Press R to retry this step, or Enter to accept it "
+           "(accepted automatically in %d s).\n",
+           step, looks_ok ? "looks good" : "looks off: retry it", ASK_TIMEOUT_S);
+    fflush(stdout);
+    for (int s = 0; s < ASK_TIMEOUT_S; s++) {
+        if (usb_serial_jtag_read_bytes(&c, 1, pdMS_TO_TICKS(1000)) <= 0) continue;
+        if (c == 'r' || c == 'R') { printf("    retrying...\n"); return true; }
+        if (c == '\r' || c == '\n' || c == 'a' || c == 'A' || c == 'y' || c == 'Y') {
+            printf("    accepted.\n");
+            return false;
+        }
+    }
+    printf("    no answer: accepted.\n");
+    return false;
 }
 
 /* --------------------------------------------- A. chip / memory summary ---- */
@@ -377,7 +425,8 @@ static link_result_t probe_link(void)
     countdown("Connect a phone to Bluetooth device 'TAIJI_KNOB_AUDIO', start music and "
               "SKIP TRACKS a few times during the next 20 s. (Skip this if you have no phone.)", 5);
 
-    gpio_install_isr_service(0);
+    static bool isr_service;                       /* the step can be retried */
+    if (!isr_service) isr_service = gpio_install_isr_service(0) == ESP_OK;
     for (int i = 0; i < 2; i++) {
         s_edge[i].edges = 0;
         s_edge[i].min_us = INT64_MAX;
@@ -458,6 +507,9 @@ static link_result_t probe_link(void)
 #define DRV_CONTROL2   0x1C
 #define DRV_CONTROL3   0x1D
 #define DRV_CONTROL4   0x1E
+#define DRV_ACAL_COMP  0x18
+#define DRV_ACAL_BEMF  0x19
+#define DRV_LRA_PERIOD 0x22
 
 typedef enum { HEN_UNKNOWN, HEN_NOT_NEEDED, HEN_MUST_DRIVE_HIGH, HEN_HELD_LOW_PROBLEM } haptic_en_t;
 
@@ -469,6 +521,13 @@ typedef struct {
     haptic_en_t en;
     bool        diag_ok;
     bool        diag_ran;
+    int         power_on_library;  /* LIBRARY as the previous firmware left it */
+    int         felt_library;      /* first library felt in ERM open loop; 0 none, -1 unknown */
+    uint8_t     felt_mask;         /* bit n: library n was felt */
+    bool        lra_tried;
+    bool        lra_cal_ok;
+    int         lra_hz;
+    int         lra_felt;          /* 1 yes, 0 no, -1 unknown */
 } i2c_result_t;
 
 static i2c_master_bus_handle_t s_bus;
@@ -491,7 +550,8 @@ static int drv_rd(i2c_master_dev_handle_t d, uint8_t reg)
     return v;
 }
 
-static void drv_play(i2c_master_dev_handle_t d, uint8_t library, uint8_t effect)
+/* Returns true if the chip ran the effect (GO self-cleared within 1 s). */
+static bool drv_play(i2c_master_dev_handle_t d, uint8_t library, uint8_t effect)
 {
     drv_wr(d, DRV_LIBRARY, library);
     drv_wr(d, DRV_WAVESEQ1, effect);
@@ -500,8 +560,10 @@ static void drv_play(i2c_master_dev_handle_t d, uint8_t library, uint8_t effect)
     for (int i = 0; i < 100; i++) {              /* wait until GO self-clears (<=1 s) */
         vTaskDelay(pdMS_TO_TICKS(10));
         int g = drv_rd(d, DRV_GO);
-        if (g >= 0 && !(g & 1)) break;
+        if (g >= 0 && !(g & 1)) return true;
     }
+    drv_wr(d, DRV_GO, 0);                         /* cancel, so the next one can start */
+    return false;
 }
 
 static const char *drv_id_str(int id)
@@ -511,13 +573,14 @@ static const char *drv_id_str(int id)
     case 4: return "DRV2604";
     case 6: return "DRV2604L";
     case 7: return "DRV2605L";
+    case 5: return "DRV2605-compatible (not TI)";
     default: return "unknown";
     }
 }
 
 static i2c_result_t probe_i2c(void)
 {
-    i2c_result_t r = { .en = HEN_UNKNOWN, .drv_id = -1 };
+    i2c_result_t r = { .en = HEN_UNKNOWN, .drv_id = -1, .power_on_library = -1, .felt_library = -1, .lra_felt = -1 };
     banner("D. I2C bus (GPIO11/12): touch + haptic, HAPTIC_EN wiring");
 
     if (survey_get(PIN_I2C_SDA) != PIN_HELD_HIGH || survey_get(PIN_I2C_SCL) != PIN_HELD_HIGH) {
@@ -574,10 +637,11 @@ static i2c_result_t probe_i2c(void)
                    "   Firmware must drive GPIO38 HIGH (safe: verified high-impedance input).\n"
                    "   For the rest of this probe the internal pull-up keeps it enabled.\n");
         } else if (with_up && with_down) {
-            r.en = HEN_NOT_NEEDED;
+            r.en = HEN_UNKNOWN;
             r.drv_found = true;
             gpio_set_pull_mode(PIN_HAPTIC_EN, GPIO_FLOATING);
-            printf("-> DRV2605 does not depend on GPIO38. EN is tied elsewhere. Leave GPIO38 alone.\n");
+            printf("-> I2C answers either way. Some DRV2605-compatible chips keep I2C alive while EN is\n"
+                   "   low and only switch off the motor output, so section E tests GPIO38 by feel.\n");
         } else {
             gpio_set_pull_mode(PIN_HAPTIC_EN, GPIO_FLOATING);
             printf("-> DRV2605 not reachable either way. Check I2C wiring / board revision.\n");
@@ -585,15 +649,60 @@ static i2c_result_t probe_i2c(void)
     }
 
     /* ---- touch: CST816 sleeps and may not ACK until touched ---- */
-    if (!r.touch_found) {
+    bool again = !r.touch_found;
+    while (again) {
         countdown("Touch controller (0x15) did not answer. Keep a finger on the screen for 5 s.", 3);
         for (int i = 0; i < 50 && !r.touch_found; i++) {
             r.touch_found = i2c_present(ADDR_TOUCH);
             vTaskDelay(pdMS_TO_TICKS(100));
         }
+        again = !r.touch_found && ask_retry("Touch controller (not found)", false);
     }
     printf("CST816 touch (0x15): %s\n", r.touch_found ? "found" : "not found");
     return r;
+}
+
+/* Wait for GO to self-clear. Returns false if it is still set after timeout_ms. */
+static bool drv_wait_go(i2c_master_dev_handle_t d, int timeout_ms)
+{
+    for (int t = 0; t < timeout_ms; t += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        int g = drv_rd(d, DRV_GO);
+        if (g >= 0 && !(g & 1)) return true;
+    }
+    return false;
+}
+
+/* Y = felt, N = not felt, R = play again (handled by the caller). Returns 1/0/'r', -1 = no answer. */
+static int ask_felt(void)
+{
+    if (!s_input) return -1;
+    uint8_t c;
+    while (usb_serial_jtag_read_bytes(&c, 1, 0) > 0) { }
+    printf(">>> Did you feel it?  Y = yes, N = no, R = play it again  (no answer in %d s: unknown)\n",
+           ASK_TIMEOUT_S);
+    fflush(stdout);
+    for (int s = 0; s < ASK_TIMEOUT_S; s++) {
+        if (usb_serial_jtag_read_bytes(&c, 1, pdMS_TO_TICKS(1000)) <= 0) continue;
+        if (c == 'y' || c == 'Y') { printf("    felt.\n");      return 1; }
+        if (c == 'n' || c == 'N') { printf("    not felt.\n");  return 0; }
+        if (c == 'r' || c == 'R') { printf("    again...\n");   return 'r'; }
+    }
+    printf("    no answer.\n");
+    return -1;
+}
+
+/* Play effect 1 ('strong click') three times from `library`, ask, replay on R. */
+static int feel_group(i2c_master_dev_handle_t d, uint8_t library, const char *about)
+{
+    for (;;) {
+        countdown(about, 2);
+        int ran = 0;
+        for (int i = 0; i < 3; i++) { ran += drv_play(d, library, 1); vTaskDelay(pdMS_TO_TICKS(800)); }
+        if (ran < 3) printf("    (the chip ran %d of 3: its output stage looks switched off)\n", ran);
+        int a = ask_felt();
+        if (a != 'r') return a;
+    }
 }
 
 static void probe_haptic(i2c_result_t *r)
@@ -611,71 +720,131 @@ static void probe_haptic(i2c_result_t *r)
     };
     if (i2c_master_bus_add_device(s_bus, &dc, &d) != ESP_OK) return;
 
+    /* The chip keeps its registers across an S3 reset, so this shows how the previous firmware
+     * (usually the stock one) set it up. */
     int st = drv_rd(d, DRV_STATUS);
     r->drv_id = st >= 0 ? (st >> 5) : -1;
     printf("STATUS 0x%02X -> device ID %d = %s, OVER_TEMP=%d, OC_DETECT=%d\n",
            st, r->drv_id, drv_id_str(r->drv_id), (st >> 1) & 1, st & 1);
-
     const uint8_t regs[] = { DRV_MODE, DRV_LIBRARY, DRV_RATEDV, DRV_CLAMPV, DRV_FEEDBACK,
                              DRV_CONTROL1, DRV_CONTROL2, DRV_CONTROL3, DRV_CONTROL4 };
     const char *names[] = { "MODE", "LIBRARY", "RATED_V", "OD_CLAMP", "FEEDBACK",
                             "CONTROL1", "CONTROL2", "CONTROL3", "CONTROL4" };
-    printf("power-on register values:\n");
+    printf("register values left by the previous firmware (or power-on):\n");
     for (size_t i = 0; i < sizeof(regs); i++) {
         printf("    %-9s (0x%02X) = 0x%02X\n", names[i], regs[i], drv_rd(d, regs[i]));
     }
     int fb = drv_rd(d, DRV_FEEDBACK);
-    printf("    -> actuator type bit (N_ERM_LRA) = %s at power-on\n", (fb & 0x80) ? "LRA" : "ERM");
-
-    /* Same configuration as both vendor demos (SensorLib initImpl): ERM, open loop. */
-    drv_wr(d, DRV_MODE, 0x00);                    /* leave standby, internal trigger */
-    drv_wr(d, DRV_RTP, 0x00);
-    drv_wr(d, DRV_OVERDRIVE, 0x00);
-    drv_wr(d, DRV_SUSTAINPOS, 0x00);
-    drv_wr(d, DRV_SUSTAINNEG, 0x00);
-    drv_wr(d, DRV_BREAK, 0x00);
-    drv_wr(d, DRV_AUDIOMAX, 0x64);
     int c3 = drv_rd(d, DRV_CONTROL3);
-    if (fb < 0 || c3 < 0) {
+    r->power_on_library = drv_rd(d, DRV_LIBRARY);
+    if (fb < 0 || c3 < 0 || r->power_on_library < 0) {
         printf("register read failed; skipping haptic tests\n");
         i2c_master_bus_rm_device(d);
         return;
     }
-    drv_wr(d, DRV_FEEDBACK, (uint8_t)(fb & 0x7F));             /* ERM */
-    drv_wr(d, DRV_CONTROL3, (uint8_t)(c3 | 0x20));             /* ERM_OPEN_LOOP */
+    printf("    -> %s, %s loop, library %d\n", (fb & 0x80) ? "LRA" : "ERM",
+           (fb & 0x80) ? ((c3 & 0x01) ? "open" : "closed") : ((c3 & 0x20) ? "open" : "closed"),
+           r->power_on_library & 7);
 
-    /* Actuator diagnostics (MODE=6). Checks for open/short actuator. */
+    /* GPIO38 is labelled HAPTIC_EN. If nothing on the board drives it, hold it HIGH with the
+     * internal pull-up (an input with a weak pull, as everywhere in this probe) during the tests. */
+    bool en_pullable = survey_get(PIN_HAPTIC_EN) == PIN_FLOATING;
+    if (en_pullable) {
+        pin_make_input(PIN_HAPTIC_EN, GPIO_PULLUP_ONLY);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        printf("GPIO38 (HAPTIC_EN) held HIGH by its internal pull-up for these tests.\n");
+    }
+
+    /* ---- 1. ERM open loop, as the vendor demos and the stock firmware: one group per library ---- */
+#define DRV_ERM_SETUP() do { \
+        drv_wr(d, DRV_MODE, 0x00);                /* leave standby, internal trigger */ \
+        drv_wr(d, DRV_RTP, 0x00); \
+        drv_wr(d, DRV_FEEDBACK, (uint8_t)(fb & 0x7F));         /* ERM */ \
+        drv_wr(d, DRV_CONTROL3, (uint8_t)(c3 | 0x20));         /* ERM_OPEN_LOOP */ \
+    } while (0)
+    DRV_ERM_SETUP();
+    printf("\nFeel test, ERM open loop. Hold the knob; each group plays 'strong click' x3.\n");
+    const struct { uint8_t lib; const char *about; } groups[] = {
+        { 6, "Library 6 (the LRA library; the stock firmware had it selected if LIBRARY above is 0x06)" },
+        { 1, "Library 1 (ERM A: Arduino demo and knob_starter's default)" },
+        { 5, "Library 5 (ERM E: ESP-IDF demo)" },
+    };
+    r->felt_library = -1;
+    bool any_answer = false;
+    for (size_t g = 0; g < sizeof groups / sizeof groups[0]; g++) {
+        int a = feel_group(d, groups[g].lib, groups[g].about);
+        if (a >= 0) any_answer = true;
+        if (a == 1) r->felt_mask |= (uint8_t)(1u << groups[g].lib);
+        if (a == 1 && r->felt_library <= 0) r->felt_library = groups[g].lib;
+    }
+    if (any_answer && r->felt_library < 0) r->felt_library = 0;
+    /* Felt with GPIO38 high: is GPIO38 really needed? Same click with it floating. */
+    if (r->felt_library > 0 && en_pullable) {
+        gpio_set_pull_mode(PIN_HAPTIC_EN, GPIO_FLOATING);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        DRV_ERM_SETUP();
+        int a = feel_group(d, (uint8_t)r->felt_library, "Same click with GPIO38 left floating (as the probe did before)");
+        if (a == 0) {
+            r->en = HEN_MUST_DRIVE_HIGH;
+            printf("-> GPIO38 IS the haptic enable: firmware must drive it HIGH.\n");
+        } else if (a == 1) {
+            r->en = HEN_NOT_NEEDED;
+            printf("-> Works without GPIO38: EN is tied on the board. Leave GPIO38 alone.\n");
+        }
+        pin_make_input(PIN_HAPTIC_EN, GPIO_PULLUP_ONLY);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        DRV_ERM_SETUP();
+    }
+    if (r->felt_library > 0) {
+        countdown("Detent candidates in that library: 'sharp tick' x3, then 'short double click'.", 2);
+        for (int i = 0; i < 3; i++) { drv_play(d, (uint8_t)r->felt_library, 24); vTaskDelay(pdMS_TO_TICKS(600)); }
+        drv_play(d, (uint8_t)r->felt_library, 27);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+
+    /* ---- 2. LRA closed loop with auto-calibration, only if ERM drive did nothing ---- */
+    if (r->felt_library == 0) {
+        r->lra_tried = true;
+        printf("\nNothing felt in ERM mode. Trying LRA mode: auto-calibration, then the same click.\n");
+        drv_wr(d, DRV_FEEDBACK, 0xB6);            /* LRA, brake 3x, loop gain medium, BEMF gain 2 */
+        drv_wr(d, DRV_RATEDV, 0x53);              /* ~2.0 V rms at ~170 Hz */
+        drv_wr(d, DRV_CLAMPV, 0x80);              /* ~2.5 V peak overdrive */
+        drv_wr(d, DRV_CONTROL3, (uint8_t)(c3 & ~0x21));        /* closed loop for both types */
+        drv_wr(d, DRV_MODE, 0x07);                /* auto-calibration */
+        drv_wr(d, DRV_GO, 1);
+        bool done = drv_wait_go(d, 3000);
+        st = drv_rd(d, DRV_STATUS);
+        r->lra_cal_ok = done && st >= 0 && !(st & 0x08);
+        if (!done) drv_wr(d, DRV_GO, 0);
+        int per = drv_rd(d, DRV_LRA_PERIOD);
+        if (r->lra_cal_ok && per > 0) r->lra_hz = (int)(1000000.0f / (per * 98.46f));
+        printf("auto-calibration: %s (STATUS 0x%02X); A_CAL_COMP 0x%02X, A_CAL_BEMF 0x%02X, "
+               "FEEDBACK 0x%02X, LRA period %d -> %d Hz\n",
+               !done ? "did not finish" : (r->lra_cal_ok ? "OK" : "failed"), st,
+               drv_rd(d, DRV_ACAL_COMP), drv_rd(d, DRV_ACAL_BEMF), drv_rd(d, DRV_FEEDBACK), per, r->lra_hz);
+        drv_wr(d, DRV_MODE, 0x00);
+        if (r->lra_cal_ok) r->lra_felt = feel_group(d, 6, "Library 6 in LRA closed loop");
+    }
+
+    /* ---- 3. Actuator diagnostics, last: on some chips it never finishes and blocks playback ---- */
     drv_wr(d, DRV_MODE, 0x06);
     drv_wr(d, DRV_GO, 1);
-    bool done = false;
-    for (int i = 0; i < 150; i++) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-        int g = drv_rd(d, DRV_GO);
-        if (g >= 0 && !(g & 1)) { done = true; break; }
-    }
+    bool done = drv_wait_go(d, 3000);
+    if (!done) drv_wr(d, DRV_GO, 0);              /* cancel, so the chip is usable again */
     st = drv_rd(d, DRV_STATUS);
     r->diag_ran = done;
     r->diag_ok = done && st >= 0 && !(st & 0x08);
-    printf("diagnostics: %s (STATUS 0x%02X, DIAG_RESULT=%d)\n",
-           !done ? "timed out" : (r->diag_ok ? "actuator OK" : "actuator open/short or out of range"),
-           st, (st >> 3) & 1);
-    drv_wr(d, DRV_MODE, 0x00);
-
-    countdown("Hold the knob. Feel test: 4 groups, 1 s apart.", 3);
-    printf("  [1] library 1 (ERM A, Arduino demo)  effect 1 'strong click'  x3\n");
-    for (int i = 0; i < 3; i++) { drv_play(d, 1, 1);  vTaskDelay(pdMS_TO_TICKS(1000)); }
-    printf("  [2] library 5 (ERM E, ESP-IDF demo)  effect 1 'strong click'  x3\n");
-    for (int i = 0; i < 3; i++) { drv_play(d, 5, 1);  vTaskDelay(pdMS_TO_TICKS(1000)); }
-    printf("  [3] library 1  effect 24 'sharp tick' x3   (candidate detent feel)\n");
-    for (int i = 0; i < 3; i++) { drv_play(d, 1, 24); vTaskDelay(pdMS_TO_TICKS(1000)); }
-    printf("  [4] library 1  effect 27 'short double click' x1 (candidate end-stop)\n");
-    drv_play(d, 1, 27);
-    vTaskDelay(pdMS_TO_TICKS(500));
-    printf("If none of these were felt but diagnostics said OK, the motor is probably an LRA\n"
-           "and needs LRA closed-loop setup + auto-calibration (not attempted by this probe).\n");
+    printf("\ndiagnostics: %s (STATUS 0x%02X, DIAG_RESULT=%d)%s\n",
+           !done ? "did not finish within 3 s (cancelled; not a fault by itself on this chip)"
+                 : (r->diag_ok ? "actuator OK" : "actuator open/short or out of range"),
+           st, (st >> 3) & 1,
+           !r->diag_ok && (r->felt_library > 0 || r->lra_felt == 1)
+               ? "\n    -> ignore this: you felt the motor, so this chip's self-test is not reliable" : "");
 
     drv_wr(d, DRV_MODE, 0x40);                    /* STANDBY */
     i2c_master_bus_rm_device(d);
+    if (en_pullable) gpio_set_pull_mode(PIN_HAPTIC_EN, GPIO_FLOATING);
+#undef DRV_ERM_SETUP
 }
 
 /* ------------------------------------------------- F. rotary knob ---- */
@@ -773,6 +942,15 @@ static void print_knob_phase(const char *dir, const knob_phase_t *p)
         printf("    B pulse width: %" PRIu32 "..%" PRIu32 " us\n", p->min_low_b, p->max_low_b);
 }
 
+/* A capture is usable when the pattern is clear and roughly the asked number of clicks came in. */
+static bool knob_phase_ok(const knob_phase_t *p)
+{
+    int n = p->falls_a > p->falls_b ? p->falls_a : p->falls_b;
+    if (p->kind == KNOB_BIDI)                     /* one pulse per click */
+        return n >= KNOB_DETENTS_ASKED - 1 && n <= KNOB_DETENTS_ASKED + 1;
+    return p->kind == KNOB_QUAD && n >= KNOB_DETENTS_ASKED / 2 && n <= KNOB_DETENTS_ASKED * 4;
+}
+
 typedef struct {
     knob_phase_t cw, ccw;
     uint8_t idle_ab;
@@ -810,13 +988,17 @@ static knob_result_t probe_knob(void)
     char msg[96];
     snprintf(msg, sizeof msg, "Turn the knob CLOCKWISE exactly %d clicks, slowly, within %d s.",
              KNOB_DETENTS_ASKED, KNOB_PHASE_SECONDS);
-    r.cw = knob_capture(msg, r.idle_ab);
-    print_knob_phase("CW ", &r.cw);
+    do {
+        r.cw = knob_capture(msg, r.idle_ab);
+        print_knob_phase("CW ", &r.cw);
+    } while (ask_retry("Clockwise turn", knob_phase_ok(&r.cw)));
 
     snprintf(msg, sizeof msg, "Now turn COUNTER-clockwise exactly %d clicks, slowly, within %d s.",
              KNOB_DETENTS_ASKED, KNOB_PHASE_SECONDS);
-    r.ccw = knob_capture(msg, r.idle_ab);
-    print_knob_phase("CCW", &r.ccw);
+    do {
+        r.ccw = knob_capture(msg, r.idle_ab);
+        print_knob_phase("CCW", &r.ccw);
+    } while (ask_retry("Counter-clockwise turn", knob_phase_ok(&r.ccw)));
 
     gpio_set_pull_mode(PIN_ENC_A, GPIO_FLOATING);
     gpio_set_pull_mode(PIN_ENC_B, GPIO_FLOATING);
@@ -883,8 +1065,26 @@ static void summary(const chip_result_t *c, const link_result_t *l, const i2c_re
     printf("[INFO] GPIO41 -> ESP32_EN: %s\n", l->r65_fitted ? "connected (never drive low by accident)" : "not connected");
 
     printf("[%s] Touch CST816 @0x15\n", i->touch_found ? " OK " : "WARN");
+    bool felt = i->felt_library > 0 || i->lra_felt == 1;
     printf("[%s] Haptic %s @0x5A%s\n", i->drv_found ? " OK " : "FAIL", drv_id_str(i->drv_id),
-           i->diag_ran ? (i->diag_ok ? ", actuator diag OK" : ", actuator diag FAILED") : "");
+           felt ? "" : i->diag_ran ? (i->diag_ok ? ", actuator diag OK" : ", actuator diag FAILED")
+                                   : ", actuator diag did not finish");
+    if (i->drv_found) {
+        if (i->felt_library > 0) {
+            printf("[ OK ] Haptic felt in ERM open loop with librar%s", (i->felt_mask & (i->felt_mask - 1)) ? "ies" : "y");
+            const char *sep = " ";
+            for (int lib = 1; lib <= 6; lib++)
+                if (i->felt_mask & (1u << lib)) { printf("%s%d", sep, lib); sep = ", "; }
+            printf("%s\n", i->en == HEN_MUST_DRIVE_HIGH ? " (only with GPIO38 HIGH)" : "");
+        }
+        else if (i->felt_library == 0 && i->lra_felt == 1)
+            printf("[ OK ] Haptic felt only in LRA closed loop (resonance ~%d Hz): the motor is an LRA\n", i->lra_hz);
+        else if (i->felt_library == 0)
+            printf("[WARN] Haptic not felt in any mode, even with GPIO38 held high%s. Compare with the stock firmware.\n",
+                   i->lra_tried && !i->lra_cal_ok ? " (LRA auto-calibration failed too)" : "");
+        else
+            printf("[INFO] Haptic feel test not answered\n");
+    }
 
     printf("\n---- paste into knob_starter/main/board_config.h ----\n");
     if (l->verdict == LINK_LINES_FREE) {
@@ -900,10 +1100,16 @@ static void summary(const chip_result_t *c, const link_result_t *l, const i2c_re
                                "                                      0 if you use its Bluetooth audio)"
                              : "GPIO41 is not wired to ESP32_EN (R65 not fitted)");
     }
+    if (i->felt_library > 0 && !(i->felt_mask & (1u << 1)))
+        printf("/* haptics: library 1 (knob_starter's default) was not felt; knob_starter needs a change */\n");
+    else if (i->felt_library == 0 && i->lra_felt == 1)
+        printf("/* haptics: LRA closed loop needed (~%d Hz); knob_starter drives ERM and needs a change for this */\n",
+               i->lra_hz);
     printf("#define BOARD_HAPTIC_EN_DRIVE   %d   /* %s */\n",
            i->en == HEN_MUST_DRIVE_HIGH ? 1 : 0,
            i->en == HEN_MUST_DRIVE_HIGH ? "GPIO38 is DRV2605 EN, nothing else drives it" :
-           i->en == HEN_NOT_NEEDED ? "EN tied on board; leave GPIO38 alone" : "unknown: leave GPIO38 alone");
+           i->en == HEN_NOT_NEEDED ? "EN tied on board; leave GPIO38 alone" :
+           "unknown (haptic not felt): leave GPIO38 alone");
 
     const knob_phase_t *cw = &k->cw, *ccw = &k->ccw;
     if (cw->kind == KNOB_BIDI && ccw->kind == KNOB_BIDI && cw->line != ccw->line) {
@@ -942,11 +1148,19 @@ void app_main(void)
 {
     esp_log_level_set("gpio", ESP_LOG_WARN);      /* gpio_config is chatty */
     vTaskDelay(pdMS_TO_TICKS(4000));              /* give knob-flash / idf.py monitor time to attach */
+    input_init();
     printf("\nESP32-S3 Knob 1.8\" revision probe. Inputs and weak pulls only.\n");
+    printf(s_input ? "After each interactive step: R = retry it, Enter = accept.\n"
+                   : "(No keyboard input available: every step runs once.)\n");
 
     chip_result_t c = probe_chip();
     probe_pins();
-    link_result_t l = probe_link();
+    link_result_t l;
+    do {
+        l = probe_link();
+    } while (ask_retry(l.verdict == LINK_UART_PRESENT ? "Bluetooth / UART link (traffic seen)"
+                                                     : "Bluetooth / UART link (no traffic seen)",
+                       l.verdict == LINK_UART_PRESENT && l.baud > 0));
     i2c_result_t  i = probe_i2c();
     probe_haptic(&i);
     knob_result_t k = probe_knob();

@@ -31,6 +31,7 @@
 #include "netcfg.h"
 #include "settings.h"
 #include "power.h"
+#include "console.h"
 #include "nvs_flash.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -124,8 +125,9 @@ static void update_fps(void)
     snprintf(txt, sizeof txt, "%u fps  %u%% scr/s%s", fps, screens, te ? "  TE" : "");
     if (display_lock(20)) { ui_set_fps(txt); display_unlock(); }
     /* internal RAM headroom, for sizing BOARD_LCD_BUF_LINES */
-    ESP_LOGI(TAG, "%s  int free/min %u/%u", txt, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    ESP_LOGI(TAG, "%s  int free/min %u/%u  lvgl stack left %u", txt,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), display_stack_left());
 }
 #endif
 
@@ -150,6 +152,14 @@ static void wake_display(void)
     link_set_awake(true);
     s_asleep_since_us = 0;
 }
+
+#if BOARD_CONSOLE
+/* The console runs in its own task; the screen's power belongs to the app task, so it asks
+ * that task, the way a knob turn or a touch does. */
+static volatile bool s_console_wake, s_console_sleep;
+static void console_wake(void)  { s_console_wake = true; knob_post(KNOB_SRC_POKE); vTaskDelay(pdMS_TO_TICKS(400)); }
+static void console_sleep(void) { s_console_sleep = true; knob_post(KNOB_SRC_POKE); vTaskDelay(pdMS_TO_TICKS(200)); }
+#endif
 
 /* Battery icon + percentage, low / critical handling. Called every loop. */
 static void update_battery(void)
@@ -196,6 +206,13 @@ static void app_task(void *arg)
                          : power_touch_wake_armed() ? BOARD_SLEEP_POLL_MS : 100;
         bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
         bool user = got && ev.src != KNOB_SRC_POKE;          /* a turn, or a wake edge */
+#if BOARD_CONSOLE
+        if (s_console_wake) { s_console_wake = false; user |= display_is_asleep(); }
+        if (s_console_sleep) {
+            s_console_sleep = false;
+            if (!display_is_asleep()) { sleep_display(); continue; }
+        }
+#endif
         usbdisk_service();                     /* USB drive mode switch-over, if requested */
         update_battery();
         profile_service();                     /* BOARD_PROFILE: CSV to the SD card */
@@ -260,6 +277,12 @@ static void app_task(void *arg)
 void app_main(void)
 {
     power_init();                              /* PM locks first: drivers below may take them */
+#if BOARD_CONSOLE
+    /* First, while there is RAM: before the display, Bluetooth and the welcome screen's Wi-Fi. */
+    static const console_hooks_t hooks = { .wake = console_wake, .sleep = console_sleep };
+    esp_err_t ce = console_start(&hooks);
+    if (ce != ESP_OK) ESP_LOGW(TAG, "serial console did not start: %s", esp_err_to_name(ce));
+#endif
 
     /* CST816 NACKs while asleep; the I2C driver would log every polled read. */
     esp_log_level_set("i2c.master", ESP_LOG_NONE);
