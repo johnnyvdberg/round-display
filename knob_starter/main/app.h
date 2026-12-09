@@ -27,7 +27,19 @@ void app_on_menu_pick(int id);
 void app_go_home(void);                       /* back to the room from a device, energy or the menu */
 
 /* provided by the platform */
-typedef enum { PLAT_TICK, PLAT_TICK_FAST, PLAT_LIMIT, PLAT_SELECT } plat_haptic_t;
+/* What the user should feel. The platform maps each to an effect (main.c: DRV2605 ROM). */
+typedef enum {
+    PLAT_TICK,          /* a value changed by one detent, turned slowly */
+    PLAT_TICK_MED,      /* ... turned at medium speed: a bit lighter */
+    PLAT_TICK_FAST,     /* ... spun fast: lighter still */
+    PLAT_NAV,           /* moved through things (rooms, pages, menu items), nothing changed */
+    PLAT_MARK,          /* a value crossed a landmark: 50 %, a whole degree, a cover preset */
+    PLAT_LIMIT,         /* reached an end */
+    PLAT_LIMIT_AGAIN,   /* turned further into an end (or there's nothing to turn through) */
+    PLAT_SELECT,        /* focus moved: a ring picked, a device opened */
+    PLAT_ACTION,        /* something was sent: a scene or cover preset chosen */
+    PLAT_MENU,          /* the long press that opens the menu */
+} plat_haptic_t;
 uint32_t plat_ms(void);
 bool     plat_lock(void);
 void     plat_unlock(void);

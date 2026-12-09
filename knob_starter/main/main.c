@@ -49,9 +49,15 @@ void plat_poke(void) { knob_post(KNOB_SRC_POKE); }
 void plat_haptic(plat_haptic_t h)
 {
     switch (h) {
-    case PLAT_TICK:      haptic_play(HAPTIC_SHARP_TICK); break;
-    case PLAT_TICK_FAST: haptic_play(HAPTIC_SHARP_TICK_60); break;
-    case PLAT_SELECT:    haptic_play(HAPTIC_SOFT_BUMP); break;
+    case PLAT_TICK:        haptic_play(HAPTIC_SHARP_TICK); break;
+    case PLAT_TICK_MED:    haptic_play(HAPTIC_SHARP_TICK_80); break;
+    case PLAT_TICK_FAST:   haptic_play(HAPTIC_SHARP_TICK_60); break;
+    case PLAT_NAV:         haptic_play(HAPTIC_SHARP_TICK_60); break;
+    case PLAT_MARK:        haptic_play(HAPTIC_SHARP_CLICK); break;
+    case PLAT_LIMIT_AGAIN: haptic_play(HAPTIC_SOFT_BUMP_60); break;
+    case PLAT_SELECT:      haptic_play(HAPTIC_SOFT_BUMP); break;
+    case PLAT_ACTION:      haptic_play(HAPTIC_STRONG_CLICK); break;
+    case PLAT_MENU:        haptic_play(HAPTIC_STRONG_CLICK_60); break;
     case PLAT_LIMIT:
         haptic_play(HAPTIC_SHORT_DOUBLE);
         audio_beep(440, 60, 20);               /* no-op unless BOARD_REV_S3_I2S */
@@ -234,7 +240,7 @@ static void app_task(void *arg)
                  * A detent half way through when the knob sampling restarts still completes:
                  * turns in the next 250 ms are dropped as part of the same movement. */
                 wake_display();
-                haptic_play(HAPTIC_SOFT_BUMP);
+                haptic_play(HAPTIC_SHARP_TICK_60);   /* light: waking isn't an action */
                 last_knob_us = esp_timer_get_time();
                 ignore_turns_until_us = last_knob_us + 250000;
                 xQueueReset(q);

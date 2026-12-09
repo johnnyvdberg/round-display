@@ -78,9 +78,45 @@ int app_accel(uint32_t dt_ms, int steps)
     return k;
 }
 
+/* the first turn into an end: the end-stop; every turn after it: a soft bump, so the knob
+ * doesn't feel dead */
 void app_hit_limit(void)
 {
-    if (!app_at_limit) { app_at_limit = true; plat_haptic(PLAT_LIMIT); }
+    plat_haptic(app_at_limit ? PLAT_LIMIT_AGAIN : PLAT_LIMIT);
+    app_at_limit = true;
+}
+
+plat_haptic_t app_tick_feel(uint32_t dt_ms)
+{
+    return dt_ms < 30 ? PLAT_TICK_FAST : dt_ms < 60 ? PLAT_TICK_MED : PLAT_TICK;
+}
+
+bool app_passes(int from, int to, int mark)
+{
+    return from < to ? from < mark && mark <= to : to <= mark && mark < from;
+}
+
+static int floor_div(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+/* landmarks on a device's range, where the knob clicks harder: a whole degree on a climate
+ * device with half steps, a cover's presets, half way on other percentages. Ends don't count:
+ * they have the end-stop. */
+static bool crosses_mark(const target_t *t, int from_idx, int to_idx)
+{
+    int a = target_value(t, from_idx), b = target_value(t, to_idx);
+    if (t->max <= t->min || target_steps(t) < 4) return false;   /* every step is a landmark */
+    if (t->dom == DOM_CLIMATE)
+        return t->step < 10 && (a < b ? floor_div(b, 10) > floor_div(a, 10)
+                                      : floor_div(-a, 10) < floor_div(-b, 10));
+    if (t->dom == DOM_COVER && targets_preset_count() > 0) {
+        for (int k = 0; k < targets_preset_count(); k++) {
+            int p = target_preset_pos(t, k);
+            if (p > 0 && p < 100 && app_passes(a, b, t->min + (t->max - t->min) * p / 100)) return true;
+        }
+        return false;
+    }
+    if (strcmp(t->unit, "%") && t->dom != DOM_LIGHT && t->dom != DOM_COVER) return false;
+    return app_passes(a, b, (t->min + t->max) / 2);
 }
 
 ui_view_t app_view(void)
@@ -403,10 +439,10 @@ bool app_dial_step(int delta, uint32_t dt_ms)
         return false;
     }
     app_at_limit = false;
+    plat_haptic(crosses_mark(t, app_cmd, next) ? PLAT_MARK : app_tick_feel(dt_ms));
     app_cmd = next;
     app_last_turn_ms = plat_ms();
     s_send_pending = targets_from_ha();
-    plat_haptic(dt_ms < 30 ? PLAT_TICK_FAST : PLAT_TICK);
     return true;
 }
 
@@ -529,27 +565,27 @@ void app_knob(int delta, uint32_t dt_ms)
     ui_view_t v = app_view();
     if (v == UI_VIEW_HOME) {                              /* through the rooms, round and round */
         int n = targets_room_count();
-        if (n < 2) {
-            app_hit_limit();
+        if (n < 2) {                          /* nothing to turn through: no end-stop either */
+            plat_haptic(PLAT_LIMIT_AGAIN);
             return;
         }
         app_at_limit = false;
         app_room = (app_room + (delta > 0 ? 1 : n - 1)) % n;
-        plat_haptic(PLAT_TICK);
+        plat_haptic(PLAT_NAV);
         show_home();
         return;
     }
     if (v == UI_VIEW_ENERGY) {                            /* through the pages, round and round */
         int page[UI_EN_PAGES], n = energy_pages(page), at = 0;
-        if (n < 2) {
-            app_hit_limit();
+        if (n < 2) {                          /* nothing to turn through: no end-stop either */
+            plat_haptic(PLAT_LIMIT_AGAIN);
             return;
         }
         while (at < n && page[at] != s_en_page) at++;
         if (at == n) at = 0;
         app_at_limit = false;
         s_en_page = page[(at + (delta > 0 ? 1 : n - 1)) % n];
-        plat_haptic(PLAT_TICK);
+        plat_haptic(PLAT_NAV);
         if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
         return;
     }
@@ -564,10 +600,10 @@ void app_knob(int delta, uint32_t dt_ms)
 /* ------------------------------------------------------ ui callbacks ---- */
 void app_on_tap(void) { req_post(REQ_TAP); }
 void app_on_ring(int k) { req_post(REQ_RING + k); }
-void app_on_menu(void) { req_post(REQ_MENU); }
+void app_on_menu(void) { plat_haptic(PLAT_MENU); req_post(REQ_MENU); }   /* felt at the long press */
 void app_on_menu_pick(int id) { req_post(id); }
 void app_go_home(void) { req_post(REQ_HOME); }
-void app_on_menu_hover(int id) { (void)id; plat_haptic(PLAT_TICK); }
+void app_on_menu_hover(int id) { (void)id; plat_haptic(PLAT_NAV); }
 
 static void energy_item(ui_menu_item_t *it)
 {
@@ -620,7 +656,7 @@ static void open_menu(void)
     }
     if (targets_has_energy() && count < UI_MENU_LIMIT - 1) energy_item(&items[count++]);
     if (plat_lock()) {
-        if (ui_menu_show(items, count)) plat_haptic(PLAT_SELECT);   /* false: the finger let go */
+        ui_menu_show(items, count);          /* felt already: app_on_menu */
         plat_unlock();
     }
 }
