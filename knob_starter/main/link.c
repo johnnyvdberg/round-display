@@ -4,6 +4,7 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "nvs.h"
 #include "esp_mac.h"
@@ -41,6 +42,7 @@ static bool s_pinned;                     /* the list was set: no proxy is added
                                              more, even when the last one is removed */
 static int s_trust_n;
 static portMUX_TYPE s_trust_lock = portMUX_INITIALIZER_UNLOCKED;   /* host task vs setup page */
+static SemaphoreHandle_t s_save_lock;     /* one NVS save at a time, of the list as it is then */
 static volatile bool s_lost;              /* a line was dropped: the app asks for a new sync */
 
 static void advertise(void);
@@ -100,22 +102,27 @@ static const struct ble_gatt_svc_def s_svcs[] = {
 /* --------------------------------------------------------------- trusted ----
  * The proxies the knob accepts, kept in NVS. While the list is empty the first proxy that
  * connects is added; the setup page adds and removes them by address. */
+/* Saves from the host task and the setup page's take turns, and each takes its snapshot (list
+ * and pin together) once it has the turn: the last save writes the latest state. */
 static void trust_save(void)
 {
     ble_addr_t a[LINK_TRUST_MAX];
-    int n;
+    if (s_save_lock) xSemaphoreTake(s_save_lock, portMAX_DELAY);
     taskENTER_CRITICAL(&s_trust_lock);
-    n = s_trust_n;
+    int n = s_trust_n;
+    bool pinned = s_pinned;
     memcpy(a, s_trust, sizeof a);
     taskEXIT_CRITICAL(&s_trust_lock);
     nvs_handle_t h;
-    if (nvs_open("link", NVS_READWRITE, &h) != ESP_OK) return;
-    if (n) nvs_set_blob(h, "trust", a, (size_t)n * sizeof a[0]);
-    else nvs_erase_key(h, "trust");
-    nvs_set_u8(h, "pinned", s_pinned);
-    nvs_erase_key(h, "peer");                    /* the one proxy of older firmware */
-    nvs_commit(h);
-    nvs_close(h);
+    if (nvs_open("link", NVS_READWRITE, &h) == ESP_OK) {
+        if (n) nvs_set_blob(h, "trust", a, (size_t)n * sizeof a[0]);
+        else nvs_erase_key(h, "trust");
+        nvs_set_u8(h, "pinned", pinned);
+        nvs_erase_key(h, "peer");                /* the one proxy of older firmware */
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    if (s_save_lock) xSemaphoreGive(s_save_lock);
 }
 
 static void trust_load(void)
@@ -131,8 +138,9 @@ static void trust_load(void)
             s_trust_n = (int)(n / sizeof all[0]);
             if (s_trust_n > LINK_TRUST_MAX) s_trust_n = LINK_TRUST_MAX;
             memcpy(s_trust, all, (size_t)s_trust_n * sizeof all[0]);
+        } else {
+            s_pinned = true;                 /* there is a list, unreadable: no stranger either */
         }
-        if (!all) s_pinned = true;           /* unreadable: trust no stranger meanwhile */
         free(all);
     } else {
         n = sizeof s_trust[0];
@@ -235,7 +243,7 @@ void link_forget(void)
     ESP_LOGI(TAG, "proxies forgotten: the next one to connect is accepted");
 }
 
-bool link_paired(void) { return s_trust_n > 0; }
+bool link_paired(void) { return s_trust_n > 0 || s_pinned; }
 bool link_pinned(void) { return s_pinned; }
 
 bool link_lost(void)
@@ -371,7 +379,8 @@ static void host_task(void *arg)
 esp_err_t link_start(const char *name)
 {
     s_rx = xQueueCreate(64, sizeof(line_t));   /* a sync: ~90 lines, read as they come */
-    if (!s_rx) return ESP_ERR_NO_MEM;
+    s_save_lock = xSemaphoreCreateMutex();
+    if (!s_rx || !s_save_lock) return ESP_ERR_NO_MEM;
     strncpy(s_name, name, sizeof s_name - 1);
     trust_load();
     esp_err_t err = nimble_port_init();

@@ -30,11 +30,13 @@ static uint32_t s_sync_ms;       /* last "sync" */
 static bool s_sync_ask;          /* ask for the whole list at the next tick */
 static bool s_version_ok;        /* this sync started with our TARGETS_PROTOCOL */
 static bool s_mismatch;          /* the blueprint doesn't go with this firmware */
-/* Home Assistant runs the blueprint in parallel, so two "set"s close together may be carried
- * out in either order. The last one of such a run goes out once more when the knob rests. */
-static char s_repeat[LINK_LINE_MAX];
-static uint32_t s_repeat_ms;
-static bool s_repeat_due;
+/* Home Assistant runs the blueprint in parallel, so two "set"s to one device close together
+ * may be carried out in either order. The last of such a run goes out once more when the knob
+ * rests: one entry per target ("set 6", "set 0,1,2"), the few most recent. */
+#define REPEATS 4
+typedef struct { char msg[LINK_LINE_MAX]; uint32_t ms; int lights; bool due; } repeat_t;
+static repeat_t s_rep[REPEATS];
+static uint32_t s_stale_seq;     /* requests before this one name slots of an older list */
 
 /* ------------------------------------------------------------- requests ----
  * The ui callbacks run in the LVGL task; they hand their requests to the app task through this
@@ -56,11 +58,12 @@ static void req_post(int r)
     plat_poke();
 }
 
-static bool req_take(int *r)
+static bool req_take(int *r, uint32_t *seq)
 {
     uint32_t out = __atomic_load_n(&s_req_out, __ATOMIC_RELAXED);
     if (out == __atomic_load_n(&s_req_in, __ATOMIC_ACQUIRE)) return false;
     *r = s_req_q[out % REQ_Q];
+    *seq = out;
     __atomic_store_n(&s_req_out, out + 1, __ATOMIC_RELEASE);
     return true;
 }
@@ -110,20 +113,55 @@ static void list_changed(void)
 bool app_may_send(uint32_t now) { return (int32_t)(now - s_next_send_ms) >= 0; }
 
 /* one message to Home Assistant; the next waits SEND_EVERY_MS, longer after several lights */
+static uint32_t send_gap(int lights) { return (uint32_t)MAX2(SEND_EVERY_MS, lights * LIGHT_GAP_MS); }
+
+/* "set 0,1,2 40" -> the length of "set 0,1,2" */
+static size_t target_len(const char *msg)
+{
+    const char *sp = strrchr(msg, ' ');
+    return sp ? (size_t)(sp - msg) : strlen(msg);
+}
+
+static void repeat_note(const char *msg, int lights, uint32_t now)
+{
+    size_t n = target_len(msg);
+    repeat_t *r = NULL, *oldest = &s_rep[0];
+    for (int i = 0; i < REPEATS; i++) {
+        repeat_t *e = &s_rep[i];
+        if (e->msg[0] && target_len(e->msg) == n && strncmp(e->msg, msg, n) == 0) r = e;
+        if (!e->msg[0] || (oldest->msg[0] && now - e->ms > now - oldest->ms)) oldest = e;
+    }
+    if (r) r->due = now - r->ms < REPEAT_AFTER_MS;   /* another set to it a moment ago */
+    else { r = oldest; r->due = false; }
+    copy_utf8(r->msg, msg, sizeof r->msg);
+    r->ms = now;
+    r->lights = lights;
+}
+
+/* the last set of a quick run to one device, once more; true if one went out */
+static bool repeat_send(uint32_t now)
+{
+    for (int i = 0; i < REPEATS; i++) {
+        repeat_t *e = &s_rep[i];
+        if (!e->msg[0] || now - e->ms < REPEAT_AFTER_MS) continue;
+        bool sent = e->due && link_send(e->msg);
+        if (sent) s_next_send_ms = now + send_gap(e->lights);   /* paced like the first time */
+        if (sent || !e->due) e->msg[0] = 0;
+        if (sent) return true;
+    }
+    return false;
+}
+
+static void repeat_forget(void) { memset(s_rep, 0, sizeof s_rep); }
+
 bool app_send(const char *msg, int lights)
 {
     if (!link_send(msg)) return false;
-    uint32_t now = plat_ms(), gap = (uint32_t)MAX2(SEND_EVERY_MS, lights * LIGHT_GAP_MS);
-    s_next_send_ms = now + gap;
-    if (strncmp(msg, "set ", 4) == 0) {
-        s_repeat_due = s_repeat[0] && now - s_repeat_ms < REPEAT_AFTER_MS;   /* one before it */
-        copy_utf8(s_repeat, msg, sizeof s_repeat);
-        s_repeat_ms = now;
-    }
+    uint32_t now = plat_ms();
+    s_next_send_ms = now + send_gap(lights);
+    if (strncmp(msg, "set ", 4) == 0) repeat_note(msg, lights, now);
     return true;
 }
-
-static void repeat_forget(void) { s_repeat[0] = 0; s_repeat_due = false; }
 
 /* ------------------------------------------------------------ wording ---- */
 const app_kind_t APP_KIND[DOM_COUNT] = {
@@ -389,7 +427,8 @@ void app_init(void)
 void app_home(void)
 {
     int r;
-    while (req_take(&r)) {}                  /* taps before the screen woke */
+    uint32_t seq;
+    while (req_take(&r, &seq)) {}            /* taps before the screen woke */
     uint32_t now = plat_ms();
     if (now - s_energy_ms > ENERGY_STALE_MS) s_energy_ask = true;   /* for the menu */
     if (targets_from_ha() && now - s_sync_ms > RESYNC_MS) s_sync_ask = true;
@@ -668,8 +707,7 @@ static void receive(uint32_t now)
             if (ui_view() == UI_VIEW_MENU) ui_menu_cancel();
             plat_unlock();
         }
-        int req;
-        while (req_take(&req)) {}
+        s_stale_seq = __atomic_load_n(&s_req_in, __ATOMIC_ACQUIRE);   /* picks before now */
     }
     if (energy_dirty && app_view() == UI_VIEW_ENERGY) {
         energy_refresh();
@@ -692,7 +730,12 @@ void app_tick(void)
 {
     uint32_t now = plat_ms();
     int req;
-    while (req_take(&req)) handle_request(req);
+    uint32_t seq;
+    while (req_take(&req, &seq)) {
+        bool slot = req >= 0 && req < REQ_TAP;
+        if (slot && (int32_t)(seq - s_stale_seq) < 0) continue;   /* a pick from an older list */
+        handle_request(req);
+    }
 
     bool up = link_connected();
     if (up != s_was_connected) {
@@ -714,6 +757,7 @@ void app_tick(void)
         /* nothing goes out */
     } else if (s_sync_ask) {
         if (app_send("sync", 0)) {
+            repeat_forget();                  /* its slots may mean other devices soon */
             s_sync_ask = s_energy_ask = false;
             s_sync_ms = s_energy_ms = now;
         }
@@ -723,9 +767,8 @@ void app_tick(void)
         group_send(now);
     } else if (s_energy_ask && targets_has_energy()) {
         if (app_send("energy", 0)) { s_energy_ask = false; s_energy_ms = now; }
-    } else if (s_repeat[0] && now - s_repeat_ms >= REPEAT_AFTER_MS) {
-        if (s_repeat_due && link_send(s_repeat)) s_next_send_ms = now + SEND_EVERY_MS;
-        repeat_forget();
+    } else if (!s_send_pending) {             /* not while a newer turn waits to settle */
+        repeat_send(now);
     }
     /* The house's energy only when someone may look: Home Assistant doesn't push it. */
     if (up && now - s_energy_ms >= ENERGY_EVERY_MS && targets_has_energy()) {

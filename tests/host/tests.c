@@ -308,6 +308,64 @@ static void test_last_set_repeated(void)
     CHECK(fake_sent() == NULL);
 }
 
+static void test_repeat_per_device(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(6);                     /* speaker: two quick sets */
+    tick(10);
+    fake_clear_sent();
+    app_knob(1, 200);
+    tick(200);
+    app_knob(1, 200);
+    tick(200);
+    CHECK_STR(fake_sent(), "set 6 21");
+    CHECK_STR(fake_sent(), "set 6 22");
+    app_on_menu_pick(8);                     /* then at once another device: the fan */
+    tick(10);
+    app_knob(1, 200);
+    tick(200);
+    CHECK_STR(fake_sent(), "set 8 1");
+    tick(REPEAT_AFTER_MS);
+    CHECK_STR(fake_sent(), "set 6 22");      /* the speaker's pair is what needs it */
+    tick(REPEAT_AFTER_MS);
+    CHECK(fake_sent() == NULL);
+
+    /* no repeat once a sync went out: the slots may mean other devices */
+    app_on_menu_pick(6);
+    tick(10);
+    app_knob(1, 200);
+    tick(200);
+    app_knob(1, 200);
+    tick(200);
+    fake_clear_sent();
+    fake_lost = true;
+    tick(SEND_EVERY_MS);
+    CHECK_STR(fake_sent(), "sync");
+    tick(2 * REPEAT_AFTER_MS);
+    CHECK(fake_sent() == NULL);
+}
+
+static void test_repeat_waits_for_turn(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(APP_MENU_COVERS);
+    tick(10);
+    app_on_ring(0);                          /* the left cover alone */
+    tick(10);
+    fake_clear_sent();
+    app_knob(-1, 200);
+    tick(500);
+    app_knob(-1, 200);
+    tick(500);
+    CHECK_STR(fake_sent(), "set 4 1");
+    CHECK_STR(fake_sent(), "set 4 2");
+    /* turning on and on: the newer value waits to settle; the old one must not go out */
+    for (int i = 0; i < 6; i++) { app_knob(-1, 200); tick(200); }
+    CHECK(fake_sent() == NULL);
+    tick(500);
+    CHECK_STR(fake_sent(), "set 4 8");
+}
+
 static void test_version_across_own_sync(void)
 {
     connect(LIVING);
@@ -359,6 +417,8 @@ int main(void)
         { "preset kept as covers move", test_preset_kept },
         { "last set repeated", test_last_set_repeated },
         { "version across own sync", test_version_across_own_sync },
+        { "repeat per device", test_repeat_per_device },
+        { "repeat waits for a turn", test_repeat_waits_for_turn },
         { "menu closed on a new list", test_menu_closed_on_new_list },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {

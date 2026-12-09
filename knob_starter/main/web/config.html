@@ -169,6 +169,7 @@ async function load() {
   if (!$('deep').value) $('deep').value = '0';
   $('bleDot').className = 'dot' + (info.ble_connected ? ' on' : '');
   $('bleText').textContent = info.ble_connected ? 'Connected to Home Assistant through the proxy.'
+    : info.pinned && !(info.trusted || []).length ? 'The knob accepts no proxy: add one below, or forget all.'
     : info.ble_paired ? 'A trusted proxy, not connected right now.' : 'No proxy has connected yet.';
   renderTrust();
   $('build').textContent = 'Firmware built ' + info.build;

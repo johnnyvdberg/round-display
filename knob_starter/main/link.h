@@ -43,7 +43,7 @@ void      link_set_awake(bool awake);          /* connection and advertising int
 void      link_set_name(const char *name);     /* BLE device name (advertised) */
 bool      link_lost(void);                     /* lines were dropped since the last call */
 void      link_forget(void);                   /* trust no proxy: the next one is accepted */
-bool      link_paired(void);                   /* a proxy is trusted */
+bool      link_paired(void);                   /* a proxy is trusted, or the list was set */
 bool      link_pinned(void);                   /* the list was set: no proxy is added by itself */
 const char *link_trust_add(const char *addr);  /* "AA:BB:CC:DD:EE:FF"; NULL, or why not */
 bool      link_trust_remove(const char *addr);
