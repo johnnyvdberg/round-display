@@ -120,6 +120,7 @@ void ui_format_power(int w, char *num, size_t n, const char **unit);
  * lit; lifting on a device calls on_menu_pick, on Settings opens the settings, in the middle
  * closes it. */
 bool ui_menu_show(const ui_menu_item_t *items, int count);
+void ui_menu_cancel(void);          /* close it without a pick: its items are out of date */
 
 /* ------------------------------------------------------ status line ----
  * Bottom of the screen: Bluetooth, battery. ui_set_status() replaces it for a few seconds. */

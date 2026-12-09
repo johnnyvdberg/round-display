@@ -27,10 +27,12 @@ jobs:
         working-directory: flasher
       - name: Host tests (app logic, parser, line splitter; ASan + UBSan)
         run: make -C tests/host
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
       - name: Blueprint templates
         run: |
-          pip install pyyaml jinja2
-          python3 tests/blueprint_test.py
+          python -m pip install pyyaml jinja2
+          python tests/blueprint_test.py
 
   firmware:
     runs-on: ubuntu-latest

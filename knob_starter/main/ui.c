@@ -1330,6 +1330,12 @@ bool ui_menu_show(const ui_menu_item_t *items, int count)
     return true;
 }
 
+void ui_menu_cancel(void)
+{
+    s_menu_wanted = false;
+    menu_close();
+}
+
 static void menu_release(void)
 {
     int k = s_m_hover;

@@ -184,6 +184,7 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(j, "deep_h", s.deep_h);
     cJSON_AddStringToObject(j, "address", addr);
     cJSON_AddBoolToObject(j, "ble_paired", link_paired());
+    cJSON_AddBoolToObject(j, "pinned", link_pinned());
     char trusted[LINK_TRUST_MAX][18];
     int nt = link_trusted(trusted, LINK_TRUST_MAX);
     cJSON *ta = cJSON_AddArrayToObject(j, "trusted");
@@ -310,10 +311,11 @@ static esp_err_t trust_post(httpd_req_t *req)
     if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad JSON");
     const char *add = cJSON_GetStringValue(cJSON_GetObjectItem(j, "add"));
     const char *rm = cJSON_GetStringValue(cJSON_GetObjectItem(j, "remove"));
-    bool ok = add ? link_trust_add(add) : rm ? link_trust_remove(rm) : false;
+    const char *err = add ? link_trust_add(add)
+                    : rm ? (link_trust_remove(rm) ? NULL : "That proxy is not in the list")
+                    : "Expected \"add\" or \"remove\"";
     cJSON_Delete(j);
-    if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                        add ? "Not an address, already there, or the list is full" : "Not in the list");
+    if (err) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }

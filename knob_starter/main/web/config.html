@@ -185,7 +185,9 @@ function renderTrust() {
   const list = $('trustList');
   list.textContent = '';
   const t = info.trusted || [];
-  if (!t.length) { list.innerHTML = '<p class="note">None yet: the next proxy that connects is trusted.</p>'; }
+  if (!t.length) list.innerHTML = info.pinned
+    ? '<p class="note">None: the knob accepts no proxy. Add one, or forget all to accept the next that connects.</p>'
+    : '<p class="note">None yet: the next proxy that connects is trusted.</p>';
   for (const a of t) {
     const row = document.createElement('div');
     row.className = 'row';
@@ -271,7 +273,7 @@ $('copyProxy').onclick = async () => {
 
 $('forget').onclick = async () => {
   if (!confirm('Forget all proxies? The next proxy that connects is accepted.')) return;
-  try { await api('/api/forget', {}); msg('haMsg', 'Forgotten.', 'ok'); info.trusted = []; renderTrust(); }
+  try { await api('/api/forget', {}); msg('haMsg', 'Forgotten.', 'ok'); info.trusted = []; info.pinned = false; renderTrust(); }
   catch (e) { msg('haMsg', e.message, 'bad'); }
 };
 

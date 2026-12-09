@@ -262,7 +262,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   try { inst = await loadWasm(); }
   catch (e) {
     document.querySelector('main').innerHTML =
-      `<div class="err">Could not load knob.wasm (${e.message}).<br>Serve this folder over HTTP, e.g. <code>python3 -m http.server</code> in preview/web, or open the standalone page that build.sh writes.</div>`;
+      `<div class="err">Could not load knob.wasm (${e.message}).<br>It is not in the repository: run <code>./build.sh</code> in preview/ and serve preview/web over HTTP (<code>python3 -m http.server</code>), or open build/knob-preview.html, or take knob-preview.html from a GitHub Release.</div>`;
     return;
   }
   const X = inst.exports;

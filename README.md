@@ -106,7 +106,7 @@ To run from source without compiling, use `./flash.sh` (macOS/Linux) or `flash.c
    polarity, and the haptic enable/loop mode.
 3. `cd knob_starter && idf.py set-target esp32s3 build`, then `knob-flash build knob_starter`.
 
-The prebuilt `knob_starter.bin` uses the safe defaults (`BOARD_REV_UART_LINK`, knob polarity learned
+The `knob_starter.bin` in the releases uses the safe defaults (`BOARD_REV_UART_LINK`, knob polarity learned
 at boot, haptics open-loop). Rebuild it after pasting the probe output.
 
 ### Display (ST77916) settings in `board_config.h`

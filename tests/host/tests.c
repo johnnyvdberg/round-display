@@ -284,6 +284,55 @@ static void test_preset_kept(void)
     CHECK_STR(fake_sent(), "set 0,1 40");
 }
 
+static void test_last_set_repeated(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(6);                     /* the speaker's dial */
+    tick(10);
+    fake_clear_sent();
+    app_knob(1, 200);
+    tick(200);
+    CHECK_STR(fake_sent(), "set 6 21");
+    app_knob(1, 200);
+    tick(200);
+    CHECK_STR(fake_sent(), "set 6 22");
+    tick(REPEAT_AFTER_MS);                   /* resting: the last one once more */
+    CHECK_STR(fake_sent(), "set 6 22");
+    tick(REPEAT_AFTER_MS);
+    CHECK(fake_sent() == NULL);
+
+    app_knob(1, 200);                        /* a single set is not repeated */
+    tick(200);
+    CHECK_STR(fake_sent(), "set 6 23");
+    tick(2 * REPEAT_AFTER_MS);
+    CHECK(fake_sent() == NULL);
+}
+
+static void test_version_across_own_sync(void)
+{
+    connect(LIVING);
+    fake_status[0] = 0;
+    fake_ha("V 2\n");                         /* Home Assistant starts a sync by itself */
+    tick(10);
+    fake_lost = true;                        /* and the knob asks for one meanwhile */
+    tick(10);
+    fake_ha("L 1\nD 0 0 100 1 % Lamp\nR 0 light\n");
+    tick(10);
+    CHECK(fake_status[0] == 0);
+}
+
+static void test_menu_closed_on_new_list(void)
+{
+    connect(LIVING);
+    fake_finger = true;
+    app_on_menu();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_MENU);
+    fake_ha(LIVING);                         /* a new list while it is up */
+    tick(10);
+    CHECK(fake_view != UI_VIEW_MENU);
+}
+
 static void test_resync_on_wake(void)
 {
     connect(LIVING);
@@ -308,6 +357,9 @@ int main(void)
         { "no ui without the lock", test_no_ui_without_lock },
         { "goals expire", test_goals_expire },
         { "preset kept as covers move", test_preset_kept },
+        { "last set repeated", test_last_set_repeated },
+        { "version across own sync", test_version_across_own_sync },
+        { "menu closed on a new list", test_menu_closed_on_new_list },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
         int before = s_failed;

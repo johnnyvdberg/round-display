@@ -132,7 +132,9 @@ Bluetooth link, and nothing is sent while the screen is off.
     its trigger saw them, so a run that finishes late sends nothing stale; a sync ends with a
     second pass for the devices that changed while it went out. Up to 100 runs go at once;
     every 5 minutes a catch-up run sends the devices that changed in the last 5 (nothing if none
-    did), which repairs a run Home Assistant dropped or that failed.
+    did), which repairs a run Home Assistant dropped or that failed. Two `set`s close together may
+    be carried out in either order, so when the knob rests after several, it sends the last one
+    once more.
   - **Hue's pace:** a Hue bridge takes about ten light commands a second. When the knob dims
     several lights with one `set`, it waits 100 ms per light before the next one (three lights:
     300 ms), so the bridge doesn't fall behind while you turn.
@@ -142,6 +144,8 @@ Bluetooth link, and nothing is sent while the screen is off.
   and refuses others. While the list is empty, the first proxy that connects is added. The setup
   page lists them: add a second proxy's address there before moving the knob to another part of
   the house, remove one, or *Forget all proxies*. Removing the connected proxy disconnects it.
+  Once the list has been set, no proxy is added by itself again, not even when you remove the
+  last one; *Forget all proxies* goes back to accepting the next proxy that connects.
 - **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.
   Asleep, it asks for 0.5–1 s, so the radio costs little battery.
 

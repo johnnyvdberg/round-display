@@ -15,6 +15,7 @@
                                     isn't started and reversed for every detent on the way */
 #define ADOPT_AFTER_MS    2000   /* a state from HA replaces the knob's value once it rests */
 #define DEMO_MS_PER_STEP    60   /* demo devices: "actual" follows at ~17 steps/s */
+#define REPEAT_AFTER_MS    700   /* the last "set" of a quick run of them goes out once more */
 
 #define MIN2(a, b) ((a) < (b) ? (a) : (b))
 #define MAX2(a, b) ((a) > (b) ? (a) : (b))

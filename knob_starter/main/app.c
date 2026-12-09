@@ -30,6 +30,11 @@ static uint32_t s_sync_ms;       /* last "sync" */
 static bool s_sync_ask;          /* ask for the whole list at the next tick */
 static bool s_version_ok;        /* this sync started with our TARGETS_PROTOCOL */
 static bool s_mismatch;          /* the blueprint doesn't go with this firmware */
+/* Home Assistant runs the blueprint in parallel, so two "set"s close together may be carried
+ * out in either order. The last one of such a run goes out once more when the knob rests. */
+static char s_repeat[LINK_LINE_MAX];
+static uint32_t s_repeat_ms;
+static bool s_repeat_due;
 
 /* ------------------------------------------------------------- requests ----
  * The ui callbacks run in the LVGL task; they hand their requests to the app task through this
@@ -108,10 +113,17 @@ bool app_may_send(uint32_t now) { return (int32_t)(now - s_next_send_ms) >= 0; }
 bool app_send(const char *msg, int lights)
 {
     if (!link_send(msg)) return false;
-    uint32_t gap = (uint32_t)MAX2(SEND_EVERY_MS, lights * LIGHT_GAP_MS);
-    s_next_send_ms = plat_ms() + gap;
+    uint32_t now = plat_ms(), gap = (uint32_t)MAX2(SEND_EVERY_MS, lights * LIGHT_GAP_MS);
+    s_next_send_ms = now + gap;
+    if (strncmp(msg, "set ", 4) == 0) {
+        s_repeat_due = s_repeat[0] && now - s_repeat_ms < REPEAT_AFTER_MS;   /* one before it */
+        copy_utf8(s_repeat, msg, sizeof s_repeat);
+        s_repeat_ms = now;
+    }
     return true;
 }
+
+static void repeat_forget(void) { s_repeat[0] = 0; s_repeat_due = false; }
 
 /* ------------------------------------------------------------ wording ---- */
 const app_kind_t APP_KIND[DOM_COUNT] = {
@@ -604,6 +616,7 @@ static void receive(uint32_t now)
 {
     char line[LINK_LINE_MAX];
     bool refresh = false, home_dirty = false, group_dirty = false, energy_dirty = false, dial_dirty = false;
+    bool list_new = false;
     bool locked = plat_lock();               /* the device list doesn't change mid-frame */
     while (link_recv(line, sizeof line)) {
         int slot;
@@ -614,6 +627,8 @@ static void receive(uint32_t now)
         case TGT_LIST:
             s_mismatch = !s_version_ok;      /* "V" comes first, else an older blueprint */
             s_version_ok = false;
+            list_new = true;
+            repeat_forget();
             if (app_sel >= targets_count()) app_sel = 0;
             list_changed();
             s_send_pending = false;           /* meant for the old list */
@@ -646,6 +661,16 @@ static void receive(uint32_t now)
         }
     }
     if (locked) plat_unlock();
+    if (list_new) {
+        /* a menu up, or a pick or tap waiting, names slots of the old list: close it first,
+         * then drop what it may have sent */
+        if (plat_lock()) {
+            if (ui_view() == UI_VIEW_MENU) ui_menu_cancel();
+            plat_unlock();
+        }
+        int req;
+        while (req_take(&req)) {}
+    }
     if (energy_dirty && app_view() == UI_VIEW_ENERGY) {
         energy_refresh();
         if (energy_page() != s_en_page) {                /* its data went away */
@@ -675,6 +700,7 @@ void app_tick(void)
         /* a turn made while offline is dropped: by the time the link is back it is stale,
          * and the device list may have changed */
         s_send_pending = false;
+        repeat_forget();
         s_sync_ask = up;                      /* HA answers with the list, all states, the energy */
         show_link();
     }
@@ -688,7 +714,7 @@ void app_tick(void)
         /* nothing goes out */
     } else if (s_sync_ask) {
         if (app_send("sync", 0)) {
-            s_sync_ask = s_energy_ask = s_version_ok = false;
+            s_sync_ask = s_energy_ask = false;
             s_sync_ms = s_energy_ms = now;
         }
     } else if (s_send_pending && settled) {
@@ -697,6 +723,9 @@ void app_tick(void)
         group_send(now);
     } else if (s_energy_ask && targets_has_energy()) {
         if (app_send("energy", 0)) { s_energy_ask = false; s_energy_ms = now; }
+    } else if (s_repeat[0] && now - s_repeat_ms >= REPEAT_AFTER_MS) {
+        if (s_repeat_due && link_send(s_repeat)) s_next_send_ms = now + SEND_EVERY_MS;
+        repeat_forget();
     }
     /* The house's energy only when someone may look: Home Assistant doesn't push it. */
     if (up && now - s_energy_ms >= ENERGY_EVERY_MS && targets_has_energy()) {

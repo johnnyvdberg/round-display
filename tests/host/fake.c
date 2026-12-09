@@ -98,6 +98,7 @@ void ui_set_energy(const ui_energy_t *e) { LOCKED(); (void)e; }
 void ui_format_power(int w, char *num, size_t n, const char **unit) { snprintf(num, n, "%d", w); *unit = "W"; }
 void ui_set_link(ui_link_t state) { LOCKED(); (void)state; }
 void ui_set_status(const char *text) { LOCKED(); snprintf(fake_status, sizeof fake_status, "%s", text); }
+void ui_menu_cancel(void) { LOCKED(); fake_finger = false; if (fake_view == UI_VIEW_MENU) fake_view = UI_VIEW_HOME; }
 bool ui_menu_show(const ui_menu_item_t *items, int count)
 { LOCKED();
     if (!fake_finger) return false;
