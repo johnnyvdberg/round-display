@@ -345,6 +345,34 @@ static void test_repeat_per_device(void)
     CHECK(fake_sent() == NULL);
 }
 
+static void test_repeat_overlap(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(APP_MENU_COVERS);
+    tick(10);
+    fake_clear_sent();
+    app_knob(-1, 200);                       /* both covers open, and back closed */
+    tick(400);
+    app_knob(1, 200);
+    tick(400);
+    CHECK_STR(fake_sent(), "set 4,5 100");
+    CHECK_STR(fake_sent(), "set 4,5 0");
+    app_on_ring(0);                          /* then at once the left one alone */
+    tick(10);
+    app_knob(-1, 200);
+    tick(10);
+    app_knob(-1, 200);
+    tick(400);
+    CHECK_STR(fake_sent(), "set 4 2");
+    /* each cover gets its own last value once more: the pair's must not undo the left one */
+    tick(400);
+    CHECK_STR(fake_sent(), "set 5 0");
+    tick(400);
+    CHECK_STR(fake_sent(), "set 4 2");
+    tick(4 * REPEAT_AFTER_MS);
+    CHECK(fake_sent() == NULL);
+}
+
 static void test_repeat_waits_for_turn(void)
 {
     connect(LIVING);
@@ -379,6 +407,8 @@ static void test_version_across_own_sync(void)
     CHECK(fake_status[0] == 0);
 }
 
+static void tap(void) { app_on_tap(); }
+
 static void test_menu_closed_on_new_list(void)
 {
     connect(LIVING);
@@ -389,6 +419,16 @@ static void test_menu_closed_on_new_list(void)
     fake_ha(LIVING);                         /* a new list while it is up */
     tick(10);
     CHECK(fake_view != UI_VIEW_MENU);
+
+    /* a tap made while the new list comes in still means back: it is kept */
+    app_on_menu_pick(6);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    fake_on_recv = tap;
+    fake_ha(LIVING);
+    tick(10);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
 }
 
 static void test_resync_on_wake(void)
@@ -419,6 +459,7 @@ int main(void)
         { "version across own sync", test_version_across_own_sync },
         { "repeat per device", test_repeat_per_device },
         { "repeat waits for a turn", test_repeat_waits_for_turn },
+        { "repeat per slot", test_repeat_overlap },
         { "menu closed on a new list", test_menu_closed_on_new_list },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {

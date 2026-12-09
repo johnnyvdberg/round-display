@@ -380,7 +380,13 @@ esp_err_t link_start(const char *name)
 {
     s_rx = xQueueCreate(64, sizeof(line_t));   /* a sync: ~90 lines, read as they come */
     s_save_lock = xSemaphoreCreateMutex();
-    if (!s_rx || !s_save_lock) return ESP_ERR_NO_MEM;
+    if (!s_rx || !s_save_lock) {
+        if (s_rx) vQueueDelete(s_rx);
+        if (s_save_lock) vSemaphoreDelete(s_save_lock);
+        s_rx = NULL;
+        s_save_lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
     strncpy(s_name, name, sizeof s_name - 1);
     trust_load();
     esp_err_t err = nimble_port_init();

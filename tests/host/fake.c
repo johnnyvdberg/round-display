@@ -65,9 +65,11 @@ bool link_send(const char *text)
     snprintf(s_out[s_out_w++ % 64], LINK_LINE_MAX, "%s", text);
     return true;
 }
+void (*fake_on_recv)(void);
 bool link_recv(char *line, size_t n)
 {
     if (s_in_r == s_in_w) return false;
+    if (fake_on_recv) { void (*f)(void) = fake_on_recv; fake_on_recv = NULL; f(); }
     snprintf(line, n, "%s", s_in[s_in_r++ % 512]);
     return true;
 }

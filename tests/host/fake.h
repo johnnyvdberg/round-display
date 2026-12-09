@@ -16,5 +16,6 @@ extern ui_menu_item_t fake_menu[UI_MENU_LIMIT];
 
 void fake_reset(void);
 void fake_ha(const char *lines);          /* a write from Home Assistant, '\n' between lines */
+extern void (*fake_on_recv)(void);    /* once, as the next line is read: input from another task */
 const char *fake_sent(void);              /* the next message the knob sent, NULL if none */
 void fake_clear_sent(void);

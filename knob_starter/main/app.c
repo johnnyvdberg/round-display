@@ -31,11 +31,12 @@ static bool s_sync_ask;          /* ask for the whole list at the next tick */
 static bool s_version_ok;        /* this sync started with our TARGETS_PROTOCOL */
 static bool s_mismatch;          /* the blueprint doesn't go with this firmware */
 /* Home Assistant runs the blueprint in parallel, so two "set"s to one device close together
- * may be carried out in either order. The last of such a run goes out once more when the knob
- * rests: one entry per target ("set 6", "set 0,1,2"), the few most recent. */
-#define REPEATS 4
-typedef struct { char msg[LINK_LINE_MAX]; uint32_t ms; int lights; bool due; } repeat_t;
-static repeat_t s_rep[REPEATS];
+ * may be carried out in either order. Per slot: the value last sent, and whether another went
+ * to it just before; once the slot rests, that value goes out once more. */
+typedef struct { char val[12]; uint32_t ms; bool due; } repeat_t;
+static repeat_t *s_rep;          /* s_rep_n entries, grown with the list */
+static int s_rep_n;
+static void repeat_forget(void) { if (s_rep) memset(s_rep, 0, (size_t)s_rep_n * sizeof *s_rep); }
 static uint32_t s_stale_seq;     /* requests before this one name slots of an older list */
 
 /* ------------------------------------------------------------- requests ----
@@ -106,6 +107,11 @@ static void list_changed(void)
         if (l) { s_last = l; s_last_n = n; }
     }
     for (int i = 0; i < s_last_n; i++) s_last[i] = -1;
+    if (n > s_rep_n) {
+        repeat_t *r = realloc(s_rep, (size_t)n * sizeof *r);
+        if (r) { s_rep = r; s_rep_n = n; }
+    }
+    repeat_forget();
     group_list(targets_count());
 }
 
@@ -115,51 +121,67 @@ bool app_may_send(uint32_t now) { return (int32_t)(now - s_next_send_ms) >= 0; }
 /* one message to Home Assistant; the next waits SEND_EVERY_MS, longer after several lights */
 static uint32_t send_gap(int lights) { return (uint32_t)MAX2(SEND_EVERY_MS, lights * LIGHT_GAP_MS); }
 
-/* "set 0,1,2 40" -> the length of "set 0,1,2" */
-static size_t target_len(const char *msg)
+/* "set 0,1,2 40": each slot's value and time; due if it had another a moment ago */
+static void repeat_note(const char *msg, uint32_t now)
 {
-    const char *sp = strrchr(msg, ' ');
-    return sp ? (size_t)(sp - msg) : strlen(msg);
-}
-
-static void repeat_note(const char *msg, int lights, uint32_t now)
-{
-    size_t n = target_len(msg);
-    repeat_t *r = NULL, *oldest = &s_rep[0];
-    for (int i = 0; i < REPEATS; i++) {
-        repeat_t *e = &s_rep[i];
-        if (e->msg[0] && target_len(e->msg) == n && strncmp(e->msg, msg, n) == 0) r = e;
-        if (!e->msg[0] || (oldest->msg[0] && now - e->ms > now - oldest->ms)) oldest = e;
+    const char *v = strrchr(msg, ' ');
+    if (!v) return;
+    for (const char *p = msg + 4; p < v;) {
+        int slot = 0;
+        bool digits = false;
+        while (*p >= '0' && *p <= '9') { slot = slot * 10 + (*p++ - '0'); digits = true; }
+        if (digits && slot < s_rep_n) {
+            repeat_t *r = &s_rep[slot];
+            r->due = r->val[0] && now - r->ms < REPEAT_AFTER_MS;
+            copy_utf8(r->val, v + 1, sizeof r->val);
+            r->ms = now;
+        }
+        if (*p == ',') p++; else break;
     }
-    if (r) r->due = now - r->ms < REPEAT_AFTER_MS;   /* another set to it a moment ago */
-    else { r = oldest; r->due = false; }
-    copy_utf8(r->msg, msg, sizeof r->msg);
-    r->ms = now;
-    r->lights = lights;
 }
 
-/* the last set of a quick run to one device, once more; true if one went out */
+/* Due slots that rested REPEAT_AFTER_MS, the same value and kind in one message, paced like
+ * the first time. True if one went out. */
 static bool repeat_send(uint32_t now)
 {
-    for (int i = 0; i < REPEATS; i++) {
-        repeat_t *e = &s_rep[i];
-        if (!e->msg[0] || now - e->ms < REPEAT_AFTER_MS) continue;
-        bool sent = e->due && link_send(e->msg);
-        if (sent) s_next_send_ms = now + send_gap(e->lights);   /* paced like the first time */
-        if (sent || !e->due) e->msg[0] = 0;
-        if (sent) return true;
+    int first = -1;
+    for (int i = 0; i < s_rep_n && i < targets_count(); i++) {
+        repeat_t *r = &s_rep[i];
+        if (!r->val[0] || now - r->ms < REPEAT_AFTER_MS) continue;
+        if (r->due) { if (first < 0) first = i; }
+        else r->val[0] = 0;                      /* a single set: nothing to repair */
     }
-    return false;
+    if (first < 0) return false;
+    const target_t *t = targets_get(first);
+    char msg[LINK_LINE_MAX];
+    size_t len = (size_t)snprintf(msg, sizeof msg, "set %d", first);
+    int lights = t->dom == DOM_LIGHT;
+    int n = MIN2(s_rep_n, targets_count()), end = first + 1;
+    for (; end < n && len + 24 < sizeof msg; end++) {
+        repeat_t *r = &s_rep[end];
+        int i = end;
+        if (!r->due || now - r->ms < REPEAT_AFTER_MS || strcmp(r->val, s_rep[first].val)
+            || targets_get(i)->dom != t->dom) continue;
+        len += (size_t)snprintf(msg + len, sizeof msg - len, ",%d", i);
+        lights += t->dom == DOM_LIGHT;
+    }
+    snprintf(msg + len, sizeof msg - len, " %s", s_rep[first].val);
+    if (!link_send(msg)) return false;
+    s_next_send_ms = now + send_gap(lights);
+    for (int i = first + 1; i < end; i++)        /* the ones in msg */
+        if (s_rep[i].due && now - s_rep[i].ms >= REPEAT_AFTER_MS && !strcmp(s_rep[i].val, s_rep[first].val)
+            && targets_get(i)->dom == t->dom) s_rep[i] = (repeat_t){ 0 };
+    s_rep[first] = (repeat_t){ 0 };
+    return true;
 }
 
-static void repeat_forget(void) { memset(s_rep, 0, sizeof s_rep); }
 
 bool app_send(const char *msg, int lights)
 {
     if (!link_send(msg)) return false;
     uint32_t now = plat_ms();
     s_next_send_ms = now + send_gap(lights);
-    if (strncmp(msg, "set ", 4) == 0) repeat_note(msg, lights, now);
+    if (strncmp(msg, "set ", 4) == 0) repeat_note(msg, now);
     return true;
 }
 
@@ -732,8 +754,11 @@ void app_tick(void)
     int req;
     uint32_t seq;
     while (req_take(&req, &seq)) {
-        bool slot = req >= 0 && req < REQ_TAP;
-        if (slot && (int32_t)(seq - s_stale_seq) < 0) continue;   /* a pick from an older list */
+        /* made before a new list came: a pick or a ring tap names a slot or a ring index of
+         * the old list, which may mean another device now. A tap (back, or open this room) and
+         * a long press (the menu, built from the new list) mean the same either way. */
+        bool numbered = (req >= 0 && req < REQ_TAP) || req >= REQ_RING;
+        if (numbered && (int32_t)(seq - s_stale_seq) < 0) continue;
         handle_request(req);
     }
 
