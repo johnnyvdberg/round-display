@@ -229,14 +229,26 @@ def test_energy_and_set():
         check(es == entities and d == domain, f'"{payload}" -> {d} {es}')
 
 
+def test_catchup():
+    reset()
+    CLOCK[0] = T0 + datetime.timedelta(minutes=10)
+    check(run({"id": "catchup"}) == [], "catch-up: nothing changed, nothing sent")
+    put("cover.window_left", "open", {"friendly_name": "Living Room Window left", "current_position": 80},
+        updated=T0 + datetime.timedelta(minutes=8))
+    check(lines_of(run({"id": "catchup"})) == ["S 2 80", "X 2 open"], "catch-up: what changed in the last 5 min")
+    CLOCK[0] = T0
+
+
 def test_mode():
-    check(BP["mode"] == "parallel", "runs are parallel: a turn doesn't wait behind state updates")
+    check(BP["mode"] == "parallel" and BP["max"] >= 100, "runs are parallel, and many may run at once")
     ids = [t.get("id") for t in BP["trigger"]]
-    check(ids.count("resync") == 2, "resync on start and on automation reload")
+    check({"resync", "start", "catchup"} <= set(ids), "resync on start and reload, catch-up every 5 min")
+    lines = lines_of(run({"id": "start"}))
+    check(lines[:2] == [f"V {PROTOCOL}", f"L {len(TARGETS)}"], "after a start: the whole list")
 
 
 if __name__ == "__main__":
-    for t in [test_sync, test_resync_trigger, test_late_pass, test_state_changes, test_energy_and_set, test_mode]:
+    for t in [test_sync, test_resync_trigger, test_late_pass, test_state_changes, test_energy_and_set, test_catchup, test_mode]:
         t()
     print(f"{len(FAILED)} failed")
     sys.exit(1 if FAILED else 0)

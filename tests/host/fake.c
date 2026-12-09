@@ -8,6 +8,8 @@
 uint32_t fake_now = 1000;
 ui_view_t fake_view;
 bool fake_connected, fake_lost, fake_finger;
+bool fake_lock_ok = true;
+int fake_unlocked;
 char fake_status[64];
 int fake_menu_count = -1;
 ui_menu_item_t fake_menu[UI_MENU_LIMIT];
@@ -47,8 +49,10 @@ void fake_clear_sent(void) { s_out_r = s_out_w; }
 
 /* ------------------------------------------------------------- platform ---- */
 uint32_t plat_ms(void) { return fake_now; }
-bool plat_lock(void) { return true; }
-void plat_unlock(void) {}
+static int s_depth;                        /* the display lock, recursive like the device's */
+bool plat_lock(void) { if (!fake_lock_ok) return false; s_depth++; return true; }
+void plat_unlock(void) { s_depth--; }
+#define LOCKED() do { if (s_depth <= 0) fake_unlocked++; } while (0)
 void plat_haptic(plat_haptic_t h) { (void)h; }
 void plat_poke(void) {}
 
@@ -70,32 +74,32 @@ bool link_recv(char *line, size_t n)
 bool link_lost(void) { bool l = fake_lost; fake_lost = false; return l; }
 
 /* ------------------------------------------------------------------- ui ---- */
-ui_view_t ui_view(void) { return fake_view; }
-void ui_wake(void) { fake_view = UI_VIEW_HOME; }
-void ui_show_home(void) { fake_view = UI_VIEW_HOME; }
-void ui_set_room(const ui_room_t *r) { (void)r; }
-void ui_show_dial(void) { fake_view = UI_VIEW_DIAL; }
-void ui_set_target(const char *name, const char *unit, int steps) { (void)name; (void)unit; (void)steps; }
-void ui_set_value(int index, const char *text) { (void)index; (void)text; }
-void ui_set_actual(int index, const char *text) { (void)index; (void)text; }
-void ui_set_state(const char *text) { (void)text; }
-void ui_flash_limit(void) {}
-void ui_show_covers(void) { fake_view = UI_VIEW_COVERS; }
-void ui_covers_set(const char *const *names, int rings, int sel) { (void)names; (void)rings; (void)sel; }
-void ui_covers_ring(int k, int actual, int goal) { (void)k; (void)actual; (void)goal; }
+ui_view_t ui_view(void) { LOCKED(); return fake_view; }
+void ui_wake(void) { LOCKED(); fake_view = UI_VIEW_HOME; }
+void ui_show_home(void) { LOCKED(); fake_view = UI_VIEW_HOME; }
+void ui_set_room(const ui_room_t *r) { LOCKED(); (void)r; }
+void ui_show_dial(void) { LOCKED(); fake_view = UI_VIEW_DIAL; }
+void ui_set_target(const char *name, const char *unit, int steps) { LOCKED(); (void)name; (void)unit; (void)steps; }
+void ui_set_value(int index, const char *text) { LOCKED(); (void)index; (void)text; }
+void ui_set_actual(int index, const char *text) { LOCKED(); (void)index; (void)text; }
+void ui_set_state(const char *text) { LOCKED(); (void)text; }
+void ui_flash_limit(void) { LOCKED();}
+void ui_show_covers(void) { LOCKED(); fake_view = UI_VIEW_COVERS; }
+void ui_covers_set(const char *const *names, int rings, int sel) { LOCKED(); (void)names; (void)rings; (void)sel; }
+void ui_covers_ring(int k, int actual, int goal) { LOCKED(); (void)k; (void)actual; (void)goal; }
 void ui_covers_text(const char *name, const char *big, const char *value, const char *state)
-{
+{ LOCKED();
     (void)name; (void)big; (void)value; (void)state;
 }
-void ui_covers_presets(const char *const *names, int count, int current) { (void)names; (void)count; (void)current; }
-void ui_covers_fill(bool from_left) { (void)from_left; }
-void ui_show_energy(int page) { (void)page; fake_view = UI_VIEW_ENERGY; }
-void ui_set_energy(const ui_energy_t *e) { (void)e; }
+void ui_covers_presets(const char *const *names, int count, int current) { LOCKED(); (void)names; (void)count; (void)current; }
+void ui_covers_fill(bool from_left) { LOCKED(); (void)from_left; }
+void ui_show_energy(int page) { LOCKED(); (void)page; fake_view = UI_VIEW_ENERGY; }
+void ui_set_energy(const ui_energy_t *e) { LOCKED(); (void)e; }
 void ui_format_power(int w, char *num, size_t n, const char **unit) { snprintf(num, n, "%d", w); *unit = "W"; }
-void ui_set_link(ui_link_t state) { (void)state; }
-void ui_set_status(const char *text) { snprintf(fake_status, sizeof fake_status, "%s", text); }
+void ui_set_link(ui_link_t state) { LOCKED(); (void)state; }
+void ui_set_status(const char *text) { LOCKED(); snprintf(fake_status, sizeof fake_status, "%s", text); }
 bool ui_menu_show(const ui_menu_item_t *items, int count)
-{
+{ LOCKED();
     if (!fake_finger) return false;
     if (count > UI_MENU_LIMIT - 1) count = UI_MENU_LIMIT - 1;
     memcpy(fake_menu, items, (size_t)count * sizeof *items);

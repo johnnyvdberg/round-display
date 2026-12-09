@@ -35,6 +35,7 @@ static bool s_awake = true;
 static uint8_t s_own_addr_type;
 static char s_name[32] = "Knob";
 static ble_addr_t s_trust[LINK_TRUST_MAX];  /* the proxies accepted, by address */
+static ble_addr_t s_conn_addr;            /* the connected proxy's address */
 static int s_trust_n;
 static portMUX_TYPE s_trust_lock = portMUX_INITIALIZER_UNLOCKED;   /* host task vs setup page */
 static volatile bool s_lost;              /* a line was dropped: the app asks for a new sync */
@@ -55,6 +56,9 @@ static int chr_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     case BLE_GATT_ACCESS_OP_READ_CHR:
         return 0;                         /* the command value is empty between notifications */
     case BLE_GATT_ACCESS_OP_WRITE_CHR: {
+        /* only the accepted proxy: a refused central can still write until its disconnect
+         * goes through, a few connection events later */
+        if (conn != s_conn) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
         /* One write holds one or more lines, separated by '\n' (the blueprint packs them up
          * to LINK_WRITE_MAX bytes, so a sync takes a few writes instead of one per line).
          * The host task is the only caller: one static buffer will do. */
@@ -161,6 +165,14 @@ bool link_trust_add(const char *addr)
     return parse_addr(addr, a.val) && trust_add(&a);
 }
 
+/* the connected proxy is no longer trusted: let it go (val NULL: whichever it is) */
+static void drop_if(const uint8_t val[6])
+{
+    uint16_t conn = s_conn;
+    if (conn == BLE_HS_CONN_HANDLE_NONE || (val && memcmp(s_conn_addr.val, val, 6) != 0)) return;
+    ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+}
+
 bool link_trust_remove(const char *addr)
 {
     uint8_t val[6];
@@ -174,6 +186,7 @@ bool link_trust_remove(const char *addr)
     }
     taskEXIT_CRITICAL(&s_trust_lock);
     if (removed) trust_save();
+    if (removed) drop_if(val);
     return removed;
 }
 
@@ -191,6 +204,7 @@ int link_trusted(char out[][18], int max)
 
 void link_forget(void)
 {
+    drop_if(NULL);
     taskENTER_CRITICAL(&s_trust_lock);
     s_trust_n = 0;
     taskEXIT_CRITICAL(&s_trust_lock);
@@ -228,7 +242,9 @@ static void request_params(void)
         .itvl_min = s_awake ? 24 : 400,             /* 30 ms  / 500 ms */
         .itvl_max = s_awake ? 40 : 800,             /* 50 ms  / 1 s    */
         .latency = s_awake ? 0 : BOARD_BLE_SLEEP_LATENCY,
-        .supervision_timeout = s_awake ? 400 : 200 + 200 * BOARD_BLE_SLEEP_LATENCY,   /* 4 s / 12 s */
+        /* asleep: (1 + latency) x 1 s x 2 plus 2 s, more than the spec's minimum, which
+         * NimBLE enforces (a timeout at the minimum is refused, and nothing slows down) */
+        .supervision_timeout = s_awake ? 400 : 400 + 200 * BOARD_BLE_SLEEP_LATENCY,   /* 4 s / 12 s */
     };
     int rc = ble_gap_update_params(s_conn, &p);
     if (rc) ESP_LOGD(TAG, "update params: %d", rc);
@@ -248,6 +264,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             ble_gap_terminate(ev->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
             break;
         }
+        s_conn_addr = d.peer_id_addr;
         s_conn = ev->connect.conn_handle;
         ESP_LOGI(TAG, "proxy connected");
         request_params();

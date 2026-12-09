@@ -20,7 +20,7 @@
 #define PRESET_SLACK 2                   /* % a cover may be off and still be at a preset */
 #define SCENE_NONE (-2)
 
-typedef struct { int8_t pct; bool pending; } goal_t;   /* pct -1 = none */
+typedef struct { int8_t pct; bool pending; uint32_t ms; } goal_t;   /* pct -1 = none; ms: set */
 
 typedef struct {
     target_dom_t dom;
@@ -46,7 +46,8 @@ static uint32_t s_goal_ms, s_demo_goal_ms;
 
 static int s_ring = -1;                  /* curtains: ring the knob drives, -1 = all of them */
 static int s_order[PRESETS_MAX], s_order_n;  /* presets, most open first */
-static int s_preset = -1;                /* index in s_order last chosen by turning */
+static int s_preset = -1;                /* preset (its k, not its place in s_order) last chosen
+                                            by turning: s_order is sorted again as covers move */
 
 static bool s_scenes_on;                 /* lights: the knob steps through the scenes */
 static int s_lcmd;                       /* brightness the knob asked for, 0-100 */
@@ -96,10 +97,20 @@ static void goal_set(int slot, int pct)
 {
     s_goal[slot].pct = (int8_t)pct;
     s_goal[slot].pending = targets_from_ha();
-    s_goal_ms = plat_ms();
+    s_goal[slot].ms = s_goal_ms = plat_ms();
 }
 
-static void goal_clear(int slot) { s_goal[slot] = (goal_t){ -1, false }; }
+static void goal_clear(int slot) { s_goal[slot] = (goal_t){ -1, false, 0 }; }
+
+/* the slots there is per-slot state for: all of them, unless memory ran out (group_list) */
+static int slots(void) { return MIN2(targets_count(), s_cap); }
+
+/* where preset k is in s_order, -1 if nowhere */
+static int order_of(int k)
+{
+    for (int o = 0; o < s_order_n; o++) if (s_order[o] == k) return o;
+    return -1;
+}
 
 bool group_list(int count)
 {
@@ -130,7 +141,7 @@ bool group_list(int count)
 void group_send(uint32_t now)
 {
     if (!app_may_send(now)) return;
-    int n = targets_count(), first = -1;
+    int n = slots(), first = -1;
     bool settle = now - s_goal_ms < COVER_SETTLE_MS;    /* curtains wait for the knob to rest */
     for (int i = 0; i < n && first < 0; i++)
         if (s_goal[i].pending && !(settle && targets_get(i)->dom == DOM_COVER)) first = i;
@@ -168,8 +179,23 @@ static void goal_check(int slot)
     const target_t *t = targets_get(slot);
     if (s_goal[slot].pct < 0 || s_goal[slot].pending) return;
     if (ABS(pct_of(t, t->actual) - s_goal[slot].pct) <= PRESET_SLACK / 2
-        || (!is_moving(t) && plat_ms() - s_goal_ms > 2 * ADOPT_AFTER_MS))
+        || (!is_moving(t) && plat_ms() - s_goal[slot].ms > 2 * ADOPT_AFTER_MS))
         s_goal[slot].pct = -1;
+}
+
+/* Goals that no state line ends: a light that was on already (Home Assistant reports no
+ * change), a cover sent where it was. They end on time, as goal_check() would. */
+bool group_expire(uint32_t now)
+{
+    bool shown = false;
+    for (int i = 0; i < slots(); i++) {
+        if (s_goal[i].pct < 0 || s_goal[i].pending || now - s_goal[i].ms <= 2 * ADOPT_AFTER_MS) continue;
+        const target_t *t = targets_get(i);
+        if (is_moving(t)) continue;
+        s_goal[i].pct = -1;
+        shown |= t->room == app_room && (t->dom == s_g->dom || (s_g->dom == DOM_LIGHT && t->dom == DOM_SCENE));
+    }
+    return shown;
 }
 
 bool group_state(int slot)
@@ -188,7 +214,7 @@ void group_update(void)
 
 bool group_busy(bool sending)
 {
-    for (int i = 0; i < targets_count() && i < s_cap; i++)
+    for (int i = 0; i < slots(); i++)
         if (sending ? s_goal[i].pending : s_goal[i].pct >= 0) return true;
     return false;
 }
@@ -209,7 +235,7 @@ static int preset_avg(int k)
 static void covers_collect(void)
 {
     s_cov_n = 0;
-    for (int i = 0; i < targets_count(); i++)
+    for (int i = 0; i < slots(); i++)
         if (targets_get(i)->room == app_room && targets_get(i)->dom == DOM_COVER) s_cov[s_cov_n++] = i;
     if (s_ring >= MIN2(s_cov_n, UI_RINGS)) s_ring = -1;
     /* presets by how open they leave the room, most open first (insertion sort, stable) */
@@ -221,7 +247,7 @@ static void covers_collect(void)
         avg[j] = a;
         s_order[j] = k;
     }
-    if (s_preset >= s_order_n) s_preset = -1;
+    if (s_preset >= s_order_n) s_preset = -1;     /* (s_preset is a k: still valid if < count) */
 }
 
 /* the preset (index in s_order) every cover is at, or -1 */
@@ -279,7 +305,7 @@ static void covers_show(void)
 
     char value[12] = "", state[40] = "";
     if (s_ring < 0) {
-        int cur = goals_active(s_cov, s_cov_n) && s_preset >= 0 ? s_preset : preset_at();
+        int cur = goals_active(s_cov, s_cov_n) && s_preset >= 0 ? order_of(s_preset) : preset_at();
         for (int c = 0; c < s_cov_n && !state[0]; c++) {
             const target_t *t = targets_get(s_cov[c]);
             if (is_moving(t)) copy_utf8(state, t->state, sizeof state);
@@ -339,7 +365,7 @@ static void covers_step(int delta, uint32_t dt_ms)
     uint32_t now = plat_ms();
     int next = -1;
     if (s_preset >= 0 && (goals_active(s_cov, s_cov_n) || now - s_goal_ms < ADOPT_AFTER_MS)) {
-        next = s_preset + (delta < 0 ? -1 : 1);
+        next = order_of(s_preset) + (delta < 0 ? -1 : 1);
         if (next >= s_order_n) next = -1;
     } else {
         int cur = avg_pct(s_cov, s_cov_n);
@@ -356,7 +382,7 @@ static void covers_step(int delta, uint32_t dt_ms)
         return;
     }
     app_at_limit = false;
-    s_preset = next;
+    s_preset = s_order[next];
     for (int c = 0; c < s_cov_n; c++) {
         int pos = target_preset_pos(targets_get(s_cov[c]), s_order[next]);
         if (pos >= 0) goal_set(s_cov[c], pos);
@@ -384,7 +410,7 @@ static void covers_menu_state(ui_menu_item_t *it, int on, int n)
 static void lights_collect(void)
 {
     s_lit_n = s_scn_n = 0;
-    for (int i = 0; i < targets_count(); i++) {
+    for (int i = 0; i < slots(); i++) {
         const target_t *t = targets_get(i);
         if (t->room != app_room) continue;
         if (t->dom == DOM_LIGHT) s_lit[s_lit_n++] = i;
@@ -552,13 +578,13 @@ void group_demo(uint32_t now)
     if (now - s_demo_goal_ms < DEMO_MS_PER_STEP) return;
     s_demo_goal_ms = now;
     bool here = false;                       /* a device in the shown room moved */
-    for (int i = 0; i < targets_count() && i < s_cap; i++) {
+    for (int i = 0; i < slots(); i++) {
         target_t *t = targets_get(i);
         if (s_goal[i].pct < 0 || i == app_sel) continue;
         if (t->dom == DOM_SCENE) {           /* the demo's scenes: their room's lights to a level */
             int pct = targets_demo_scene_pct(t);
             s_goal[i].pct = -1;
-            for (int k = 0; pct >= 0 && k < targets_count(); k++)
+            for (int k = 0; pct >= 0 && k < slots(); k++)
                 if (targets_get(k)->dom == DOM_LIGHT && targets_get(k)->room == t->room) goal_set(k, pct);
             if (pct >= 0 && t->room == app_room) s_lcmd = pct;
             continue;

@@ -36,7 +36,8 @@ The knob's setup page hands out both, with the knob's Bluetooth address already 
 When the proxy connects, the knob asks for the list (`sync`). The Bluetooth icon in the status
 line turns teal and the rooms replace the demo ones. The blueprint sends the list again by itself
 when Home Assistant starts and when automations reload (saving this automation after changing its
-devices, say), so the knob's slots never point at the wrong device. The knob also asks again when
+devices, say), and the proxy asks for it whenever Home Assistant connects to it, so the knob's
+slots never point at the wrong device. The knob also asks again when
 its screen wakes more than 30 minutes after the last sync, and at once if Bluetooth lines were
 dropped. If the knob shows **Update the blueprint**, the blueprint and the firmware don't go
 together: re-import the blueprint.
@@ -129,7 +130,9 @@ Bluetooth link, and nothing is sent while the screen is off.
   - **Parallel runs:** the automation runs in `parallel` mode, so a turn of the knob doesn't wait
     behind state updates. Each run sends the devices' states as they are when it renders, not as
     its trigger saw them, so a run that finishes late sends nothing stale; a sync ends with a
-    second pass for the devices that changed while it went out.
+    second pass for the devices that changed while it went out. Up to 100 runs go at once;
+    every 5 minutes a catch-up run sends the devices that changed in the last 5 (nothing if none
+    did), which repairs a run Home Assistant dropped or that failed.
   - **Hue's pace:** a Hue bridge takes about ten light commands a second. When the knob dims
     several lights with one `set`, it waits 100 ms per light before the next one (three lights:
     300 ms), so the bridge doesn't fall behind while you turn.
@@ -138,7 +141,7 @@ Bluetooth link, and nothing is sent while the screen is off.
 - **Trusted proxies:** the knob accepts only the proxies on its list (up to 4 Bluetooth addresses)
   and refuses others. While the list is empty, the first proxy that connects is added. The setup
   page lists them: add a second proxy's address there before moving the knob to another part of
-  the house, remove one, or *Forget all proxies*.
+  the house, remove one, or *Forget all proxies*. Removing the connected proxy disconnects it.
 - **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.
   Asleep, it asks for 0.5–1 s, so the radio costs little battery.
 

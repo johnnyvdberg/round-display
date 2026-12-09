@@ -56,6 +56,7 @@ void group_knob(int delta, uint32_t dt_ms);
 void group_ring(int k);
 bool group_tap(void);                          /* false: not used, the tap goes home */
 bool group_state(int slot);                    /* a state came in; true if the screen shows it */
+bool group_expire(uint32_t now);               /* goals nothing ended; true if the screen shows one */
 void group_update(void);                       /* collect again and redraw (screen up) */
 void group_menu_item(int dom, ui_menu_item_t *it);
 void group_send(uint32_t now);                 /* goals out as the link takes them */

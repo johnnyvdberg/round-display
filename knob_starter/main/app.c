@@ -603,7 +603,7 @@ static void handle_request(int req)
 static void receive(uint32_t now)
 {
     char line[LINK_LINE_MAX];
-    bool refresh = false, home_dirty = false, group_dirty = false, energy_dirty = false;
+    bool refresh = false, home_dirty = false, group_dirty = false, energy_dirty = false, dial_dirty = false;
     bool locked = plat_lock();               /* the device list doesn't change mid-frame */
     while (link_recv(line, sizeof line)) {
         int slot;
@@ -631,10 +631,10 @@ static void receive(uint32_t now)
             if (t->room == app_room) home_dirty = true;
             group_dirty |= group_state(slot);
             if (slot != app_sel || refresh) break;
-            if (!s_send_pending && now - app_last_turn_ms > ADOPT_AFTER_MS && t->actual >= 0) {
+            if (!s_send_pending && now - app_last_turn_ms > ADOPT_AFTER_MS && t->actual >= 0)
                 app_cmd = t->actual;          /* changed elsewhere (app, switch, automation) */
-                show_value(t);
-            }
+            if (!locked) { dial_dirty = true; break; }   /* drawn below, under the lock */
+            show_value(t);
             show_actual(t);
             break;
         }
@@ -654,6 +654,11 @@ static void receive(uint32_t now)
         }
     }
     if (refresh) show_target();
+    else if (dial_dirty && plat_lock()) {
+        show_value(targets_get(app_sel));
+        show_actual(targets_get(app_sel));
+        plat_unlock();
+    }
     if (home_dirty) app_refresh_home();
     if (group_dirty && app_view() == UI_VIEW_COVERS) group_update();
 }
@@ -675,6 +680,7 @@ void app_tick(void)
     }
     if (link_lost()) s_sync_ask = true;       /* lines were dropped: start again from a full list */
     receive(now);
+    if (targets_from_ha() && group_expire(now) && app_view() == UI_VIEW_COVERS) group_update();
 
     const target_t *sel = targets_get(app_sel);
     bool settled = !sel || sel->dom != DOM_COVER || now - app_last_turn_ms >= COVER_SETTLE_MS;

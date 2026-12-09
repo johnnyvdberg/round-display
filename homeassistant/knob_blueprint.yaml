@@ -195,8 +195,9 @@ blueprint:
 
 # parallel: a turn of the knob doesn't wait behind state updates. A run sends the states as
 # they are when it renders (not as its trigger saw them), so a run that ends late is not stale.
+# Past max, Home Assistant drops new runs: the catch-up below repairs what a dropped run missed.
 mode: parallel
-max: 20
+max: 100
 max_exceeded: silent
 
 variables:
@@ -231,13 +232,20 @@ trigger:
     entity_id: !input targets
     id: state
   # The device list again after Home Assistant starts or automations reload (this one edited:
-  # its devices may have moved), so the knob's slots never point at the wrong device.
+  # its devices may have moved), so the knob's slots never point at the wrong device. After a
+  # start, the proxy's connection may still be coming up: the run waits a little first, and the
+  # proxy also asks for a sync whenever Home Assistant connects to it (knob_proxy.yaml).
   - platform: homeassistant
     event: start
-    id: resync
+    id: start
   - platform: event
     event_type: automation_reloaded
     id: resync
+  # Every 5 minutes, the devices that changed in the last 5: repairs a state run that was
+  # dropped (more than "max" at once) or failed. Sends nothing when nothing changed.
+  - platform: time_pattern
+    minutes: "/5"
+    id: catchup
 
 # Every message to the knob is a line (knob_starter/main/targets.h). Lines are packed into
 # writes of up to 240 bytes, "\n" between them: each Bluetooth write costs the knob a
@@ -304,13 +312,18 @@ action:
                 data: { value: "{{ v }}" }
       - stop: Done
 
-  - if: "{{ verb not in ['sync', 'energy'] and trigger.id not in ['state', 'resync'] }}"
+  - if: "{{ verb not in ['sync', 'energy'] and trigger.id not in ['state', 'resync', 'start', 'catchup'] }}"
     then:
       - stop: Nothing to send
 
+  - if: "{{ trigger.id == 'start' }}"
+    then:
+      - delay: 30
+
   - variables:
-      sync: "{{ verb == 'sync' or trigger.id == 'resync' }}"
-      started: "{{ as_timestamp(utcnow()) }}"
+      sync: "{{ verb == 'sync' or trigger.id in ['resync', 'start'] }}"
+      started: >-
+        {{ as_timestamp(utcnow()) - (330 if trigger.id == 'catchup' else 0) }}
 
   # A sync takes a few writes, and runs are parallel: a state that changes meanwhile may reach
   # the knob before the sync's older line for it. So a sync makes a second pass, with the
@@ -319,7 +332,7 @@ action:
       count: "{{ 2 if sync else 1 }}"
       sequence:
         - variables:
-            late: "{{ repeat.index == 2 }}"
+            late: "{{ repeat.index == 2 or trigger.id == 'catchup' }}"
             lines: >-
               {#- S, X and C for one device, from its state and attributes -#}
               {%- macro now_lines(i, d, st, a) -%}
@@ -452,3 +465,4 @@ action:
             sequence:
               - action: "{{ send_action }}"
                 data: { msg: "{{ repeat.item }}" }
+                continue_on_error: true

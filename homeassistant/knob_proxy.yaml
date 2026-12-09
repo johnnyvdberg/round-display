@@ -51,6 +51,15 @@ text_sensor:
                   payload: !lambda 'return x;'
 
 api:
+  # Home Assistant (re)connected, after a restart say: ask for the device list, as the knob
+  # would on connecting. The wait lets Home Assistant set up the knob's action first.
+  on_client_connected:
+    - delay: 5s
+    - homeassistant.event:
+        event: esphome.knob_command
+        data:
+          knob: ${knob_id}
+          payload: sync
   actions:
     - action: ${knob_id}_send
       variables:

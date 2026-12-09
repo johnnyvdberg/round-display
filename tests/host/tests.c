@@ -237,6 +237,53 @@ static void test_curtains_settle(void)
     CHECK(m && strncmp(m, "set 4 ", 6) == 0);
 }
 
+static void test_no_ui_without_lock(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(6);                     /* the speaker's dial */
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    fake_unlocked = 0;
+    fake_lock_ok = false;                    /* LVGL busy: the lock times out */
+    fake_ha("S 6 30\nX 6 playing\n");
+    tick(10);
+    fake_lock_ok = true;
+    tick(10);
+    CHECK(fake_unlocked == 0);
+}
+
+static void test_goals_expire(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(APP_MENU_LIGHTS);
+    tick(10);
+    app_knob(1, 200);
+    tick(10);
+    CHECK(fake_sent() != NULL);
+    CHECK(group_busy(false));                /* sent, waiting for the lights */
+    tick(2 * ADOPT_AFTER_MS + 100);          /* no state comes: an on/off light, say */
+    CHECK(!group_busy(false));
+}
+
+static void test_preset_kept(void)
+{
+    /* preset A moves only the left cover, so where the right one is decides the order */
+    connect("V 2\nL 2\nN 0 A\nN 1 B\n"
+            "D 0 0 100 1 % Hall Left\nR 0 cover Hall\nS 0 0\nX 0 closed\nP 0 60 40\n"
+            "D 1 0 100 1 % Hall Right\nR 1 cover Hall\nS 1 0\nX 1 closed\nP 1 - 40\n");
+    fake_clear_sent();
+    app_on_menu_pick(APP_MENU_COVERS);
+    tick(10);
+    app_knob(-1, 200);                       /* more open from closed: A (30) before B (40) */
+    tick(500);
+    CHECK_STR(fake_sent(), "set 0 60");
+    fake_ha("S 1 100\nX 1 open\n");          /* the right one opened by hand: A is now 80 */
+    tick(10);
+    app_knob(1, 200);                        /* from A, more closed: B */
+    tick(500);
+    CHECK_STR(fake_sent(), "set 0,1 40");
+}
+
 static void test_resync_on_wake(void)
 {
     connect(LIVING);
@@ -258,6 +305,9 @@ int main(void)
         { "lights pacing", test_lights_pacing },
         { "curtains settle", test_curtains_settle },
         { "resync on wake", test_resync_on_wake },
+        { "no ui without the lock", test_no_ui_without_lock },
+        { "goals expire", test_goals_expire },
+        { "preset kept as covers move", test_preset_kept },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
         int before = s_failed;
