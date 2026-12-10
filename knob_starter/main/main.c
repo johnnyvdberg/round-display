@@ -192,7 +192,7 @@ static void update_battery(void)
 
     if (display_is_asleep() || now - last_ui_us < 5000000) return;
     last_ui_us = now;
-    if (display_lock(20)) { ui_set_battery(b.soc, b.usb, b.charging); display_unlock(); }
+    if (display_lock(20)) { ui_set_battery(b.soc, b.ext, b.charging); display_unlock(); }
 }
 
 static void app_task(void *arg)

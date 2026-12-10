@@ -96,10 +96,12 @@
 #define BOARD_BATT_MAH            800     /* 3.7 V 102035 cell in the battery versions        */
 #define BOARD_BATT_DIVIDER        2.0f    /* resistor divider ratio (vendor demo uses x2)     */
 #define BOARD_BATT_CAL            1.000f  /* multimeter volts / reported volts, set once      */
-#define BOARD_BATT_RINT_MOHM      150     /* cell + wiring resistance, for load-sag correction */
-#define BOARD_BATT_MA_SCREEN_ON   90      /* ESTIMATED average draw (before the power work);   */
-#define BOARD_BATT_MA_SCREEN_OFF  45      /*   replace with a USB-meter reading, or the fit in the
-                                             card's battlog/model.txt (node tools/batt-sd.mjs)  */
+#define BOARD_BATT_RINT_MOHM      150     /* cell + wiring resistance: a start, the estimate learns it */
+#define BOARD_BATT_R1_MOHM        80      /* the cell's relaxation after a load step ...         */
+#define BOARD_BATT_TAU_S          90      /*   ... and how fast (typical small LiPo)              */
+#define BOARD_BATT_MA_SCREEN_ON   90      /* Starting guesses for the average draw; the estimate */
+#define BOARD_BATT_MA_SCREEN_OFF  45      /*   learns the real ones from the voltage (kept in NVS,
+                                             console "info" shows them)                         */
 #define BOARD_BATT_LEARN          1       /* log every discharge to the SD card and learn from it */
 #define BOARD_USB_DISK            1       /* "USB drive" mode: the SD card as a USB stick (usbdisk.h) */
 

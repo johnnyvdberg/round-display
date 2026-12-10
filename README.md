@@ -129,12 +129,26 @@ and the S3 can only divide 80 MHz, so 40 MHz is the fastest legal setting.
 
 ### Battery
 
-The board has no fuel-gauge chip, only a voltage divider into the S3 ADC (GPIO1), so the
-percentage is an estimate. `battery.c` makes it as good as voltage allows:
-- **Rest readings:** only readings taken with the screen asleep count fully; readings under load are sag-corrected and trusted far less.
-- **Hybrid estimate:** between readings the charge is tracked from per-state current figures and pulled towards the voltage value.
-- **USB and charging:** USB is detected from the S3's USB link, and charging from a rising rest voltage.
+The board has no fuel-gauge chip and no current sensor, only a voltage divider into the S3 ADC
+(GPIO1). Voltage alone is a poor guide: it sags under load, stays high for half an hour after
+charging, and hardly moves between 20 and 80 %. So `batt_est.c` doesn't read the % off the voltage,
+nor count down from guessed currents. It runs a small Kalman filter over a model of the cell:
+- **Charge, relaxation, curve offset:** the voltage is explained as rest voltage at the present charge
+  + how far this cell sits from the curve − the sag under load − what is still relaxing. A finished
+  charge pins the charge at 100 %, so the voltage settling afterwards isn't read as charge gone.
+- **It learns the real draw:** the average current with the screen on and off, and the cell's
+  resistance, are part of the state, corrected by every reading. Starting from the guesses in
+  `board_config.h` they converge in about a day of normal use and are kept in NVS (no card needed).
+- **Chargers:** USB from the S3's USB link; a wall charger (no data) from the voltage rising far
+  above what discharging explains. Full when the charge voltage levels off at the top.
+- **What's shown:** no jitter, and on battery it only goes down (except in the first 20 minutes after a start).
 - **Warnings:** a low warning at 10 %, and the screen is forced off below 3.40 V at rest.
+- **See it working:** the console's `info` shows the estimate ± its uncertainty, the learned currents
+  and resistance, and how far the last reading was from the model.
+- **Tested against a simulated cell** (`make -C tests/host sim`): other capacity, currents, resistance
+  and curve than assumed, surface charge, ADC noise and glitches. Across 15 cell/usage combinations the
+  shown % stays within 5 % of the truth (rms 0.5–2.4 %), where the previous method was off by up to
+  9 % and moved up and down hundreds of times.
 
 **It learns your cell from an SD card** (`BOARD_BATT_LEARN 1`, the default). Insert a FAT32 microSD card:
 - Every discharge (unplug → plug in, or empty) is logged once a minute to `/battlog/sNNNN.csv`; `sessions.csv` lists them.

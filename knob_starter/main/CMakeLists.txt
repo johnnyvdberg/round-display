@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "display.c" "touch.c" "haptic.c" "knob.c" "ui.c" "audio.c" "battery.c" "batlearn.c" "sdcard.c" "usbdisk.c" "profile.c"
+    SRCS "main.c" "display.c" "touch.c" "haptic.c" "knob.c" "ui.c" "audio.c" "battery.c" "batt_est.c" "batlearn.c" "sdcard.c" "usbdisk.c" "profile.c"
          "app.c" "group.c" "lines.c" "targets.c" "link.c" "netcfg.c" "settings.c" "power.c" "console.c"
          "fonts/jost_14.c" "fonts/jost_16.c" "fonts/jost_20.c" "fonts/jost_medium_14.c"
          "fonts/jost_light_26.c" "fonts/jost_light_44.c" "fonts/jost_light_84.c"

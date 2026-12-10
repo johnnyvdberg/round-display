@@ -26,7 +26,7 @@ static batt_model_t *s_m;
 static bool s_sd;                        /* log folder usable */
 
 /* session state */
-static bool     s_active, s_prev_usb = true, s_first_tick = true;
+static bool     s_active, s_prev_usb = true, s_first_tick = true;   /* "usb": any external power */
 static uint32_t s_id;
 static int64_t  s_start_us, s_last_tick_us, s_last_rec_us;
 static double   s_t_on, s_t_off;         /* seconds */
@@ -262,14 +262,14 @@ void batlearn_tick(int64_t now, const battery_t *b, bool screen_on, bool at_rest
     if (!s_m || !b->valid) return;
     if (s_first_tick) {                       /* boot: on battery => a session starts now */
         s_first_tick = false;
-        s_prev_usb = b->usb;
-        if (!b->usb) session_start(now, b->mv);
+        s_prev_usb = b->ext;
+        if (!b->ext) session_start(now, b->mv);
         s_last_tick_us = now;
         return;
     }
-    if (s_prev_usb && !b->usb) session_start(now, b->mv);
-    if (!s_prev_usb && b->usb) session_end('u');
-    s_prev_usb = b->usb;
+    if (s_prev_usb && !b->ext) session_start(now, b->mv);
+    if (!s_prev_usb && b->ext) session_end('u');
+    s_prev_usb = b->ext;
     if (!s_active) { s_last_tick_us = now; return; }
 
     double dt = (now - s_last_tick_us) / 1e6;

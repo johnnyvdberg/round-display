@@ -6,8 +6,16 @@ CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
           -I$(MAIN) -Istub -I.
 SRCS   := tests.c fake.c $(MAIN)/app.c $(MAIN)/group.c $(MAIN)/lines.c $(MAIN)/targets.c
 
-test: build/tests
+test: build/tests build/battsim
 	./build/tests
+	./build/battsim
+
+sim: build/battsim
+	./build/battsim -v
+
+build/battsim: battsim.c $(MAIN)/batt_est.c $(MAIN)/batt_est.h $(MAIN)/battery_curve.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) battsim.c $(MAIN)/batt_est.c -lm -o $@
 
 build/tests: $(SRCS) $(wildcard *.h $(MAIN)/*.h)
 	@mkdir -p build
@@ -16,4 +24,4 @@ build/tests: $(SRCS) $(wildcard *.h $(MAIN)/*.h)
 clean:
 	rm -rf build
 
-.PHONY: test clean
+.PHONY: test sim clean
