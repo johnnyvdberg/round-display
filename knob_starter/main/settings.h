@@ -12,7 +12,12 @@ typedef struct {
     uint8_t  deep_h;          /* deep sleep after this many hours with the screen off, 0 = never.
                                  Drops the Bluetooth link until the knob is turned (power.h) */
     bool     onboarded;       /* the first-boot setup screen was shown */
+    uint8_t  brightness;      /* backlight, percent (BRIGHTNESS_MIN..100) */
+    uint8_t  rotation;        /* screen turned clockwise by this many quarter turns, 0-3 */
 } settings_t;
+
+#define BRIGHTNESS_MIN  5
+#define BRIGHTNESS_STEP 5
 
 enum {
     SET_CHG_NAME    = 1 << 0,
@@ -21,6 +26,7 @@ enum {
     SET_REQ_FORGET  = 1 << 3,  /* forget the Bluetooth proxy */
     SET_REQ_REBOOT  = 1 << 4,
     SET_CHG_DEEP    = 1 << 5,
+    SET_CHG_DISPLAY = 1 << 6,  /* brightness or rotation */
 };
 
 void       settings_load(void);                  /* after nvs_flash_init() */

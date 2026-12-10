@@ -134,6 +134,31 @@ static void panel_cmd(uint8_t cmd)
     esp_lcd_panel_io_tx_param(s_io, (QSPI_WRITE_CMD << 24) | ((int)cmd << 8), NULL, 0);
 }
 
+/* ------------------------------------------------------------ rotation ----
+ * Done by the panel (MADCTL: MY 0x80, MX 0x40, MV 0x20), so LVGL draws as always and a
+ * rotation costs nothing per frame. The screen is square: no resolution change. */
+static uint8_t s_rot = BOARD_LCD_ROTATION & 3;     /* quarter turns clockwise */
+
+static void panel_apply_rotation(void)
+{
+    static const uint8_t madctl[4] = { 0x00, 0x60, 0xC0, 0xA0 };
+    uint8_t v = madctl[s_rot];
+    esp_lcd_panel_io_tx_param(s_io, (QSPI_WRITE_CMD << 24) | (0x36 << 8), &v, 1);
+}
+
+void display_set_rotation(int quarter_turns)
+{
+    uint8_t r = (uint8_t)(quarter_turns & 3);
+    if (r == s_rot || !s_io) { s_rot = r; return; }
+    display_lock(-1);
+    s_rot = r;
+    panel_apply_rotation();
+    if (!s_asleep) lv_obj_invalidate(lv_screen_active());   /* the panel RAM holds the old way round */
+    display_unlock();
+}
+
+int display_rotation(void) { return s_rot; }
+
 /* Read a panel register: opcode 0x0B, address 00 cmd 00, data back on D1 (single line). */
 esp_err_t display_read_reg(uint8_t cmd, uint8_t *out, size_t n)
 {
@@ -149,6 +174,7 @@ esp_err_t display_panel_reinit(bool hw)
     esp_err_t e = ESP_OK;
     if (hw) e = esp_lcd_panel_reset(s_panel);
     if (e == ESP_OK) e = esp_lcd_panel_init(s_panel);
+    if (e == ESP_OK) panel_apply_rotation();
     s_last_slpout_us = esp_timer_get_time();
     if (!s_asleep) lv_obj_invalidate(lv_screen_active());
     display_unlock();
@@ -180,6 +206,7 @@ static void panel_heal(const char *when)
     ESP_LOGW(TAG, "panel lost its settings (%s, pixel format %02X %02X): sending the init table again",
              when, b[0], b[1]);
     esp_lcd_panel_init(s_panel);
+    panel_apply_rotation();
     s_last_slpout_us = esp_timer_get_time();
     if (lv_display_get_default()) lv_obj_invalidate(lv_screen_active());
 }
@@ -406,13 +433,13 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     if (injected_touch(data)) {
         data->state = LV_INDEV_STATE_PRESSED;
     } else if (touch_read(&x, &y)) {
-#ifdef BOARD_LCD_ROTATE_90
-        data->point.x = y;
-        data->point.y = BOARD_LCD_V_RES - 1 - x;
-#else
-        data->point.x = x;
-        data->point.y = y;
-#endif
+        const int w = BOARD_LCD_H_RES - 1;           /* square panel: same for both axes */
+        switch (s_rot) {                             /* the touch layer turns with the case */
+        case 1:  data->point.x = y;     data->point.y = w - x; break;
+        case 2:  data->point.x = w - x; data->point.y = w - y; break;
+        case 3:  data->point.x = w - y; data->point.y = x;     break;
+        default: data->point.x = x;     data->point.y = y;     break;
+        }
         data->state = LV_INDEV_STATE_PRESSED;
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
@@ -435,6 +462,12 @@ bool display_lock(int timeout_ms)
 }
 
 void display_unlock(void) { if (s_lvgl_mux) xSemaphoreGiveRecursive(s_lvgl_mux); }
+
+const char *display_lock_holder(void)
+{
+    TaskHandle_t t = s_lvgl_mux ? xSemaphoreGetMutexHolder(s_lvgl_mux) : NULL;
+    return t ? pcTaskGetName(t) : "free";
+}
 
 static void lvgl_task(void *arg)
 {
@@ -504,6 +537,7 @@ esp_err_t display_start(void)
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
     s_panel = panel;
+    panel_apply_rotation();
     s_last_slpout_us = esp_timer_get_time();      /* init table ends with SLPOUT */
     panel_lost(s_boot_colmod);
     panel_heal("start");
@@ -565,7 +599,15 @@ void display_dim(bool dim, uint8_t duty)
 {
     if (s_asleep || dim == s_dimmed) return;
     s_dimmed = dim;
-    display_set_backlight(dim ? duty : s_bl_duty);
+    display_set_backlight(dim && duty < s_bl_duty ? duty : s_bl_duty);   /* dimming never brightens */
+}
+
+void display_set_level(uint8_t duty)
+{
+    s_bl_duty = duty;
+    if (s_asleep || s_bl_pending >= 0) return;      /* applied on wake / with the first frame */
+    s_dimmed = false;
+    display_set_backlight(duty);
 }
 
 /* ------------------------------------------------------------- sleep ---- */

@@ -27,6 +27,8 @@ export const parse = {
   uptime: (t) => num(/up ([\d.]+) s/, t),
   wifi: (t) => (/wifi (\S+)/.exec(t)?.[1] ?? '?'),
   listens80: (t) => /listen\s+local\s+80\b/.test(t),
+  brightness: (t) => num(/brightness (\d+)/, t),
+  rotation: (t) => num(/rotation (\d+)/, t),
 };
 
 /* Every test gets `k`: k(cmd) runs a command and returns its output text, failing the test
@@ -103,6 +105,27 @@ export const TESTS = [
     run: async (k) => {
       check(parse.screen(await k('open settings')) === 'settings', 'open settings');
       check(parse.screen(await k('open home')) === 'home', 'close settings');
+    },
+  },
+  {
+    name: 'display: brightness and rotation with the knob',
+    run: async (k) => {
+      check(parse.screen(await k('open display')) === 'display', 'open display');
+      const b0 = parse.brightness(await k('settings'));
+      const r0 = parse.rotation(await k('settings'));
+      const dir = b0 > 50 ? -1 : 1;
+      await k(`knob ${2 * dir} 120`);
+      const b1 = parse.brightness(await k('settings'));
+      check(b1 === b0 + 10 * dir, `brightness ${b0} -> ${b1} after two detents`);
+      await k(`knob ${-2 * dir} 120`);
+      check(parse.brightness(await k('settings')) === b0, 'brightness did not come back');
+      await k('tap 244 246');                     // the Rotation choice
+      await k('knob 1 120');
+      check(parse.rotation(await k('settings')) === (r0 + 90) % 360, 'one detent did not turn the screen 90 degrees');
+      check(parse.screen(await k('view')) === 'display', 'left the display screen while turning');
+      await k('knob -1 120');
+      check(parse.rotation(await k('settings')) === r0, 'rotation did not come back');
+      check(parse.screen(await k('open home')) === 'home', 'close display');
     },
   },
   {

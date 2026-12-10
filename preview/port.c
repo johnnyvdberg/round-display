@@ -105,6 +105,10 @@ void plat_poke(void) {}                    /* app_tick() runs every frame */
 
 static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_haptic_events++; return s_haptics; }
 static bool haptics_on(void) { return s_haptics; }
+/* Display screen: values only; the browser's screen does not dim or turn */
+static int s_bright = 80, s_rot;
+static int brightness(int d) { s_bright += d * 5; s_bright = s_bright < 5 ? 5 : s_bright > 100 ? 100 : s_bright; return s_bright; }
+static int rotation(int d) { s_rot = (s_rot + d) & 3; return s_rot; }
 static void welcome_done(void) {}
 
 static const ui_cb_t s_ui_cb = {
@@ -115,6 +119,8 @@ static const ui_cb_t s_ui_cb = {
     .on_menu_pick = app_on_menu_pick,
     .toggle_haptics = toggle_haptics,
     .haptics_on = haptics_on,
+    .brightness = brightness,
+    .rotation = rotation,
     .on_welcome_done = welcome_done,
 };
 

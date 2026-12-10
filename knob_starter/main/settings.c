@@ -5,7 +5,8 @@
 #include "nvs.h"
 #include "board_config.h"
 
-static settings_t s_set = { .name = "Knob", .haptics = true, .sleep_s = BOARD_DISPLAY_SLEEP_S };
+static settings_t s_set = { .name = "Knob", .haptics = true, .sleep_s = BOARD_DISPLAY_SLEEP_S,
+                           .brightness = (BOARD_BACKLIGHT_DUTY * 100 / 255 + 2) / 5 * 5, .rotation = BOARD_LCD_ROTATION };
 static uint32_t s_changes;
 static SemaphoreHandle_t s_mux;
 
@@ -23,6 +24,8 @@ void settings_load(void)
     if (nvs_get_u16(h, "sleep_s", &u16) == ESP_OK) s_set.sleep_s = u16;
     if (nvs_get_u8(h, "onboarded", &u8) == ESP_OK) s_set.onboarded = u8;
     if (nvs_get_u8(h, "deep_h", &u8) == ESP_OK) s_set.deep_h = u8;
+    if (nvs_get_u8(h, "bright", &u8) == ESP_OK && u8 >= BRIGHTNESS_MIN && u8 <= 100) s_set.brightness = u8;
+    if (nvs_get_u8(h, "rotation", &u8) == ESP_OK && u8 < 4) s_set.rotation = u8;
     nvs_close(h);
 }
 
@@ -38,12 +41,16 @@ void settings_put(const settings_t *in)
 {
     settings_t s = *in;
     s.name[sizeof s.name - 1] = 0;
+    if (s.brightness < BRIGHTNESS_MIN) s.brightness = BRIGHTNESS_MIN;
+    if (s.brightness > 100) s.brightness = 100;
+    s.rotation &= 3;
     if (!s.name[0]) strcpy(s.name, "Knob");
     xSemaphoreTake(s_mux, portMAX_DELAY);
     if (strcmp(s.name, s_set.name)) s_changes |= SET_CHG_NAME;
     if (s.haptics != s_set.haptics) s_changes |= SET_CHG_HAPTICS;
     if (s.sleep_s != s_set.sleep_s) s_changes |= SET_CHG_SLEEP;
     if (s.deep_h != s_set.deep_h) s_changes |= SET_CHG_DEEP;
+    if (s.brightness != s_set.brightness || s.rotation != s_set.rotation) s_changes |= SET_CHG_DISPLAY;
     s_set = s;
     nvs_handle_t h;
     if (nvs_open("knob", NVS_READWRITE, &h) == ESP_OK) {
@@ -52,6 +59,8 @@ void settings_put(const settings_t *in)
         nvs_set_u16(h, "sleep_s", s.sleep_s);
         nvs_set_u8(h, "onboarded", s.onboarded);
         nvs_set_u8(h, "deep_h", s.deep_h);
+        nvs_set_u8(h, "bright", s.brightness);
+        nvs_set_u8(h, "rotation", s.rotation);
         nvs_commit(h);
         nvs_close(h);
     }

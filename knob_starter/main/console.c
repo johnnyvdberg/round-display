@@ -141,6 +141,7 @@ static const char *cmd_tasks(int argc, char **argv)
     snap_take(b);
     print_tasks(NULL, b);
     free(b);
+    printf("display lock: %s\n", display_lock_holder());
     return NULL;
 }
 
@@ -353,14 +354,15 @@ static const char *cmd_open(int argc, char **argv)
     else if (!strcmp(what, "home")) {
         if (display_lock(500)) { ui_close_screens(); display_unlock(); }
         app_go_home();
-    } else if (!strcmp(what, "settings") || !strcmp(what, "wifi")) {
+    } else if (!strcmp(what, "settings") || !strcmp(what, "wifi") || !strcmp(what, "display")) {
         if (!display_lock(500)) return "display busy";
         ui_close_screens();
         if (what[0] == 's') ui_open_settings();
+        else if (what[0] == 'd') ui_open_display();
         else ui_open_network(false);
         display_unlock();
     } else {
-        return "open <home|menu|energy|covers|lights|device N|settings|wifi>";
+        return "open <home|menu|energy|covers|lights|device N|settings|display|wifi>";
     }
     vTaskDelay(pdMS_TO_TICKS(150));                 /* the app task has drawn it */
     printf("screen %s\n", view_name());
@@ -513,8 +515,9 @@ static const char *cmd_info(int argc, char **argv)
 static const char *cmd_settings(int argc, char **argv)
 {
     settings_t st = settings_get();
-    printf("name \"%s\"  haptics %d  sleep_s %u  deep_h %u  onboarded %d\n", st.name, st.haptics,
-           (unsigned)st.sleep_s, (unsigned)st.deep_h, st.onboarded);
+    printf("name \"%s\"  haptics %d  sleep_s %u  deep_h %u  onboarded %d  brightness %u  rotation %u\n", st.name,
+           st.haptics, (unsigned)st.sleep_s, (unsigned)st.deep_h, st.onboarded, (unsigned)st.brightness,
+           (unsigned)st.rotation * 90);
     return NULL;
 }
 
@@ -776,7 +779,7 @@ static const char *cmd_sd(int argc, char **argv)
     else if (!strcmp(what, "tail")) j.what = 3;
     else if (!strcmp(what, "write")) { j.what = 2; j.mb = arg_int(argc, argv, 2, 2); }
     else return "sd <info|mount|last|tail|read [KB per command] [MB]|write [MB]>";
-    if (j.what && (j.mb < 1 || j.mb > 64 || (j.what == 1 && (j.kb < 1 || j.kb > 64)))) return "KB 1..64, MB 1..64";
+    if ((j.what == 1 || j.what == 2) && (j.mb < 1 || j.mb > 64 || (j.what == 1 && (j.kb < 1 || j.kb > 64)))) return "KB 1..64, MB 1..64";
     j.done = xSemaphoreCreateBinary();
     if (!j.done) return "out of memory";
     if (xTaskCreate(sd_job, "sdtest", 6144, &j, 3, NULL) != pdPASS) { vSemaphoreDelete(j.done); return "out of memory"; }
@@ -810,7 +813,7 @@ static const cmd_t CMDS[] = {
     { "touchlog", "<on|off>",          "log every touch reading and menu hover change",     cmd_touchlog },
     { "wake",   "",                    "screen on, as a knob turn would",                   cmd_wake },
     { "sleep",  "",                    "screen off now",                                    cmd_sleep },
-    { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, wifi", cmd_open },
+    { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, display, wifi", cmd_open },
     { "wifi",   "<status|setup|on|off|tcp>", "Wi-Fi: state, start (setup = access point), stop, TCP sockets", cmd_wifi },
     { "haptic", "[effect]",            "play a DRV2605 effect (1 = strong click)",          cmd_haptic },
     { "stress", "[on|off]",            "the full-screen redraw test",                       cmd_stress },
