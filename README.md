@@ -11,7 +11,7 @@ chips**: an ESP32-S3 (display, knob, touch, haptics, Wi-Fi) and a classic ESP32 
 | `rev_probe/` | ESP-IDF app that works out your board revision, knob type and haptic wiring, without driving any pin |
 | `knob_starter/` | ESP-IDF app: room summaries, a radial menu and a round LVGL dial controlling Home Assistant devices over Bluetooth, knob with haptic detents, touch, Wi-Fi setup by QR code |
 | `homeassistant/` | ESPHome proxy package and automation blueprint for the knob (see its README) |
-| `preview/` | `knob_starter`'s LVGL UI in the browser (WebAssembly), with a 60 fps budget check for the S3 |
+| `preview/` | `knob_starter`'s LVGL UI and radar in the browser (WebAssembly), with a 60 fps budget check for the S3 |
 | `coproc_sleep/` | ESP-IDF app for the classic ESP32 co-processor: deep sleep forever (battery saver) |
 | `tools/batt-sd.mjs` | summarises the battery log the knob keeps on its SD card |
 | `firmware/` | factory images for both chips (restore); releases add the knob's own builds |
@@ -222,6 +222,9 @@ menu) restarts it back. While it runs, the knob runs nothing else: no Bluetooth 
 Assistant (the radar doesn't use it), no Home Assistant screens. Its map, aircraft and screens are
 allocated in PSRAM when it opens and are gone when it exits; it fetches nothing in the background,
 and nothing at all while the screen is off. A crash in the radar boots back into normal mode.
+
+Try it without a knob in the web preview (`preview/`, or `knob-preview.html` from a release):
+**Radar** opens the same screen with simulated traffic.
 
 - **Scope:** centred on home or an airport, north up, at true range and bearing from the centre
   (azimuthal equidistant). Water is tinted, with the coast drawn along it; range rings and a

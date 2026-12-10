@@ -16,6 +16,7 @@ preview/build/
 # built by CI on tag releases (.github/workflows/build.yml), not committed
 firmware/knob_starter.bin
 preview/web/knob.wasm
+preview/web/radar_map.bin
 tests/host/build/
 
 # tools/make_radar_map.py downloads

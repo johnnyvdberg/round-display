@@ -1,6 +1,6 @@
 # LVGL preview in the browser
 
-`knob_starter`'s real UI and app logic (`ui.c`, `app.c`, `targets.c`) running on LVGL 9.6 in WebAssembly, with a
+`knob_starter`'s real UI and app logic (`ui.c`, `app.c`, `targets.c`) and its radar (`radar/`) running on LVGL 9.6 in WebAssembly, with a
 model of what each frame costs on the ESP32-S3 so you can check a UI change against **60 fps**
 before you flash it.
 
@@ -19,6 +19,14 @@ Open `web/index.html` over HTTP (`python3 -m http.server` in `web/`), or open
   curtains from the hold menu. It also has solar panels, a battery and a gas meter, for the Energy pages (menu,
   next to Settings).
 - **Wi-Fi setup:** the first-boot QR screens. *Phone: save Wi-Fi* does what the setup page does.
+- **Radar:** *Radar* in the hold menu (or the **Radar** button) opens the firmware's radar screen with
+  the real `radar_map.bin` and simulated traffic around Abbenbroek (`radar_sim.c`): arrivals on a
+  3 degree final and departures on the runway most into a south-westerly wind at each large or medium
+  airport, so the runways in use show; airliners and heavies at cruise, light aircraft and
+  helicopters low down. Turn to zoom, tap an aircraft or an airport's name, tap the card for more,
+  hold for the layers, **Show** (centre on an airport: the traffic follows) and **Exit**. As the
+  knob restarts into the radar and out of it, the page starts a new instance both ways, and loads
+  the map only then.
 - **Redrawn areas** flash pink: what LVGL invalidated and the device would send over QSPI.
 
 ## Same rendering as the device
@@ -55,6 +63,9 @@ What keeps a UI at 60 fps on this panel:
 ## Building
 
 Needs only `clang` and `wasm-ld` with the wasm32 target (Ubuntu: `apt install clang lld`). No Emscripten.
+`libc/` is the little C library it needs (`libm.c`: the radar's maths; `snprintf` formats `%f`
+itself, as LVGL's own formatter doesn't without `LV_USE_FLOAT`, which the device doesn't set).
+The build also writes `web/radar_map.bin`, and inlines it in `build/knob-preview.html`.
 
     ./build.sh                    # fetches LVGL v9.6.0 into .lvgl/ on the first run
     LVGL_DIR=/path/to/lvgl ./build.sh

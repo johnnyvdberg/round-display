@@ -14,6 +14,11 @@
  * simulated below: the Bluetooth link to Home Assistant (link.h) with a fake Home Assistant
  * that has a few devices, Wi-Fi setup (netcfg.h) and USB drive mode (usbdisk.h), so every
  * screen in ui.c can be tried.
+ *
+ * The radar (Radar in the hold menu) runs the firmware's radar code with simulated traffic
+ * (radar_sim.c). On the knob it is a mode booted into and left by restarting; here the page
+ * starts a new instance both ways: restart_wanted() says when, init_radar() starts one in the
+ * radar, with radar_map.bin copied into map_buffer() first.
  */
 #include "lvgl.h"
 #include "ui.h"
@@ -24,6 +29,8 @@
 #include "targets.h"
 #include "lines.h"
 #include "settings.h"
+#include "radar_sim.h"
+#include <stdlib.h>
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 
@@ -104,7 +111,9 @@ void plat_unlock(void) {}
 void plat_haptic(plat_haptic_t h) { if (s_haptics) s_haptic_events++; }
 void plat_poke(void) {}                    /* app_tick() runs every frame */
 void plat_home(double lat, double lon) { (void)lat; (void)lon; }
-void plat_radar(void) {}                   /* the radar is the knob's alone: it needs its Wi-Fi */
+static int s_restart;                      /* 1: into the radar, 2: back out (restart_wanted) */
+static bool s_radar;                       /* this instance is the radar: no ui.c, no app.c */
+void plat_radar(void) { if (!s_radar) s_restart = 1; }
 
 static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_haptic_events++; return s_haptics; }
 static bool haptics_on(void) { return s_haptics; }
@@ -474,8 +483,9 @@ static uint32_t s_last_ms;
 
 static uint32_t s_tick_ms;
 static uint32_t tick_cb(void) { return s_tick_ms; }
+int64_t esp_timer_get_time(void) { return (int64_t)s_tick_ms * 1000; }   /* the radar's clock */
 
-EXPORT(init) void init(uint32_t now_ms)
+static void display_setup(uint32_t now_ms)
 {
     lv_init();
     lv_tick_set_cb(tick_cb);
@@ -492,10 +502,35 @@ EXPORT(init) void init(uint32_t now_ms)
     lv_indev_set_read_cb(indev, touch_cb);
     lv_indev_set_display(indev, disp);
     lv_timer_set_period(lv_indev_get_read_timer(indev), 20);   /* display.c: LVGL_TOUCH_READ_MS */
+    s_last_ms = s_now = now_ms;
+}
 
+EXPORT(init) void init(uint32_t now_ms)
+{
+    display_setup(now_ms);
     ui_create(&s_ui_cb);
     app_init();
-    s_last_ms = now_ms;
+}
+
+/* ------------------------------------------------------------- the radar ---- */
+static uint8_t *s_map;
+
+EXPORT(restart_wanted) int restart_wanted(void) { return s_restart; }
+EXPORT(map_buffer) uint8_t *map_buffer(uint32_t size) { return s_map = malloc(size); }
+EXPORT(init_radar) int init_radar(uint32_t now_ms, uint32_t map_size)
+{
+    display_setup(now_ms);
+    s_radar = true;
+    return radar_sim_start(s_tick_ms, s_map, map_size);
+}
+
+/* the console's "radar [ac|apt]" (0 state, 1 aircraft, 2 airports), for the page and its tests */
+static char s_describe[16384];
+EXPORT(radar_describe) char *radar_describe(int what)
+{
+    s_describe[0] = 0;
+    if (s_radar) radar_sim_describe(s_describe, sizeof s_describe, what);
+    return s_describe;
 }
 
 /* Advance LVGL to now_ms and run its timers. Returns the number of refresh cycles that
@@ -506,13 +541,20 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     if (dt > 1000) dt = 1000;               /* tab was in the background */
     s_last_ms = now_ms;
     s_now = now_ms;
+    s_cyc_n = 0;
+    if (s_radar) {
+        s_tick_ms += dt;
+        radar_sim_frame(s_tick_ms);
+        if (radar_sim_exit()) s_restart = 2;
+        lv_timer_handler();
+        return s_cyc_n;
+    }
     usb_sim();
     net_sim();
     ha_sim();
     energy_sim();
     s_tick_ms += dt;
     app_tick();
-    s_cyc_n = 0;
     lv_timer_handler();
     return s_cyc_n;
 }
@@ -532,13 +574,18 @@ EXPORT(touch) void touch(int x, int y, int pressed)
 }
 
 /* one detent, dt_ms since the previous one (main.c -> app_knob) */
-EXPORT(knob) void knob(int delta, uint32_t dt_ms) { app_knob(delta, dt_ms); }
+EXPORT(knob) void knob(int delta, uint32_t dt_ms)
+{
+    if (!s_radar) app_knob(delta, dt_ms);
+    else if (s_haptics) { radar_sim_knob(delta); s_haptic_events++; }   /* a tick, or the end stop */
+}
 
 /* main.c update_fps(): the device prints its own measured numbers; the preview shows the
  * model's estimate in the same format. */
 EXPORT(set_fps) void set_fps(uint32_t fps, uint32_t screens_pct, int te)
 {
     char txt[48];
+    if (s_radar) return;                    /* the radar shows no fps label */
     lv_snprintf(txt, sizeof txt, "%u fps  %u%% scr/s%s", (unsigned)fps, (unsigned)screens_pct, te ? "  TE" : "");
     ui_set_fps(txt);
 }
@@ -546,14 +593,14 @@ EXPORT(set_fps) void set_fps(uint32_t fps, uint32_t screens_pct, int te)
 /* main.c update_battery(), without the ADC. soc < 0 hides it. */
 EXPORT(set_battery) void set_battery(int soc, int usb, int charging)
 {
-    ui_set_battery(soc, usb != 0, charging != 0);
+    if (!s_radar) ui_set_battery(soc, usb != 0, charging != 0);
 }
 
 /* main.c wake_display(): the screen comes back on the room summary */
-EXPORT(wake) void wake(void) { app_wake(); }
+EXPORT(wake) void wake(void) { if (!s_radar) app_wake(); }   /* the radar comes back as it was */
 
 /* USB drive: what a settings button would call, and the computer's side. */
-EXPORT(usb_open)  int  usb_open(void)          { return ui_open_usb_drive(); }
+EXPORT(usb_open)  int  usb_open(void)          { return s_radar ? 0 : ui_open_usb_drive(); }
 EXPORT(usb_state) int  usb_state(void)         { return s_usb; }
 EXPORT(usb_eject) void usb_eject(void)         { if (s_usb == USBDISK_CONNECTED) s_usb = USBDISK_EJECTED; }
 EXPORT(set_sd)    void set_sd(int present)     { s_sd_present = present != 0; }
@@ -571,4 +618,4 @@ EXPORT(net_phone_save) void net_phone_save(void)
         net_set(NET_CONNECTING, NULL);
     }
 }
-EXPORT(welcome) void welcome(void) { ui_open_network(true); }
+EXPORT(welcome) void welcome(void) { if (!s_radar) ui_open_network(true); }

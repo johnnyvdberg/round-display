@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the web preview: knob_starter's ui.c + LVGL 9.6.0 -> web/knob.wasm.
+# Builds the web preview: knob_starter's ui.c and radar + LVGL 9.6.0 -> web/knob.wasm, and
+# web/radar_map.bin beside it (the page loads it when the radar opens).
 # Needs only clang and wasm-ld with the wasm32 target (apt: clang lld). No Emscripten.
 #   ./build.sh            build (fetches LVGL v9.6.0 into .lvgl/ on first run)
 #   LVGL_DIR=... ./build.sh   use an existing LVGL v9.6.0 checkout
@@ -21,7 +22,10 @@ CFLAGS=(
     -Wno-incompatible-pointer-types-discards-qualifiers
 )
 
-SRCS=(port.c libc/libc.c ../knob_starter/main/ui.c ../knob_starter/main/app.c ../knob_starter/main/group.c ../knob_starter/main/lines.c ../knob_starter/main/targets.c)
+RADAR=../knob_starter/main/radar
+SRCS=(port.c radar_sim.c libc/libc.c libc/libm.c
+      $RADAR/radar_ui.c $RADAR/radar_model.c $RADAR/radar_map.c $RADAR/radar_gfx.c
+      ../knob_starter/main/ui.c ../knob_starter/main/app.c ../knob_starter/main/group.c ../knob_starter/main/lines.c ../knob_starter/main/targets.c)
 for f in ../knob_starter/main/fonts/*.c; do SRCS+=("$f"); done
 while IFS= read -r f; do SRCS+=("$f"); done < <(find "$LVGL_DIR/src" -name "*.c" | sort)
 
@@ -43,10 +47,13 @@ for p in "${pids[@]}"; do wait "$p"; done
     -Wl,-z,stack-size=262144 -Wl,--initial-memory=4194304 -Wl,--max-memory=67108864 \
     "${OBJS[@]}" -o web/knob.wasm
 echo "web/knob.wasm: $(wc -c < web/knob.wasm) bytes"
+cp "$RADAR/radar_map.bin" web/radar_map.bin
 
-# Standalone page (wasm inlined as base64): opens from file:// or any static host.
+# Standalone page (wasm and radar map inlined as base64): opens from file:// or any static host.
 base64 -w0 web/knob.wasm > "$OUT/knob.wasm.b64"
-awk -v b64file="$OUT/knob.wasm.b64" '
+base64 -w0 web/radar_map.bin > "$OUT/radar_map.bin.b64"
+awk -v b64file="$OUT/knob.wasm.b64" -v mapfile="$OUT/radar_map.bin.b64" '
     /\/\*WASM_INLINE\*\// { getline b < b64file; print "const WASM_B64 = \"" b "\";"; next }
+    /\/\*MAP_INLINE\*\// { getline m < mapfile; print "const MAP_B64 = \"" m "\";"; next }
     { print }' web/index.html > "$OUT/knob-preview.html"
 echo "$OUT/knob-preview.html: standalone page"

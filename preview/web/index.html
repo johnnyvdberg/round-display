@@ -76,6 +76,10 @@
       Turn: drag the ring, scroll, or <kbd>←</kbd> <kbd>→</kbd> (home: the next room; a device: its value) ·
       Tap the screen: the room's device, and back · Hold the screen, slide to a segment and let go:
       a device, or Settings at the bottom (Wi-Fi &amp; setup, USB drive, haptics, stress test)
+      <br>Radar (hold menu, or the button): the firmware's radar screen with simulated traffic around
+      Abbenbroek. Turn to zoom, tap an aircraft or an airport's name, tap the card for more; hold for
+      the layers, Show (centre on an airport) and Exit.
+      <span id="radarInfo" class="note"></span>
     </div>
     <div class="btns">
       <label class="row toggle" title="The ESPHome Bluetooth proxy connects; a fake Home Assistant with eight devices in three rooms answers">
@@ -86,6 +90,7 @@
       <button id="stress">Stress test</button>
       <button id="welcome" title="The first-boot setup screen">Wi-Fi setup</button>
       <button id="phone" title="On the setup page: pick the network and Connect" disabled>Phone: save Wi-Fi</button>
+      <button id="radar" title="Hold menu → Radar: the knob restarts into the radar (simulated traffic, the real map)">Radar</button>
       <button id="usb" title="What a settings button calls: ui_open_usb_drive()">USB drive</button>
       <button id="eject" title="The computer ejects the drive" disabled>Eject on computer</button>
       <select id="batt" title="Battery label (main.c update_battery)">
@@ -168,6 +173,8 @@
 <script>
 /* Inlined by build.sh into the standalone page; null here means "fetch knob.wasm". */
 const WASM_B64 = null; /*WASM_INLINE*/
+/* the radar's map (knob_starter/main/radar/radar_map.bin): inlined the same way, else fetched */
+const MAP_B64 = null; /*MAP_INLINE*/
 
 const W = 360, H = 360;
 /* ESP32-S3 + ST77916 timing model (see display.c) */
@@ -177,14 +184,22 @@ const MS_PER_FLUSH = 0.05;              /* CASET + RASET + RAMWR before each chu
 
 const $ = id => document.getElementById(id);
 
-async function loadWasm() {
-  if (WASM_B64) {
-    const bin = Uint8Array.from(atob(WASM_B64), c => c.charCodeAt(0));
-    return (await WebAssembly.instantiate(bin, {})).instance;
-  }
+/* compiled once; each (re)start of the knob is a new instance of it */
+async function loadModule() {
+  if (WASM_B64) return WebAssembly.compile(Uint8Array.from(atob(WASM_B64), c => c.charCodeAt(0)));
   const res = await fetch('knob.wasm');
   if (!res.ok) throw new Error('knob.wasm: HTTP ' + res.status);
-  return (await WebAssembly.instantiate(await res.arrayBuffer(), {})).instance;
+  return WebAssembly.compile(await res.arrayBuffer());
+}
+
+/* loaded the first time the radar opens, like the knob reads it only then */
+let mapBytes = null;
+async function radarMap() {
+  if (mapBytes) return mapBytes;
+  if (MAP_B64) return (mapBytes = Uint8Array.from(atob(MAP_B64), c => c.charCodeAt(0)));
+  const res = await fetch('radar_map.bin');
+  if (!res.ok) throw new Error('radar_map.bin: HTTP ' + res.status);
+  return (mapBytes = new Uint8Array(await res.arrayBuffer()));
 }
 
 /* RGB565 -> RGBA (little-endian Uint32), one table for all 65536 colours */
@@ -258,19 +273,43 @@ function calText(cal) {
 function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e-9)); }
 
 (async () => {
-  let inst;
-  try { inst = await loadWasm(); }
+  let mod;
+  try { mod = await loadModule(); }
   catch (e) {
     document.querySelector('main').innerHTML =
       `<div class="err">Could not load knob.wasm (${e.message}).<br>It is not in the repository: run <code>./build.sh</code> in preview/ and serve preview/web over HTTP (<code>python3 -m http.server</code>), or open build/knob-preview.html, or take knob-preview.html from a GitHub Release.</div>`;
     return;
   }
-  const X = inst.exports;
+  let X = (await WebAssembly.instantiate(mod, {})).exports;
   const mem = () => X.memory.buffer;
   const now = () => (performance.now() >>> 0);
 
   X.init(now());
   X.set_battery(72, 0, 0);
+  window.knob = () => X;                 /* for tests in the console: knob().radar_describe(0)... */
+
+  /* The knob restarts into the radar and out of it again (radar.c): here a fresh instance. */
+  let restarting = false;
+  async function restart(intoRadar) {
+    restarting = true;
+    try {
+      const map = intoRadar ? await radarMap() : null;
+      X = (await WebAssembly.instantiate(mod, {})).exports;
+      if (map) {
+        new Uint8Array(mem(), X.map_buffer(map.length), map.length).set(map);
+        X.init_radar(now(), map.length);
+      } else {
+        X.init(now());
+        X.set_battery(...$('batt').value.split(',').map(Number));
+        X.ha_connect($('ha').checked ? 1 : 0);
+      }
+      lastHaptic = X.haptic_events();
+      $('radar').textContent = map ? 'Exit radar' : 'Radar';
+    } catch (e) {
+      $('radarInfo').textContent = e.message;
+    }
+    restarting = false;
+  }
 
   const ctx = $('screen').getContext('2d');
   const img = ctx.createImageData(W, H);
@@ -341,6 +380,9 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
 
   /* -------------------------------------------------------------- loop ---- */
   function render() {
+    if (restarting) { requestAnimationFrame(render); return; }
+    const want = X.restart_wanted();
+    if (want) { restart(want === 1); requestAnimationFrame(render); return; }
     const t0 = performance.now();
     const n = X.frame(now());
     const hostMs = performance.now() - t0;
@@ -524,6 +566,8 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   $('phone').onclick = () => X.net_phone_save();
   setInterval(() => { const n = X.net_state(); $('phone').disabled = !(n === 2 || n === 3 || n === 6); }, 200);
   $('usb').onclick = () => X.usb_open();
+  /* the hold menu's Radar does the same; Exit is in the radar's own hold menu */
+  $('radar').onclick = () => { if (!restarting) restart(!X.restart_wanted() && $('radar').textContent === 'Radar'); };
   $('eject').onclick = () => X.usb_eject();
   setInterval(() => { $('eject').disabled = X.usb_state() !== 3; }, 200);   /* 3 = USBDISK_CONNECTED */
   $('batt').onchange = e => { const [s, u, c] = e.target.value.split(',').map(Number); X.set_battery(s, u, c); };
