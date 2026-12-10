@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -31,7 +32,8 @@ static rmap_t s_map;
 static rm_t s_m;
 static rj_ac_t *s_batch;              /* PSRAM */
 static int s_nb;
-static double s_lat, s_lon;
+static double s_lat, s_lon;          /* home */
+static double s_clat, s_clon;        /* the centre: home, or an airport (s_map.centre) */
 
 bool radar_boot_requested(void)
 {
@@ -49,8 +51,26 @@ void radar_request(void)
 bool radar_active(void) { return s_on; }
 
 static void exit_cb(void) { esp_restart(); }
-static void zoomed_cb(float range) { radar_net_area(s_lat, s_lon, range * ASK_MARGIN + 1); }
-static const radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb };
+static void zoomed_cb(float range) { radar_net_area(s_clat, s_clon, range * ASK_MARGIN + 1); }
+
+static void centre_at(int k, double *lat, double *lon)
+{
+    *lat = k > 0 ? s_map.centre[k].lat / 1e6 : s_lat;      /* 0: home itself, not where it was baked */
+    *lon = k > 0 ? s_map.centre[k].lon / 1e6 : s_lon;
+}
+
+/* with the display lock held (the UI's): the model around centre k, remembered for next time */
+static void centred_cb(int k)
+{
+    centre_at(k, &s_clat, &s_clon);
+    rm_centre(&s_m, &s_map, s_clat, s_clon);
+    char id[5] = "";
+    if (k > 0) snprintf(id, sizeof id, "%.4s", s_map.centre[k].ident);
+    settings_radar_centre(id);
+    ESP_LOGI(TAG, "centred on %s", k > 0 ? id : "home");
+}
+
+static const radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb };
 
 static void collect(const rj_ac_t *a, void *ctx)
 {
@@ -60,7 +80,7 @@ static void collect(const rj_ac_t *a, void *ctx)
 static double s_k;                    /* for the sort: cos(lat) */
 static double dist2(const rj_ac_t *a)
 {
-    double dy = a->lat - s_lat, dx = (a->lon - s_lon) * s_k;
+    double dy = a->lat - s_clat, dx = (a->lon - s_clon) * s_k;
     return dx * dx + dy * dy;
 }
 static int nearer(const void *x, const void *y)
@@ -90,7 +110,7 @@ static void body_cb(const char *json, size_t len, uint32_t now, const char *sour
         return;
     }
     if (s_nb > RM_MAX) {
-        s_k = cos(s_lat * GEO_RAD);
+        s_k = cos(s_clat * GEO_RAD);
         qsort(s_batch, s_nb, sizeof *s_batch, nearer);
         s_nb = RM_MAX;
     }
@@ -128,21 +148,27 @@ void radar_start(void)
         s_lat = s_map.lat;
         s_lon = s_map.lon;
     }
-    ok = ok && rm_init(&s_m, &s_map, s_lat, s_lon);
+    int centre = 0;                               /* the last one, if this map has it */
+    char saved[5];
+    snprintf(saved, sizeof saved, "%s", settings_get().radar_centre);
+    for (int k = 1; ok && saved[0] && k < s_map.n_centre; k++)
+        if (!strncmp(s_map.centre[k].ident, saved, 4)) centre = k;
+    if (ok) centre_at(centre, &s_clat, &s_clon);
+    ok = ok && rm_init(&s_m, &s_map, s_clat, s_clon);
     s_batch = ok ? RADAR_CALLOC(BATCH, sizeof *s_batch) : NULL;
     ok = ok && s_batch;
     if (display_lock(-1)) {
-        ok = ok && radar_ui_open(&s_map, &s_m, START_ZOOM);
+        ok = ok && radar_ui_open(&s_map, &s_m, START_ZOOM, centre, s_lat, s_lon);
         char row[32];
         snprintf(row, sizeof row, "%d airports", s_map.n_apt);
         radar_ui_row(RADAR_ROW_MAP, ok ? RADAR_OK : RADAR_FAILED, ok ? row : "no memory");
         radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_WAIT, "after Wi-Fi");
         display_unlock();
     }
-    ESP_LOGI(TAG, "map %s, home %.4f %.4f, %u bytes PSRAM free", ok ? "loaded" : "FAILED", s_lat, s_lon,
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    ESP_LOGI(TAG, "map %s, home %.4f %.4f, centre %.4f %.4f, %u bytes PSRAM free", ok ? "loaded" : "FAILED", s_lat,
+             s_lon, s_clat, s_clon, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     if (!ok) return;
-    radar_net_area(s_lat, s_lon, rmap_zoom_nm(&s_map, START_ZOOM) * ASK_MARGIN + 1);
+    radar_net_area(s_clat, s_clon, rmap_zoom_nm(&s_map, START_ZOOM) * ASK_MARGIN + 1);
     if (!radar_net_start(&s_net_cb)) ESP_LOGW(TAG, "no Wi-Fi: nothing to show");
 }
 
@@ -150,9 +176,7 @@ bool radar_knob(int delta)
 {
     bool moved = false;
     if (display_lock(50)) {
-        int z = radar_ui_zoom();
-        radar_ui_knob(delta);
-        moved = radar_ui_zoom() != z;
+        moved = radar_ui_knob(delta);
         display_unlock();
     }
     return moved;

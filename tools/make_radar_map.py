@@ -2,11 +2,13 @@
 """Builds knob_starter/main/radar/radar_map.bin: the radar's airports, runways and water.
 
     pip install shapely numpy pillow
-    python3 tools/make_radar_map.py [--src DIR] [--lat 51.8492 --lon 4.2436 --radius 175] [--preview DIR]
+    python3 tools/make_radar_map.py [--src DIR] [--lat 51.8492 --lon 4.2436 --radius 175]
+                                    [--centres EHRD,EHAM=Schiphol,...] [--preview DIR]
 
-The map is made for one centre, Abbenbroek by default: the scope is drawn around it, and every zoom
-level's water is a picture baked here, so the device does no map geometry at all. For another home,
-run it again with --lat and --lon (and build the firmware again).
+The map is made for home, Abbenbroek by default, and for each airport in --centres: the scope can
+be centred on any of them, and every zoom level's water is a picture baked here for each centre (in
+its own projection, so north is up and ranges are true there too), so the device does no map
+geometry at all. For another home, run it again with --lat and --lon (and build the firmware again).
 
 Sources, downloaded into --src unless they are there already:
   OurAirports    airports.csv, runways.csv (public domain)       https://ourairports.com/data/
@@ -17,15 +19,16 @@ Each zoom level takes the tiles whose zoom matches its scale (see tile_zoom), so
 detailed as its pixels and no more; shapely (GEOS) joins them, and bake() smooths the picture.
 
 File layout, little-endian (radar_map.h reads it):
-  header   'RMAP' u32 magic, u16 version 2, u16 n_apt, u16 n_rwy, u16 n_zoom, u16 size_px,
-           u16 zooms a doubling, i32 centre lat, i32 centre lon (microdegrees), u16 radius_nm,
-           u16 closest zoom (NM x 10), u32 0                                        (32 B)
+  header   'RMAP' u32 magic, u16 version 3, u16 n_apt, u16 n_rwy, u16 n_zoom, u16 size_px,
+           u16 zooms a doubling, i32 home lat, i32 home lon (microdegrees), u16 radius_nm,
+           u16 closest zoom (NM x 10), u16 n_centre, u16 0                          (32 B)
   airport  i32 lat, i32 lon, i16 elev_ft, u16 first_rwy, u8 n_rwy, u8 kind (0 large,
            1 medium, 2 small), char ident[4], char iata[3], u8 0, char name[24]      (48 B)
   runway   i32 le lat, i32 le lon, i32 he lat, i32 he lon, i16 le_elev_ft, u16 length_ft,
            char le_id[4], char he_id[4], u8 hard, u8 width_m, u16 0                  (32 B)
-  zooms    u32 offset[n_zoom + 1] from the start of the file, then each zoom's water picture,
-           run-length coded 4-bit pixels (see the comment on ZOOMS)
+  centre   char ident[4] ("HOME" for the first, home), i32 lat, i32 lon, char name[20]   (32 B)
+  zooms    u32 offset[n_centre * n_zoom + 1] from the start of the file (centre c's zoom z at
+           c * n_zoom + z), then each picture, run-length coded 4-bit pixels (see ZOOMS)
 """
 import argparse
 import csv
@@ -52,6 +55,11 @@ TILE_MAX = 14              # OpenFreeMap's closest tile zoom
 NM = 1852.0
 R_NM = 6371008.8 / NM
 KINDS = {"large_airport": 0, "medium_airport": 1, "small_airport": 2}
+# the airports the scope can be centred on, besides home: IDENT or IDENT=name on the knob
+CENTRES = ("EHRD=Rotterdam The Hague,EHAM=Schiphol,EBAW=Antwerp,EHEH=Eindhoven,EBBR=Brussels,"
+           "EBOS=Ostend-Bruges,EGLL=London Heathrow,EGKK=London Gatwick,EGSS=London Stansted,"
+           "EGGW=London Luton,EGLC=London City,EGMC=London Southend")
+SMALL_NM = 60              # small airfields this close to a centre (home: --radius); they show under 20 NM
 HARD = ("ASP", "CON", "PEM", "BIT", "TAR", "ASPH", "CONC", "PAVED", "PAV", "MAC", "BITU")
 
 
@@ -249,7 +257,9 @@ def offset(lat, lon, brg_deg, d_nm):
     return lat + dlat, lon + dlon
 
 
-def airports(src, lat0, lon0, radius):
+def airports(src, centres, radius):
+    """large and medium airports within radius of any centre, small ones within radius of home or
+    SMALL_NM of another centre"""
     rwys = {}
     with open(src / "runways.csv", newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
@@ -261,7 +271,10 @@ def airports(src, lat0, lon0, radius):
         for a in csv.DictReader(f):
             kind = KINDS.get(a["type"])
             lat, lon = num(a["latitude_deg"]), num(a["longitude_deg"])
-            if kind is None or lat is None or dist_nm(lat0, lon0, lat, lon) > radius:
+            if kind is None or lat is None:
+                continue
+            near = [dist_nm(c["lat"], c["lon"], lat, lon) for c in centres]
+            if min(near) > radius or (kind == 2 and near[0] > radius and min(near[1:], default=1e9) > SMALL_NM):
                 continue
             rw = []
             for r in rwys.get(a["id"], []):
@@ -297,6 +310,29 @@ def airports(src, lat0, lon0, radius):
                             ident=(a["icao_code"] or a["gps_code"] or a["ident"])[:4],
                             iata=a["iata_code"][:3], name=a["name"], rw=rw))
     out.sort(key=lambda a: (a["kind"], a["ident"]))      # big ones first: drawn and labelled first
+    return out
+
+
+def find_centres(src, lat0, lon0, spec):
+    """[home, then each of spec ('EHAM,EGLL=Heathrow')] as dicts of ident, lat, lon, name"""
+    want = [(x.split("=", 1) + [None])[:2] for x in spec.split(",") if x.strip()] if spec else []
+    want = [(i.strip().upper(), n.strip() if n else None) for i, n in want]
+    found = {}
+    with open(src / "airports.csv", newline="", encoding="utf-8") as f:
+        for a in csv.DictReader(f):
+            for key in (a["icao_code"], a["gps_code"], a["ident"]):
+                if key and key.upper() in dict(want) and key.upper() not in found:
+                    found[key.upper()] = a
+    out = [dict(ident="HOME", lat=lat0, lon=lon0, name="Home")]
+    for ident, name in want:
+        a = found.get(ident)
+        if a is None:
+            sys.exit(f"--centres: no airport {ident} in airports.csv")
+        if not name:
+            name = a["name"]
+            for w in (" International", " Airport", " Airfield", " Air Base"):
+                name = name.replace(w, "")
+        out.append(dict(ident=ident[:4], lat=num(a["latitude_deg"]), lon=num(a["longitude_deg"]), name=name))
     return out
 
 
@@ -493,23 +529,24 @@ def preview(idx, path):
     Image.fromarray(np.rint(rgb).astype(np.uint8)).save(path)
 
 
-def water_levels(src, lat0, lon0, previews=None):
-    """every zoom level's picture, coded"""
-    proj = Aeqd(lat0, lon0)
-    tiles = Tiles(src)
-    print(f"water: OpenFreeMap tiles, release {tiles.dir.name}")
+def water_levels(tiles, centre, previews=None):
+    """one centre's zoom levels, coded, in the centre's own projection"""
+    proj = Aeqd(centre["lat"], centre["lon"])
     cache, out = {}, []
+    print(f"water around {centre['ident']} ({centre['name']})")
     for z in range(ZOOMS):
-        tz, n, water = water_at(tiles, proj, lat0, zoom_nm(z), cache)
+        tz, n, water = water_at(tiles, proj, centre["lat"], zoom_nm(z), cache)
         idx = bake(water, zoom_nm(z))
         data = rle(idx)
         assert (unrle(data) == idx).all()
         out.append(data)
-        print(f"  zoom {z:2} ({zoom_nm(z):6.1f} NM): tiles z{tz} x{n:<2}  {len(data) / 1024:5.1f} KB")
+        if z % 4 == 0 or z == ZOOMS - 1:
+            print(f"  zoom {z:2} ({zoom_nm(z):6.1f} NM): tiles z{tz} x{n:<2}  {len(data) / 1024:5.1f} KB")
         if previews:
-            previews.mkdir(parents=True, exist_ok=True)
-            preview(idx, previews / f"zoom{z:02}.png")
-    print(f"  {tiles.fetched} tiles downloaded, {len(cache) - tiles.fetched} kept from before")
+            d = previews / centre["ident"]
+            d.mkdir(parents=True, exist_ok=True)
+            preview(idx, d / f"zoom{z:02}.png")
+    print(f"  {sum(map(len, out)) / 1024:.0f} KB")
     return out
 
 
@@ -520,16 +557,22 @@ def main():
     ap.add_argument("--lon", type=float, default=4.2436)
     ap.add_argument("--radius", type=float, default=175)
     ap.add_argument("--out", type=Path, default=OUT)
-    ap.add_argument("--preview", type=Path, help="also write each zoom level's water as a PNG here")
+    ap.add_argument("--centres", default=CENTRES, help="airports to centre on besides home: IDENT or IDENT=name, "
+                    "comma separated ('' for home alone)")
+    ap.add_argument("--preview", type=Path, help="also write each centre's zoom levels as PNGs here")
     a = ap.parse_args()
     fetch(a.src)
-    apts = airports(a.src, a.lat, a.lon, a.radius)
-    levels = water_levels(a.src, a.lat, a.lon, a.preview)
+    centres = find_centres(a.src, a.lat, a.lon, a.centres)
+    apts = airports(a.src, centres, a.radius)
+    tiles = Tiles(a.src)
+    print(f"water: OpenFreeMap tiles, release {tiles.dir.name}")
+    levels = [lv for c in centres for lv in water_levels(tiles, c, a.preview)]
+    print(f"  {tiles.fetched} tiles downloaded")
     n_rwy = sum(len(x["rw"]) for x in apts)
     if len(apts) > 65535 or n_rwy > 65535:
         sys.exit("too much for the format: make --radius smaller")
-    b = bytearray(struct.pack("<4sHHHHHHiiHHI", b"RMAP", 2, len(apts), n_rwy, len(levels), SIZE, PER_DOUBLE,
-                              e6(a.lat), e6(a.lon), int(a.radius), round(ZOOM_MIN_NM * 10), 0))
+    b = bytearray(struct.pack("<4sHHHHHHiiHHHH", b"RMAP", 3, len(apts), n_rwy, ZOOMS, SIZE, PER_DOUBLE,
+                              e6(a.lat), e6(a.lon), int(a.radius), round(ZOOM_MIN_NM * 10), len(centres), 0))
     first = 0
     for x in apts:
         b += struct.pack("<iihHBB4s3sx24sxx", e6(x["lat"]), e6(x["lon"]), x["elev"], first, len(x["rw"]), x["kind"],
@@ -539,6 +582,8 @@ def main():
         for le, he, elev, length, lid, hid, hard, width in x["rw"]:
             b += struct.pack("<iiiihH4s4sBBH", e6(le[0]), e6(le[1]), e6(he[0]), e6(he[1]), elev, min(65535, length),
                              text(lid, 4), text(hid, 4), int(hard), width, 0)
+    for c in centres:
+        b += struct.pack("<4sii20s", text(c["ident"], 4), e6(c["lat"]), e6(c["lon"]), text(c["name"], 20))
     at = len(b) + 4 * (len(levels) + 1)
     for lv in levels:
         b += struct.pack("<I", at)
@@ -549,7 +594,8 @@ def main():
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_bytes(bytes(b))
     print(f"{a.out.relative_to(ROOT)}: {len(apts)} airports ({sum(x['kind'] < 2 for x in apts)} large/medium), "
-          f"{n_rwy} runways, {len(levels)} water levels ({sum(map(len, levels)) / 1024:.0f} KB), {len(b) / 1024:.0f} KB")
+          f"{n_rwy} runways, {len(centres)} centres x {ZOOMS} water levels ({sum(map(len, levels)) / 1024:.0f} KB), "
+          f"{len(b) / 1024:.0f} KB")
 
 
 if __name__ == "__main__":

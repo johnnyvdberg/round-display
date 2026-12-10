@@ -158,14 +158,15 @@ static void test_model(void)
     rm_free(&m);
 }
 
-/* a map with one airport, runway 06/24 at home pointing 060, and 2 zoom levels */
+/* a map with one airport, runway 06/24 at home pointing 060, 2 zoom levels, and 2 centres: home and
+ * EHAM half a degree north */
 static size_t make_map(uint8_t *b, double lat, double lon)
 {
     size_t o = 0;
 #define PUT(v, n) do { uint32_t v_ = (uint32_t)(v); for (int i_ = 0; i_ < (n); i_++) b[o++] = (uint8_t)(v_ >> (8 * i_)); } while (0)
     memcpy(b, "RMAP", 4); o = 4;
-    PUT(2, 2); PUT(1, 2); PUT(1, 2); PUT(2, 2); PUT(4, 2); PUT(4, 2);
-    PUT((int32_t)lrint(lat * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4); PUT(175, 2); PUT(25, 2); PUT(0, 4);
+    PUT(3, 2); PUT(1, 2); PUT(1, 2); PUT(2, 2); PUT(4, 2); PUT(4, 2);
+    PUT((int32_t)lrint(lat * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4); PUT(175, 2); PUT(25, 2); PUT(2, 2); PUT(0, 2);
     PUT((int32_t)lrint(lat * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4); PUT(-10, 2); PUT(0, 2); PUT(1, 1); PUT(0, 1);
     memcpy(b + o, "EHRD", 4); o += 4; memcpy(b + o, "RTM", 3); o += 3; b[o++] = 0;
     memset(b + o, 0, 24); memcpy(b + o, "Rotterdam", 9); o += 24; o += 2;
@@ -173,16 +174,36 @@ static size_t make_map(uint8_t *b, double lat, double lon)
     PUT((int32_t)lrint(lat * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4);
     PUT((int32_t)lrint((lat + dlat) * 1e6), 4); PUT((int32_t)lrint((lon + dlon) * 1e6), 4);
     PUT(-12, 2); PUT(6076, 2); memcpy(b + o, "06\0\0", 4); o += 4; memcpy(b + o, "24\0\0", 4); o += 4; PUT(1, 1); PUT(45, 1); PUT(0, 2);
+    memcpy(b + o, "HOME", 4); o += 4; PUT((int32_t)lrint(lat * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4);
+    memset(b + o, 0, 20); memcpy(b + o, "Home", 4); o += 20;
+    memcpy(b + o, "EHAM", 4); o += 4; PUT((int32_t)lrint((lat + 0.5) * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4);
+    memset(b + o, 'S', 20); o += 20;             /* a full name: cut to 19 */
     size_t tab = o;
-    o += 12;
-    size_t z0 = o;
-    b[o++] = 1 << 4 | 15; b[o++] = 0;          /* 16 px of 1 */
-    size_t z1 = o;
-    b[o++] = 2 << 4 | 3; b[o++] = 3 << 4 | 11; /* 4 px of 2, 12 px of 3 */
+    o += 4 * 5;
+    size_t z[5];
+    z[0] = o; b[o++] = 1 << 4 | 15; b[o++] = 0;  /* home, zoom 0: 16 px of 1 */
+    z[1] = o; b[o++] = 2 << 4 | 3; b[o++] = 3 << 4 | 11; /* zoom 1: 4 px of 2, 12 px of 3 */
+    z[2] = o; b[o++] = 5 << 4 | 15; b[o++] = 0;  /* EHAM, zoom 0: 16 px of 5 */
+    z[3] = o; b[o++] = 6 << 4 | 15; b[o++] = 0;  /* zoom 1: 16 px of 6 */
+    z[4] = o;
     size_t e = o;
-    o = tab; PUT(z0, 4); PUT(z1, 4); PUT(e, 4);
+    o = tab; for (int k = 0; k < 5; k++) PUT(z[k], 4);
     return e;
 #undef PUT
+}
+
+static void test_geo_inverse(void)
+{
+    geo_home_t h;
+    geo_home(&h, 51.8492, 4.2436);
+    static const double PTS[][2] = { { 51.8492, 4.2436 }, { 51.47, -0.4543 }, { 52.31, 4.76 }, { 50.9, 4.48 }, { 55.0, 9.0 } };
+    for (unsigned k = 0; k < sizeof PTS / sizeof PTS[0]; k++) {
+        float x, y;
+        double lat, lon;
+        geo_xy(&h, PTS[k][0], PTS[k][1], &x, &y);
+        geo_ll(&h, x, y, &lat, &lon);
+        NEAR(lat, PTS[k][0], 2e-5); NEAR(lon, PTS[k][1], 2e-5);
+    }
 }
 
 static void test_map_and_runways(void)
@@ -192,22 +213,30 @@ static void test_map_and_runways(void)
     size_t size = make_map(file, LAT, LON);
     rmap_t map;
     CHECK(rmap_load(&map, file, size));
-    CHECK(map.n_apt == 1 && map.n_rwy == 1 && map.n_zoom == 2 && map.size_px == 4);
+    CHECK(map.n_apt == 1 && map.n_rwy == 1 && map.n_zoom == 2 && map.size_px == 4 && map.n_centre == 2);
+    CHECK(!memcmp(map.centre[0].ident, "HOME", 4) && !strcmp(map.centre[0].name, "Home"));
+    CHECK(!memcmp(map.centre[1].ident, "EHAM", 4) && strlen(map.centre[1].name) == 19);
+    NEAR(map.centre[1].lat / 1e6, LAT + 0.5, 1e-6);
     CHECK(!memcmp(map.apt[0].ident, "EHRD", 4) && map.apt[0].elev_ft == -10 && map.rwy[0].length_ft == 6076);
     NEAR(rmap_zoom_nm(&map, 0), 2.5, 1e-6); NEAR(rmap_zoom_nm(&map, 4), 5.0, 1e-5);
     uint16_t pal[16], px[16];
     for (int i = 0; i < 16; i++) pal[i] = (uint16_t)(100 + i);
-    CHECK(rmap_water(&map, 0, pal, px, 0, 0));
+    CHECK(rmap_water(&map, 0, 0, pal, px, 0, 0));
     for (int i = 0; i < 16; i++) CHECK(px[i] == 101);
-    CHECK(rmap_water(&map, 1, pal, px, 0, 0));
+    CHECK(rmap_water(&map, 0, 1, pal, px, 0, 0));
     CHECK(px[0] == 102 && px[3] == 102 && px[4] == 103 && px[15] == 103);
-    CHECK(rmap_water(&map, 1, pal, px, 1, 1));         /* moved: right and down, pal[0] where it isn't */
+    CHECK(rmap_water(&map, 0, 1, pal, px, 1, 1));      /* moved: right and down, pal[0] where it isn't */
     CHECK(px[0] == 100 && px[3] == 100 && px[4] == 100 && px[5] == 102 && px[7] == 102 && px[9] == 103 && px[15] == 103);
-    CHECK(!rmap_water(&map, 2, pal, px, 0, 0));
-    file[4] = 1;
+    CHECK(rmap_water(&map, 1, 0, pal, px, 0, 0));      /* the other centre's own water */
+    CHECK(px[0] == 105 && px[15] == 105);
+    CHECK(rmap_water(&map, 1, 1, pal, px, 0, 0));
+    CHECK(px[0] == 106 && px[15] == 106);
+    CHECK(!rmap_water(&map, 0, 2, pal, px, 0, 0));
+    CHECK(!rmap_water(&map, 2, 0, pal, px, 0, 0));
+    file[4] = 2;                                       /* the format before centres */
     rmap_t bad;
     CHECK(!rmap_load(&bad, file, size));
-    file[4] = 2;
+    file[4] = 3;
     CHECK(!rmap_load(&bad, file, size - 1));
 
     /* runway 06 from home: landing at 060, the threshold at home; 24 lands at 240 */
@@ -240,6 +269,22 @@ static void test_map_and_runways(void)
     CHECK(dp->phase == RM_DEP && dp->rwy == 1);
     CHECK(rm_active(&m.end[0], now + 60000, true) && !rm_active(&m.end[0], now, false));
     CHECK(rm_active(&m.end[1], now, false) && !rm_active(&m.end[1], now + RM_ACTIVE_MS, false));
+
+    /* centred on EHAM, 30 NM north: positions, paths and runways around it, runway use kept */
+    float x0 = ar->x, y0 = ar->y, tx, ty;
+    CHECK(rm_trail(ar, 0, &tx, &ty));
+    rm_centre(&m, &map, map.centre[1].lat / 1e6, map.centre[1].lon / 1e6);
+    NEAR(ar->x, x0, 0.05); NEAR(ar->y, y0 - 30, 0.1);
+    float tx1, ty1;
+    CHECK(rm_trail(ar, 0, &tx1, &ty1));
+    NEAR(tx1, ar->x, 0.02); NEAR(ty1, ar->y, 0.02);
+    NEAR(m.end[0].ty, -30, 0.1); NEAR(m.end[0].hdg, 60, 0.6); NEAR(m.end[0].len_nm, 1.0, 0.01);
+    CHECK(m.n_end == 2 && rm_active(&m.end[0], now + 60000, true));
+    rm_centre(&m, &map, LAT, LON);                     /* and back: as it was */
+    NEAR(ar->x, x0, 0.002); NEAR(ar->y, y0, 0.002);
+    CHECK(rm_trail(ar, 0, &tx1, &ty1));
+    NEAR(tx1, tx, 0.04); NEAR(ty1, ty, 0.04);
+    NEAR(m.end[0].hdg, 60, 0.2);
     rm_free(&m);
     rmap_free(&map);
 }
@@ -311,6 +356,7 @@ int main(void)
 {
     test_json();
     test_model();
+    test_geo_inverse();
     test_map_and_runways();
     test_gfx();
     printf("radar: %d checks, %d failed\n", s_checks, s_failed);

@@ -1,6 +1,7 @@
-/* radar_map.h — radar_map.bin (tools/make_radar_map.py): airports, runways and each zoom level's
- * prebaked water. The airports and runways are copied out into PSRAM when the radar opens; the
- * water is unpacked straight from flash into the background when the zoom changes. */
+/* radar_map.h — radar_map.bin (tools/make_radar_map.py): airports, runways, the centres the scope
+ * can be put on (home first, then airports) and, for each centre, each zoom level's prebaked water.
+ * The airports, runways and centres are copied out into PSRAM when the radar opens; the water is
+ * unpacked straight from flash into the background when the zoom or the centre changes. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,22 +26,30 @@ typedef struct {
     uint16_t pad;
 } rmap_rwy_t;
 
+typedef struct {
+    char ident[4];                 /* "HOME" for the first; not 0-terminated */
+    int32_t lat, lon;              /* microdegrees: where its water was baked around */
+    char name[20];                 /* 0-terminated unless full */
+} rmap_centre_t;
+
 enum { RMAP_LARGE, RMAP_MEDIUM, RMAP_SMALL };
 
 typedef struct {
     const uint8_t *file;
     size_t size;
-    int n_apt, n_rwy, n_zoom, size_px, per_double, radius_nm;
-    double lat, lon;               /* the centre the water was baked for */
+    int n_apt, n_rwy, n_zoom, size_px, per_double, radius_nm, n_centre;
+    double lat, lon;               /* home, the first centre, as baked */
     float zoom_min_nm;
     rmap_apt_t *apt;               /* RADAR_CALLOC copies */
     rmap_rwy_t *rwy;
+    rmap_centre_t *centre;
 } rmap_t;
 
 bool  rmap_load(rmap_t *m, const uint8_t *file, size_t size);   /* false: not a map, or no memory */
 void  rmap_free(rmap_t *m);
 float rmap_zoom_nm(const rmap_t *m, int zoom);   /* centre to edge of the screen */
 
-/* zoom's water into dst (size_px x size_px, row by row): each pixel pal[index], the picture moved
- * by dx, dy pixels (a home away from the centre it was baked for); what it doesn't cover pal[0] */
-bool  rmap_water(const rmap_t *m, int zoom, const uint16_t pal[16], uint16_t *dst, int dx, int dy);
+/* the water around centre at zoom into dst (size_px x size_px, row by row): each pixel pal[index],
+ * the picture moved by dx, dy pixels (a home away from where it was baked); what it doesn't cover
+ * pal[0] */
+bool  rmap_water(const rmap_t *m, int centre, int zoom, const uint16_t pal[16], uint16_t *dst, int dx, int dy);

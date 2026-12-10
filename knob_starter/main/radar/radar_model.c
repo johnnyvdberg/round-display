@@ -29,17 +29,11 @@ int rm_find(const rm_t *m, uint32_t hex)
     }
 }
 
-bool rm_init(rm_t *m, const rmap_t *map, double lat, double lon)
+/* the runway ends around m->home. Built in the same order every time (whatever the centre), so
+ * a new centre keeps when each was last used. */
+static void ends(rm_t *m, const rmap_t *map)
 {
-    memset(m, 0, sizeof *m);
-    geo_home(&m->home, lat, lon);
-    m->ac = RADAR_CALLOC(RM_MAX, sizeof *m->ac);
-    m->hash = RADAR_CALLOC(HASH, sizeof *m->hash);
-    m->end = RADAR_CALLOC(map && map->n_rwy ? 2 * map->n_rwy : 1, sizeof *m->end);
-    if (!m->ac || !m->hash || !m->end) {
-        rm_free(m);
-        return false;
-    }
+    int n = 0;
     for (int a = 0; map && a < map->n_apt; a++) {
         const rmap_apt_t *ap = &map->apt[a];
         for (int k = 0; k < ap->n_rwy; k++) {
@@ -48,9 +42,9 @@ bool rm_init(rm_t *m, const rmap_t *map, double lat, double lon)
             geo_xy(&m->home, r->le_lat / 1e6, r->le_lon / 1e6, &lx, &ly);
             geo_xy(&m->home, r->he_lat / 1e6, r->he_lon / 1e6, &hx, &hy);
             float len = hypotf(hx - lx, hy - ly);
-            if (len < 0.05f) continue;
+            if (len < 1e-4f) continue;           /* both ends in one place: no runway (any centre) */
             for (int side = 0; side < 2; side++) {
-                rm_end_t *e = &m->end[m->n_end++];
+                rm_end_t *e = &m->end[n++];
                 float s = side ? -1.0f : 1.0f;
                 e->tx = side ? hx : lx;
                 e->ty = side ? hy : ly;
@@ -66,7 +60,47 @@ bool rm_init(rm_t *m, const rmap_t *map, double lat, double lon)
             }
         }
     }
+    m->n_end = n;
+}
+
+bool rm_init(rm_t *m, const rmap_t *map, double lat, double lon)
+{
+    memset(m, 0, sizeof *m);
+    geo_home(&m->home, lat, lon);
+    m->ac = RADAR_CALLOC(RM_MAX, sizeof *m->ac);
+    m->hash = RADAR_CALLOC(HASH, sizeof *m->hash);
+    m->end = RADAR_CALLOC(map && map->n_rwy ? 2 * map->n_rwy : 1, sizeof *m->end);
+    if (!m->ac || !m->hash || !m->end) {
+        rm_free(m);
+        return false;
+    }
+    ends(m, map);
     return true;
+}
+
+void rm_centre(rm_t *m, const rmap_t *map, double lat, double lon)
+{
+    geo_home_t old = m->home;
+    geo_home(&m->home, lat, lon);
+    const float lim = 32767 / RM_TRAIL_UNIT;
+    for (int i = 0; i < m->n; i++) {
+        rm_ac_t *a = &m->ac[i];
+        geo_xy(&m->home, a->d.lat, a->d.lon, &a->x, &a->y);
+        a->ex = a->ey = 0;                        /* nothing to ease: it is where its fix says */
+        for (int k = 0; k < a->trail_n; k++) {
+            rm_pt_t *p = &a->trail[(a->trail_head + RM_TRAIL - 1 - k) % RM_TRAIL];
+            double plat, plon;
+            float x, y;
+            geo_ll(&old, p->x / RM_TRAIL_UNIT, p->y / RM_TRAIL_UNIT, &plat, &plon);
+            geo_xy(&m->home, plat, plon, &x, &y);
+            if (fabsf(x) > lim || fabsf(y) > lim) {   /* out of reach from here: the path ends */
+                a->trail_n = (uint8_t)k;
+                break;
+            }
+            *p = (rm_pt_t){ (int16_t)lrintf(x * RM_TRAIL_UNIT), (int16_t)lrintf(y * RM_TRAIL_UNIT) };
+        }
+    }
+    ends(m, map);
 }
 
 void rm_free(rm_t *m)

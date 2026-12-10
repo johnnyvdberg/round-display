@@ -27,7 +27,7 @@ typedef struct { int16_t x, y; } rm_pt_t;
 
 typedef struct {
     rj_ac_t d;                    /* the last report (d.lat, d.lon: the last fix) */
-    float x, y;                   /* the fix, NM from home */
+    float x, y;                   /* the fix, NM from the centre (home.lat, home.lon) */
     float rate;                   /* turn, deg/s: track_rate, or from the last two tracks */
     uint32_t fix_ms;              /* when the fix was (device time) */
     uint32_t heard_ms;            /* when it was last in a poll */
@@ -45,7 +45,7 @@ typedef struct {
 } rm_ac_t;
 
 typedef struct {                  /* a runway end: where aircraft land on it */
-    float tx, ty;                 /* threshold, NM from home */
+    float tx, ty;                 /* threshold, NM from the centre */
     float ux, uy;                 /* unit vector along the runway, the way they land */
     float hdg, len_nm;
     int16_t elev_ft, apt, rwy;    /* rmap_t.apt, .rwy */
@@ -54,7 +54,7 @@ typedef struct {                  /* a runway end: where aircraft land on it */
 } rm_end_t;
 
 typedef struct {
-    geo_home_t home;
+    geo_home_t home;              /* the centre: home, or the airport the scope is on */
     rm_ac_t *ac;                  /* n of them, in no order */
     int n;
     uint16_t *hash;               /* hex -> index + 1 */
@@ -64,6 +64,9 @@ typedef struct {
 } rm_t;
 
 bool rm_init(rm_t *m, const rmap_t *map, double lat, double lon);
+/* centre the model on lat, lon (home or an airport): every position, path and runway end projected
+ * around it, nothing else lost */
+void rm_centre(rm_t *m, const rmap_t *map, double lat, double lon);
 void rm_free(rm_t *m);
 void rm_add(rm_t *m, const rj_ac_t *a, uint32_t now_ms);   /* one aircraft of a poll ... */
 void rm_poll_done(rm_t *m, uint32_t now_ms);               /* ... then this once */

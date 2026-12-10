@@ -1,6 +1,7 @@
 /* radar_ui.h — the radar's screens: loading, the scope (water, rings, runways, approaches and
- * paths in a background picture, the aircraft drawn over it), an aircraft's card and details, and
- * the layer menu. Every call with the display lock held. */
+ * paths in a background picture, the aircraft drawn over it), an aircraft's card and details, the
+ * layer menu, and the list of centres (home, or an airport the map was baked for). Every call with
+ * the display lock held. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -13,14 +14,16 @@ enum { RADAR_WAIT, RADAR_BUSY, RADAR_OK, RADAR_FAILED };
 typedef struct {
     void (*exit)(void);           /* Exit in the layer menu */
     void (*zoomed)(float range_nm);   /* the zoom changed: the next poll can ask for that much */
+    void (*centred)(int centre);      /* a new centre (rmap_t.centre): put the model on it */
 } radar_ui_cb_t;
 
 void radar_ui_loading(const radar_ui_cb_t *cb);                  /* the loading screen */
 void radar_ui_row(int row, int state, const char *text);         /* one of its rows */
-/* the scope, once map and model are loaded (it stays on the loading screen until the first poll) */
-bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom);
+/* the scope, once map and model are loaded (it stays on the loading screen until the first poll);
+ * the model is centred on map centre `centre` already, and home is at lat, lon */
+bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double lat, double lon);
 void radar_ui_close(void);
-void radar_ui_knob(int delta);                                   /* zoom */
+bool radar_ui_knob(int delta);              /* zoom, or the list of centres when it is open: moved */
 void radar_ui_polled(bool ok, const char *why);                  /* after a poll went into the model */
 float radar_ui_range(void);                                       /* NM, centre to edge */
 int  radar_ui_zoom(void);

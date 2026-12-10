@@ -206,9 +206,10 @@ Assistant (the radar doesn't use it), no Home Assistant screens. Its map, aircra
 allocated in PSRAM when it opens and are gone when it exits; it fetches nothing in the background,
 and nothing at all while the screen is off. A crash in the radar boots back into normal mode.
 
-- **Scope:** centred on home, north up, at true range and bearing (azimuthal equidistant). Water
-  is tinted, with the coast drawn along it; range rings and a compass round the edge. The range is
-  at the top, the aircraft count and the age of the last answer at the bottom.
+- **Scope:** centred on home or an airport, north up, at true range and bearing from the centre
+  (azimuthal equidistant). Water is tinted, with the coast drawn along it; range rings and a
+  compass round the edge. The range is at the top (with the airport's code when centred on one),
+  the aircraft count and the age of the last answer at the bottom.
 - **Turn:** zoom, 2.5 to 160 NM from the centre to the edge, four detents a doubling. The range
   shows big for a moment.
 - **Aircraft:** symbols for light aircraft (and gliders, balloons, drones), airliners, heavies and
@@ -225,7 +226,14 @@ and nothing at all while the screen is off. A crash in the radar boots back into
   **Tap:** back. **Tap elsewhere:** the card goes.
 - **Long press:** the layer menu round the edge: Airports (runways and names), Approaches (the
   runways in use, a 10 NM line out along the final approach), Paths (every aircraft's last
-  8 minutes), Vectors (where each will be in a minute), Labels; Exit at the bottom.
+  8 minutes), Vectors (where each will be in a minute), Labels; Exit at the bottom. In the middle,
+  the centre: tap it for the list.
+- **Centre:** home, Rotterdam The Hague, Schiphol, Antwerp, Eindhoven, Brussels, Ostend-Bruges, or
+  London Heathrow, Gatwick, Stansted, Luton, City and Southend. Turn the knob through the list,
+  tap **Show**. The scope, the feed's area and the water move there (each centre has its own baked
+  water, so north stays up and ranges stay true); aircraft, their paths and the runways in use
+  carry over. Home stays a dot where it is, and "from you" stays from home. The knob remembers the
+  centre for next time.
 - **Movement** between answers is dead reckoning: along the aircraft's turn at its reported turn
   rate (or the one from its last two tracks), at its ground speed. A new position isn't jumped
   to: the difference fades out over about a second.
@@ -240,7 +248,7 @@ and nothing at all while the screen is off. A crash in the radar boots back into
   no key. The radar joins the saved Wi-Fi network itself (set it up on the setup screen first).
 - **Memory:** in PSRAM: the background picture (360 x 360 RGB565, 253 KB), up to 600 aircraft with
   their paths (~330 KB), the answer (up to 1.5 MB, usually 100-400 KB), the 144 pre-rotated
-  symbols, the airport and runway tables, the fetch task's stack and mbedTLS's buffers
+  symbols, the airport, runway and centre tables, the fetch task's stack and mbedTLS's buffers
   (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`; nothing else uses TLS). Internal RAM keeps what the
   screen needs fast: LVGL's draw buffers.
 - **Drawing:** the background (water, rings, compass, runways, approaches, paths, history dots)
@@ -249,17 +257,21 @@ and nothing at all while the screen is off. A crash in the radar boots back into
   moved a whole pixel or turned to the next of 36 pre-rotated symbols, so a frame redraws a few
   small areas, not the scope.
 
-**The map** (`main/radar/radar_map.bin`, ~250 KB in flash) is made by `tools/make_radar_map.py`
-for one centre, Abbenbroek by default: airports and runways from OurAirports (public domain), and
-the water (sea, rivers, lakes, docks) from [OpenFreeMap](https://openfreemap.org/)'s vector tiles
-of OpenStreetMap. Each zoom level takes the tiles of the matching tile zoom, so its water is
-already simplified for its scale; the whole bake fetches about 90 tiles and takes under a minute.
-The water isn't drawn on the knob: each of the 25 zoom levels is a picture baked by the tool,
-generalized for its scale (specks of water and land under 12 pixels left out, strips of land and
-channels under a pixel wide closed or dropped, so the delta stays legible), with 4 shades of water
-and of coast, run-length coded. On the knob a zoom unpacks one into the background. For another
-home, run the tool with `--lat` and `--lon` (`--preview DIR` writes each level as a PNG) and build
-again; a centre away from the map's moves the water with it, and far away there is none.
+**The map** (`main/radar/radar_map.bin`, ~1.5 MB in flash) is made by `tools/make_radar_map.py`
+for home, Abbenbroek by default, and the airports in `--centres` (the list above): airports and
+runways from OurAirports (public domain), large and medium ones within 175 NM of any centre and
+small fields near home or within 60 NM of an airport centre; and the water (sea, rivers, lakes,
+docks) from [OpenFreeMap](https://openfreemap.org/)'s vector tiles of OpenStreetMap. Each zoom
+level takes the tiles of the matching tile zoom, so its water is already simplified for its
+scale; the bake fetches about 500 tiles (kept for the next run) and takes a few minutes. The water
+isn't drawn on the knob: for each centre, each of the 25 zoom levels is a picture baked by the
+tool in that centre's own projection, generalized for its scale (specks of water and land under 12
+pixels left out, strips of land and channels under a pixel wide closed or dropped, so the delta
+stays legible), with 4 shades of water and of coast, run-length coded (about 130 KB a centre). On
+the knob a zoom or a new centre unpacks one into the background. For another home or other
+airports, run the tool with `--lat` and `--lon` and `--centres EHAM,EGLL=Heathrow,...`
+(`--preview DIR` writes every level as a PNG) and build again; a home away from the map's moves
+the water with it, and far away there is none.
 
 Map data © [OpenMapTiles](https://openmaptiles.org/) ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), served by

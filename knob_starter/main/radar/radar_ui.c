@@ -56,6 +56,7 @@ LV_FONT_DECLARE(icons_26)
 #define ICON_VECTOR  "\xEE\x95\x9D"   /* U+E55D navigation */
 #define ICON_LABEL   "\xEE\xA2\x92"   /* U+E892 */
 #define ICON_EXIT    "\xEE\xA6\xBA"   /* U+E9BA logout */
+#define ICON_CENTRE  "\xEE\x95\x9C"   /* U+E55C my_location */
 #define UP   "\xE2\x86\x91"
 #define DOWN "\xE2\x86\x93"
 
@@ -69,13 +70,16 @@ static lv_obj_t *s_scr, *s_load, *s_row_dot[RADAR_ROWS], *s_row_txt[RADAR_ROWS];
 static lv_obj_t *s_bg, *s_fg, *s_range, *s_status, *s_flash, *s_flash_n;
 static lv_obj_t *s_card, *s_card_cs, *s_card_sub, *s_card_v[3], *s_card_c[3];
 static lv_obj_t *s_det, *s_det_cs, *s_det_sub, *s_det_c[10], *s_det_v[10];
-static lv_obj_t *s_menu, *s_menu_btn[L_N];
+static lv_obj_t *s_menu, *s_menu_btn[L_N], *s_menu_ctr;
+static lv_obj_t *s_pick, *s_roller;   /* the list of centres */
+static int s_centre;                  /* rmap_t.centre the scope is on, 0 home */
+static geo_home_t s_me;               /* home: its dot, and FROM YOU */
 static lv_timer_t *s_tick;
 static uint16_t *s_px;                /* the background */
 static lv_image_dsc_t s_bg_dsc;
 static lv_image_dsc_t *s_spr;         /* [kind * ROTS + rot] */
 static uint8_t *s_spr_px;
-static float *s_apt_xy;               /* NM from home, 2 an airport */
+static float *s_apt_xy;               /* NM from the centre, 2 an airport */
 static int16_t *s_order;              /* declutter scratch */
 static int s_zoom, s_wdx, s_wdy;
 static float s_ppn;                   /* px a NM */
@@ -84,6 +88,7 @@ static bool s_card_top;
 static char s_why[48];
 
 static void status_update(void);
+static void set_zoom(int z);
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static float sx(float x) { return C + x * s_ppn; }
 static float sy(float y) { return C - y * s_ppn; }
@@ -327,7 +332,7 @@ static void bg_draw(void)
     uint16_t pal[16];
     for (int i = 0; i < 16; i++)                   /* the bake: water cover * 4 + coast */
         pal[i] = gfx_565s(gfx_mix(gfx_mix(C_LAND, C_WATER, (i / 4) * 255 / 3), C_COAST, (i % 4) * 255 / 3));
-    if (!rmap_water(s_map, s_zoom, pal, s_px, s_wdx, s_wdy))
+    if (!rmap_water(s_map, s_centre, s_zoom, pal, s_px, s_wdx, s_wdy))
         for (int i = 0; i < S * S; i++) s_px[i] = pal[0];
     /* range rings, a nice step at least 50 px apart */
     static const float STEP[] = { 0.5f, 1, 2, 5, 10, 20, 25, 50, 100 };
@@ -344,7 +349,9 @@ static void bg_draw(void)
     if (s_layer[L_APPROACHES]) approaches(&g, now);
     if (s_layer[L_AIRPORTS]) runways(&g);
     paths(&g);
-    gfx_dot(&g, C, C, 1.6f, C_ACCENT, 255);       /* home */
+    float hx, hy;                                  /* home: the centre, unless on an airport */
+    geo_xy(&s_m->home, s_me.lat, s_me.lon, &hx, &hy);
+    if (hypotf(sx(hx) - C, sy(hy) - C) < C - 6) gfx_dot(&g, sx(hx), sy(hy), 1.6f, C_ACCENT, 255);
     /* LV_CACHE_DEF_SIZE is 0: the buffer is drawn straight from s_bg_dsc, no cache to drop */
     lv_obj_invalidate(s_bg);
 }
@@ -444,7 +451,10 @@ static void fmt_alt(const rm_ac_t *a, char *buf, size_t n)
 static void fmt_from_you(const rm_ac_t *a, char *buf, size_t n, bool bearing)
 {
     float x, y, t;
+    double lat, lon;
     rm_pos(a, now_ms(), &x, &y, &t);
+    geo_ll(&s_m->home, x, y, &lat, &lon);          /* the centre's NM, then home's */
+    geo_xy(&s_me, lat, lon, &x, &y);
     float d = hypotf(x, y), b = fmodf(atan2f(x, y) / (float)GEO_RAD + 360, 360);
     if (bearing) snprintf(buf, n, d < 10 ? "%.1f NM %03.0f\xC2\xB0" : "%.0f NM %03.0f\xC2\xB0", d, b);
     else snprintf(buf, n, d < 10 ? "%.1f" : "%.0f", d);
@@ -608,6 +618,93 @@ static lv_obj_t *menu_button(lv_obj_t *parent, const char *icon, const char *nam
     return b;
 }
 
+/* ------------------------------------------------------------- centres ---- */
+static void apt_xy(void)
+{
+    for (int i = 0; i < s_map->n_apt; i++)
+        geo_xy(&s_m->home, s_map->apt[i].lat / 1e6, s_map->apt[i].lon / 1e6, &s_apt_xy[2 * i], &s_apt_xy[2 * i + 1]);
+}
+
+static void centre_name(void)
+{
+    lv_label_set_text(lv_obj_get_child(s_menu_ctr, 1), s_map->centre[s_centre].name);
+}
+
+static void pick_close_cb(lv_event_t *e) { lv_obj_set_hidden(s_pick, true); }
+
+static void pick_go_cb(lv_event_t *e)
+{
+    int k = (int)lv_roller_get_selected(s_roller);
+    lv_obj_set_hidden(s_pick, true);
+    lv_obj_set_hidden(s_menu, true);
+    if (k == s_centre || k < 0 || k >= s_map->n_centre) return;
+    if (s_cb && s_cb->centred) s_cb->centred(k);   /* the model, around the new centre */
+    s_centre = k;
+    apt_xy();
+    for (int i = 0; i < s_m->n; i++) s_m->ac[i].ui_x = HIDDEN;   /* placed afresh */
+    centre_name();
+    set_zoom(s_zoom);                              /* its water, the label, the feed's area */
+    redraw_all();
+    lv_obj_invalidate(s_fg);
+}
+
+static void menu_centre_cb(lv_event_t *e)
+{
+    lv_roller_set_selected(s_roller, (uint32_t)s_centre, LV_ANIM_OFF);
+    lv_obj_set_hidden(s_pick, false);
+}
+
+static void pick_build(void)
+{
+    s_pick = lv_obj_create(s_scr);
+    plain(s_pick);
+    lv_obj_set_size(s_pick, S, S);
+    lv_obj_set_style_bg_color(s_pick, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_pick, 240, 0);
+    lv_obj_set_clickable(s_pick, true);
+    lv_obj_add_event_cb(s_pick, pick_close_cb, LV_EVENT_CLICKED, NULL);   /* anywhere else: back */
+    lv_obj_t *t = text(s_pick, &jost_16, C_MUTED);
+    lv_label_set_text(t, "Centre on");
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 44);
+    size_t n = 1;
+    for (int k = 0; k < s_map->n_centre; k++) n += strlen(s_map->centre[k].name) + 1;
+    char *opts = RADAR_CALLOC(n, 1);
+    if (opts) {
+        for (int k = 0; k < s_map->n_centre; k++) {
+            strcat(opts, s_map->centre[k].name);
+            if (k < s_map->n_centre - 1) strcat(opts, "\n");
+        }
+    }
+    s_roller = lv_roller_create(s_pick);
+    lv_roller_set_options(s_roller, opts ? opts : "Home", LV_ROLLER_MODE_NORMAL);   /* copied */
+    RADAR_FREE(opts);
+    lv_roller_set_visible_row_count(s_roller, 5);
+    lv_obj_set_width(s_roller, 260);
+    lv_obj_set_style_text_font(s_roller, &jost_16, 0);
+    lv_obj_set_style_text_color(s_roller, COL(C_MUTED), 0);
+    lv_obj_set_style_text_align(s_roller, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(s_roller, 14, 0);
+    lv_obj_set_style_bg_opa(s_roller, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_roller, 0, 0);
+    lv_obj_set_style_text_font(s_roller, &jost_20, LV_PART_SELECTED);
+    lv_obj_set_style_text_color(s_roller, COL(C_ACCENT), LV_PART_SELECTED);
+    lv_obj_set_style_bg_opa(s_roller, LV_OPA_TRANSP, LV_PART_SELECTED);
+    lv_obj_align(s_roller, LV_ALIGN_CENTER, 0, -6);
+    lv_obj_t *go = lv_obj_create(s_pick);
+    plain(go);
+    lv_obj_set_size(go, 120, 44);
+    lv_obj_set_style_radius(go, 22, 0);
+    lv_obj_set_style_bg_color(go, lv_color_hex(0x214B48), 0);
+    lv_obj_set_style_bg_opa(go, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(go, true);
+    lv_obj_align(go, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_obj_t *gl = text(go, &jost_16, C_TEXT);
+    lv_label_set_text(gl, "Show");
+    lv_obj_center(gl);
+    lv_obj_add_event_cb(go, pick_go_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_hidden(s_pick, true);
+}
+
 static void menu_build(void)
 {
     s_menu = lv_obj_create(s_scr);
@@ -625,7 +722,11 @@ static void menu_build(void)
     lv_obj_add_event_cb(x, menu_exit_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *c = text(s_menu, &jost_16, C_TEXT);
     lv_label_set_text(c, "Layers");
-    lv_obj_center(c);
+    lv_obj_align(c, LV_ALIGN_CENTER, 0, -46);
+    s_menu_ctr = menu_button(s_menu, ICON_CENTRE, "", 120, 148, 120);      /* the centre: the list */
+    lv_obj_set_style_text_color(s_menu_ctr, COL(C_ACCENT), 0);
+    lv_obj_add_event_cb(s_menu_ctr, menu_centre_cb, LV_EVENT_CLICKED, NULL);
+    centre_name();
     lv_obj_add_event_cb(s_menu, menu_close_cb, LV_EVENT_CLICKED, NULL);   /* anywhere else */
     menu_paint();
     lv_obj_set_hidden(s_menu, true);
@@ -740,20 +841,24 @@ static void set_zoom(int z)
     float range = rmap_zoom_nm(s_map, z);
     s_ppn = C / range;
     float bx, by;                                    /* where the water was baked from */
-    geo_xy(&s_m->home, s_map->lat, s_map->lon, &bx, &by);
+    const rmap_centre_t *ct = &s_map->centre[s_centre];
+    geo_xy(&s_m->home, ct->lat / 1e6, ct->lon / 1e6, &bx, &by);
     s_wdx = (int)lroundf(bx * s_ppn);
     s_wdy = (int)lroundf(-by * s_ppn);
     char buf[16];
     range_text(range, buf, sizeof buf);
-    lv_label_set_text_fmt(s_range, "%s NM", buf);
+    if (s_centre) lv_label_set_text_fmt(s_range, "%.4s \xC2\xB7 %s NM", ct->ident, buf);
+    else lv_label_set_text_fmt(s_range, "%s NM", buf);
     lv_label_set_text(s_flash_n, buf);
     if (s_cb && s_cb->zoomed) s_cb->zoomed(range);
 }
 
-bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom)
+bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double lat, double lon)
 {
     s_map = map;
     s_m = model;
+    s_centre = centre >= 0 && centre < map->n_centre ? centre : 0;
+    geo_home(&s_me, lat, lon);
     s_px = RADAR_CALLOC(S * S, sizeof *s_px);
     s_spr = RADAR_CALLOC(GFX_KINDS * ROTS, sizeof *s_spr);
     s_spr_px = RADAR_CALLOC(GFX_KINDS * ROTS, GFX_SPRITE * GFX_SPRITE);
@@ -774,8 +879,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom)
         d->data_size = GFX_SPRITE * GFX_SPRITE;
         d->data = px;
     }
-    for (int i = 0; i < map->n_apt; i++)
-        geo_xy(&model->home, map->apt[i].lat / 1e6, map->apt[i].lon / 1e6, &s_apt_xy[2 * i], &s_apt_xy[2 * i + 1]);
+    apt_xy();
     s_bg_dsc = (lv_image_dsc_t){ 0 };
     s_bg_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     s_bg_dsc.header.cf = LV_COLOR_FORMAT_RGB565_SWAPPED;
@@ -873,6 +977,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom)
     lv_obj_set_hidden(s_det, true);
 
     menu_build();
+    pick_build();
     if (s_load) lv_obj_move_foreground(s_load);
     set_zoom(zoom);
     redraw_all();
@@ -897,17 +1002,25 @@ void radar_ui_close(void)
     s_bg = s_fg = NULL;
 }
 
-void radar_ui_knob(int delta)
+bool radar_ui_knob(int delta)
 {
-    if (!s_fg) return;
+    if (!s_fg) return false;
+    if (!lv_obj_is_hidden(s_pick)) {                   /* the list: clockwise goes down it */
+        int n = s_map->n_centre, k = (int)lv_roller_get_selected(s_roller) + delta;
+        k = k < 0 ? 0 : k > n - 1 ? n - 1 : k;
+        if (k == (int)lv_roller_get_selected(s_roller)) return false;
+        lv_roller_set_selected(s_roller, (uint32_t)k, LV_ANIM_ON);
+        return true;
+    }
     int z = s_zoom - delta;                            /* clockwise: in */
     if (z < 0) z = 0;
     if (z > s_map->n_zoom - 1) z = s_map->n_zoom - 1;
-    if (z == s_zoom) return;
+    if (z == s_zoom) return false;
     set_zoom(z);
     redraw_all();
     lv_obj_set_hidden(s_flash, false);
     s_flash_until = now_ms() + FLASH_MS;
+    return true;
 }
 
 static void status_update(void)

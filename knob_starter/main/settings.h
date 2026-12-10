@@ -17,6 +17,7 @@ typedef struct {
     int32_t  home_lat, home_lon;     /* microdegrees */
     bool     ha_home;
     int32_t  ha_lat, ha_lon;
+    char     radar_centre[5];  /* the airport the radar was last centred on ("" home) */
 } settings_t;
 
 enum {
@@ -35,3 +36,4 @@ void       settings_request(uint32_t req);       /* SET_REQ_* */
 uint32_t   settings_take_changes(void);          /* and clears them */
 void       settings_ha_home(double lat, double lon);   /* saved when it moved (~10 m) */
 bool       settings_radar_home(double *lat, double *lon);   /* false: no home known */
+void       settings_radar_centre(const char *ident);        /* saved when it changed; "" home */

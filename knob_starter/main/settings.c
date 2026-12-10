@@ -1,5 +1,6 @@
 #include "settings.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -37,6 +38,8 @@ void settings_load(void)
         s_set.ha_lat = a;
         s_set.ha_lon = b;
     }
+    n = sizeof s_set.radar_centre;
+    if (nvs_get_str(h, "rad_ctr", s_set.radar_centre, &n) != ESP_OK) s_set.radar_centre[0] = 0;
     nvs_close(h);
 }
 
@@ -69,6 +72,8 @@ void settings_put(const settings_t *in)
         nvs_set_u8(h, "home_set", s.home_set);
         nvs_set_i32(h, "home_lat", s.home_lat);
         nvs_set_i32(h, "home_lon", s.home_lon);
+        s.radar_centre[sizeof s.radar_centre - 1] = 0;
+        nvs_set_str(h, "rad_ctr", s.radar_centre);
         if (s.ha_home) {
             nvs_set_i32(h, "ha_lat", s.ha_lat);
             nvs_set_i32(h, "ha_lon", s.ha_lon);
@@ -113,4 +118,12 @@ bool settings_radar_home(double *lat, double *lon)
     *lat = (s.home_set ? s.home_lat : s.ha_lat) / 1e6;
     *lon = (s.home_set ? s.home_lon : s.ha_lon) / 1e6;
     return true;
+}
+
+void settings_radar_centre(const char *ident)
+{
+    settings_t s = settings_get();
+    if (!strncmp(s.radar_centre, ident, sizeof s.radar_centre - 1)) return;
+    snprintf(s.radar_centre, sizeof s.radar_centre, "%s", ident);
+    settings_put(&s);
 }
