@@ -9,4 +9,12 @@ menu "knob_starter"
             code into IRAM (main/lvgl_fast.lf, about 14 KB of internal RAM). Off: they run
             from flash through the instruction cache, and full-screen redraws get ~50% slower.
 
+    config KNOB_OTA_REPO
+        string "GitHub repository that updates come from (owner/name)"
+        default "johnnyvdberg/round-display"
+        help
+            Settings -> Update looks for the latest release of this repository: its asset
+            version.json names the version and the app image (knob_starter_app.bin) to install.
+            The repository must be public. A fork sets its own here.
+
 endmenu

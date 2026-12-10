@@ -6,6 +6,10 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# Updates over Wi-Fi (main/ota.c): a new version that crashes or resets before it has run for
+# a while is undone by the bootloader at the next start. main/CMakeLists.txt refuses to build
+# without it (an sdkconfig from before keeps it off: delete sdkconfig).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y

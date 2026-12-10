@@ -282,6 +282,10 @@ async function acquireAny(ctx) {
  * every app partition, each cut at its last non-0xFF 4 KB. A merged image fills the data
  * partitions (NVS, PHY calibration) with 0xFF; writing that would wipe the saved settings,
  * Wi-Fi and trusted proxies. Returns [[offsetHex, Buffer]] or null without a partition table.
+ *
+ * The OTA data partition (which app slot boots) is written whole, as the image has it (erased,
+ * in a build: boot the first slot, where the image's app is). Skipped, a knob that last booted
+ * its second slot after an update over Wi-Fi would go on booting that, not what was flashed.
  */
 export function appRegions(buf) {
   const pt = parsePartitionTable(buf);
@@ -296,7 +300,12 @@ export function appRegions(buf) {
     const part = trim(buf.subarray(e.offset, Math.min(buf.length, e.offset + e.size)));
     if (part.length) out.push([`0x${e.offset.toString(16)}`, part]);
   }
-  return out;
+  for (const e of pt.entries.filter((x) => x.type === 1 && x.subtype === 0)) {
+    const part = Buffer.alloc(e.size, 0xff);              // past the image's end: erased
+    if (e.offset < buf.length) buf.copy(part, 0, e.offset, Math.min(buf.length, e.offset + e.size));
+    out.push([`0x${e.offset.toString(16)}`, part]);
+  }
+  return out.sort((a, b) => parseInt(a[0], 16) - parseInt(b[0], 16));
 }
 
 export async function jobFlashImage(ctx, key, file, { erase = false, keepData = false } = {}) {

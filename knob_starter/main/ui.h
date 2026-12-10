@@ -35,6 +35,7 @@ typedef struct {
     bool (*toggle_haptics)(void);     /* settings button; returns the new state */
     bool (*haptics_on)(void);
     void (*on_welcome_done)(void);    /* the first-boot setup screen was closed */
+    void (*on_update)(void);          /* Settings -> Update: restart into the update screen */
 } ui_cb_t;
 
 void ui_create(const ui_cb_t *cb);
@@ -151,3 +152,11 @@ void ui_open_network(bool welcome);
  * Returns false, with the reason on the status line, if it cannot start (no SD card, or
  * BOARD_USB_DISK is 0). */
 bool ui_open_usb_drive(void);
+
+/* ------------------------------------------------------------- update ----
+ * The update mode's one screen (ota.c): a text, a progress bar (percent < 0: none) and up to
+ * two buttons. It runs without ui_create(). Display lock held; the callback runs in the LVGL
+ * task with it held. */
+typedef enum { UI_UPDATE_EXIT, UI_UPDATE_INSTALL } ui_update_button_t;
+void ui_update_open(void (*on_button)(ui_update_button_t b));
+void ui_update_show(const char *text, int percent, bool install, bool exit);

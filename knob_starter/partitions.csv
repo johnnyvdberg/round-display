@@ -1,4 +1,10 @@
 # Name,   Type, SubType, Offset,   Size
+# Two app slots for updates over Wi-Fi (main/ota.c): the knob runs one and writes the other.
+# NVS stays where it was, so settings survive the change from the single "factory" slot.
+# otadata (which slot boots) sits before the apps: a merged image (0x0 to the app's end) then
+# covers it, and flashing one resets it to the first slot, where that image's app is.
+# phy_init is gone: unused (CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is off).
 nvs,      data, nvs,     0x9000,   0x6000
-phy_init, data, phy,     0xf000,   0x1000
-factory,  app,  factory, 0x10000,  0xF00000
+otadata,  data, ota,     0xF000,   0x2000
+ota_0,    app,  ota_0,   0x20000,  0x7E0000
+ota_1,    app,  ota_1,   0x800000, 0x7E0000

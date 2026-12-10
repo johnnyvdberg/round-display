@@ -6,6 +6,7 @@
  *   Home Assistant  <->  ESPHome Bluetooth proxy  <->  link.c (BLE)  <->  app.c
  *   Wi-Fi only while the setup screen is open (netcfg.c, QR codes)
  *   Radar (radar/radar.h): a mode of its own, booted into from the menu: no Bluetooth then
+ *   Update (ota.h): a mode of its own too, from Settings: firmware from the GitHub releases
  *
  * The classic ESP32 co-processor is left alone (its Bluetooth speaker / BLE remote firmware
  * keeps running, the UART link pins 39/40 are reserved) unless BOARD_COPRO_EN_DRIVE holds it
@@ -34,6 +35,7 @@
 #include "power.h"
 #include "console.h"
 #include "radar/radar.h"
+#include "ota.h"
 #include "nvs_flash.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -41,6 +43,8 @@
 
 static const char *TAG = "app";
 static bool s_radar;                       /* booted into the radar: no link, no ui.c screens */
+static ota_boot_t s_ota;                   /* booted into update mode: no link, only its screen */
+#define S_MODE_OTHER (s_radar || s_ota)    /* not the knob's normal mode */
 
 /* ------------------------------------------------- app.c platform hooks ---- */
 uint32_t plat_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -84,6 +88,8 @@ static bool toggle_haptics(void)
 
 static bool haptics_on(void) { return haptic_enabled(); }
 
+static void update_request(void) { ota_request(false); }   /* restarts */
+
 static void welcome_done(void)
 {
     settings_t s = settings_get();
@@ -99,6 +105,7 @@ static const ui_cb_t s_ui_cb = {
     .toggle_haptics = toggle_haptics,
     .haptics_on = haptics_on,
     .on_welcome_done = welcome_done,
+    .on_update = update_request,
 };
 
 /* Settings changed on the setup page (or here): apply them in the app task. */
@@ -108,8 +115,8 @@ static void apply_settings(void)
     if (!c) return;
     settings_t s = settings_get();
     if (c & SET_CHG_HAPTICS) haptic_set_enabled(s.haptics);
-    if ((c & SET_CHG_NAME) && !s_radar) link_set_name(s.name);
-    if ((c & SET_REQ_FORGET) && !s_radar) link_forget();
+    if ((c & SET_CHG_NAME) && !S_MODE_OTHER) link_set_name(s.name);
+    if ((c & SET_REQ_FORGET) && !S_MODE_OTHER) link_forget();
     if (c & SET_REQ_REBOOT) {
         ESP_LOGI(TAG, "restart requested from the setup page");
         vTaskDelay(pdMS_TO_TICKS(300));        /* let the HTTP answer go out */
@@ -150,7 +157,7 @@ static void sleep_display(void)
     display_sleep();
     s_asleep_since_us = esp_timer_get_time();
     if (s_radar) radar_sleep();                /* its Wi-Fi off: nothing is fetched while dark */
-    else link_set_awake(false);
+    else if (!s_ota) link_set_awake(false);
     haptic_power(false);
     power_screen_off();
 }
@@ -160,9 +167,9 @@ static void wake_display(void)
     power_screen_on();
     haptic_power(true);
     if (s_radar) radar_wake();                 /* the scope as it was; it polls again */
-    else app_wake();                           /* the screen it showed, drawn again */
+    else if (!s_ota) app_wake();               /* the screen it showed, drawn again */
     display_wake();                            /* before the panel comes back on */
-    if (!s_radar) link_set_awake(true);
+    if (!S_MODE_OTHER) link_set_awake(true);
     s_asleep_since_us = 0;
 }
 
@@ -189,7 +196,7 @@ static void update_battery(void)
     if (b.low && !warned_low) {
         warned_low = true;
         haptic_play(HAPTIC_DOUBLE_CLICK);
-        if (!s_radar && display_lock(20)) { ui_set_status("battery low"); display_unlock(); }
+        if (!S_MODE_OTHER && display_lock(20)) { ui_set_status("battery low"); display_unlock(); }
     }
     if (!b.low) warned_low = false;
     if (b.critical && !display_is_asleep()) {
@@ -197,7 +204,7 @@ static void update_battery(void)
         sleep_display();
     }
 
-    if (s_radar || display_is_asleep() || now - last_ui_us < 5000000) return;
+    if (S_MODE_OTHER || display_is_asleep() || now - last_ui_us < 5000000) return;
     last_ui_us = now;
     if (display_lock(20)) { ui_set_battery(b.soc, b.ext, b.charging); display_unlock(); }
 }
@@ -207,7 +214,7 @@ static void app_task(void *arg)
     QueueHandle_t q = knob_queue();
     int64_t last_knob_us = esp_timer_get_time();
     int64_t ignore_turns_until_us = 0;
-    if (!s_radar) app_init();
+    if (!S_MODE_OTHER) app_init();
     for (;;) {
         knob_event_t ev;
         /* Awake: 10 ms while something moves on screen or waits to be sent, so it is smooth;
@@ -215,7 +222,7 @@ static void app_task(void *arg)
          * an occasional look at the battery and link is needed. Without the touch INT, touch
          * is polled every 100 ms as before. */
         bool asleep = display_is_asleep();
-        uint32_t wait_ms = !asleep ? (!s_radar && app_busy() ? 10 : 100)
+        uint32_t wait_ms = !asleep ? (!S_MODE_OTHER && app_busy() ? 10 : 100)
                          : power_touch_wake_armed() ? BOARD_SLEEP_POLL_MS : 100;
         bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
         bool user = got && ev.src != KNOB_SRC_POKE;          /* a turn, or a wake edge */
@@ -230,7 +237,8 @@ static void app_task(void *arg)
         update_battery();
         profile_service();                     /* BOARD_PROFILE: CSV to the SD card */
         apply_settings();
-        if (!s_radar) app_tick();              /* Home Assistant traffic, also while asleep */
+        ota_health_service();                  /* a new version that keeps running is kept */
+        if (!S_MODE_OTHER) app_tick();         /* Home Assistant traffic, also while asleep */
 
         if (display_is_asleep()) {
             /* Long idle: deep sleep (setting deep_h), not on USB, nothing being sent. */
@@ -258,8 +266,8 @@ static void app_task(void *arg)
         }
         if (got && ev.src == KNOB_SRC_TURN && esp_timer_get_time() >= ignore_turns_until_us) {
             last_knob_us = esp_timer_get_time();
-            if (!s_radar) app_knob(ev.delta, ev.dt_ms);
-            else plat_haptic(radar_knob(ev.delta) ? PLAT_TICK : PLAT_LIMIT);
+            if (s_radar) plat_haptic(radar_knob(ev.delta) ? PLAT_TICK : PLAT_LIMIT);
+            else if (!s_ota) app_knob(ev.delta, ev.dt_ms);   /* update mode: touch only */
         }
 #if BOARD_SHOW_FPS
         update_fps();
@@ -274,6 +282,7 @@ static void app_task(void *arg)
         net_info_t ni;
         netcfg_get(&ni);
         keep_on |= ni.state != NET_OFF;        /* the setup QR code stays up */
+        keep_on |= s_ota != OTA_BOOT_NONE;     /* the update's progress stays in sight */
         uint32_t knob_idle_ms = (uint32_t)((esp_timer_get_time() - last_knob_us) / 1000);
         uint32_t idle = knob_idle_ms < touch_idle_ms ? knob_idle_ms : touch_idle_ms;
         if (keep_on) idle = 0;
@@ -291,6 +300,8 @@ static void app_task(void *arg)
 void app_main(void)
 {
     s_radar = radar_boot_requested();          /* before anything: once, so a crash comes back */
+    s_ota = ota_boot_requested();
+    if (s_radar && s_ota) s_ota = OTA_BOOT_NONE;   /* both: can't be; the radar asked last */
     power_init();                              /* PM locks first: drivers below may take them */
 #if BOARD_CONSOLE
     /* First, while there is RAM: before the display, Bluetooth and the welcome screen's Wi-Fi. */
@@ -332,14 +343,18 @@ void app_main(void)
     settings_load();
     settings_t set = settings_get();
     haptic_set_enabled(set.haptics);
-    if (s_radar) {
+    if (!s_ota) ota_health_start();            /* a new version on trial: it has 30 s to prove itself */
+    if (s_ota) {
+        ESP_LOGI(TAG, "update mode");
+        ota_start(s_ota == OTA_BOOT_INSTALL);
+    } else if (s_radar) {
         ESP_LOGI(TAG, "radar mode");
         radar_start();
     } else if (link_start(set.name) != ESP_OK) {
         ESP_LOGW(TAG, "Bluetooth did not start");
     }
 
-    if (!s_radar && display_lock(-1)) {
+    if (!S_MODE_OTHER && display_lock(-1)) {
         ui_create(&s_ui_cb);
         if (!haptic_ready()) ui_set_status("no haptic driver");
         if (!set.onboarded) ui_open_network(true);   /* first boot: Wi-Fi setup QR code */

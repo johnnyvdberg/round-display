@@ -16,10 +16,11 @@ UI       := radar_ui_tests.c $(MAIN)/radar/radar_ui.c $(MAIN)/radar/radar_json.c
             $(MAIN)/radar/radar_map.c $(MAIN)/radar/radar_gfx.c
 LV_FLAGS := -DLV_CONF_INCLUDE_SIMPLE -Iui -I$(LVGL_DIR)
 
-test: build/tests build/radar_tests build/battsim
+test: build/tests build/radar_tests build/battsim build/ota_tests
 	./build/tests
 	./build/radar_tests
 	./build/battsim
+	./build/ota_tests
 
 sim: build/battsim
 	./build/battsim -v
@@ -31,6 +32,10 @@ build/battsim: battsim.c $(MAIN)/batt_est.c $(MAIN)/batt_est.h $(MAIN)/battery_c
 build/tests: $(SRCS) $(wildcard *.h $(MAIN)/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SRCS) -o $@
+
+build/ota_tests: ota_tests.c $(MAIN)/ota_ver.c $(MAIN)/ota_ver.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) ota_tests.c $(MAIN)/ota_ver.c -o $@
 
 build/radar_tests: $(RADAR) $(wildcard $(MAIN)/radar/*.h)
 	@mkdir -p build

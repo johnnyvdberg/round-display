@@ -456,12 +456,36 @@ test('monitor --log saves the serial output', () => {
 test('app flash writes code only: bootloader + table and app partitions, never NVS', () => {
   const b = backupImage('s3');
   const r = appRegions(b);
-  assert.deepEqual(r.map(([o]) => o), ['0x0', '0x10000']);           // app1 is empty: skipped
+  assert.deepEqual(r.map(([o]) => o), ['0x0', '0xe000', '0x10000']);  // app1 is empty: skipped
   assert.equal(r[0][1].length, 0x9000);                                // stops where NVS starts
-  assert.equal(r[1][1].length % 4096, 0);
-  assert.ok(r[1][1].length < 0x100000, 'trailing 0xFF cut off');
+  assert.equal(r[1][1].length, 0x2000, 'otadata whole');
+  assert.ok(r[1][1].every((x) => x === 0xff), 'otadata erased: boot the first slot');
+  assert.equal(r[2][1].length % 4096, 0);
+  assert.ok(r[2][1].length < 0x100000, 'trailing 0xFF cut off');
   const noTable = Buffer.alloc(0x20000, 0xff);
   assert.equal(appRegions(noTable), null);
+});
+
+test('app flash resets otadata even past the end of a short merged image', () => {
+  // knob_starter's layout: otadata before the apps, so a merged build ends with the app
+  const b = Buffer.alloc(0x30000, 0xff);
+  espImage(9).copy(b, 0);
+  const parts = [[1, 2, 0x9000, 0x6000, 'nvs'], [1, 0, 0xf000, 0x2000, 'otadata'],
+    [0, 0x10, 0x20000, 0x7e0000, 'ota_0'], [0, 0x11, 0x800000, 0x7e0000, 'ota_1']];
+  parts.forEach(([type, sub, off, len, label], i) => {
+    const e = 0x8000 + i * 32;
+    b.writeUInt16LE(0x50aa, e); b[e + 2] = type; b[e + 3] = sub; b.writeUInt32LE(off, e + 4); b.writeUInt32LE(len, e + 8);
+    b.fill(0, e + 12, e + 28); b.write(label, e + 12); b.writeUInt32LE(0, e + 28);
+  });
+  const m = 0x8000 + parts.length * 32;
+  b.writeUInt16LE(0xebeb, m); createHash('md5').update(b.subarray(0x8000, m)).digest().copy(b, m + 16);
+  espImage(9, undefined, 'knob_starter').copy(b, 0x20000);
+  const r = appRegions(b);
+  assert.deepEqual(r.map(([o]) => o), ['0x0', '0xf000', '0x20000']);   // ota_1 is past the image: left alone
+  assert.ok(r[1][1].every((x) => x === 0xff) && r[1][1].length === 0x2000);
+  // an image that stops before otadata still erases it
+  const short = Buffer.from(b.subarray(0, 0x9000));
+  assert.deepEqual(appRegions(short).map(([o, x]) => [o, x.length]), [['0x0', 0x9000], ['0xf000', 0x2000]]);
 });
 
 test('macOS port USB IDs from ioreg', () => {

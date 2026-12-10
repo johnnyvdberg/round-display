@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "main.c" "display.c" "touch.c" "haptic.c" "knob.c" "ui.c" "audio.c" "battery.c" "batt_est.c" "batlearn.c" "sdcard.c" "usbdisk.c" "profile.c"
-         "app.c" "group.c" "lines.c" "targets.c" "link.c" "netcfg.c" "settings.c" "power.c" "console.c" "flash_safe.c"
+         "app.c" "group.c" "lines.c" "targets.c" "link.c" "netcfg.c" "settings.c" "power.c" "console.c" "flash_safe.c" "ota.c" "ota_ver.c"
          "radar/radar.c" "radar/radar_ui.c" "radar/radar_net.c" "radar/radar_map.c" "radar/radar_model.c"
          "radar/radar_json.c" "radar/radar_gfx.c"
          "fonts/jost_12.c" "fonts/jost_14.c" "fonts/jost_16.c" "fonts/jost_20.c" "fonts/jost_medium_14.c"
@@ -18,3 +18,9 @@ idf_component_register(
 # TinyUSB (USB drive mode) reads its configuration from usb/tusb_config.h.
 idf_component_get_property(tusb_lib espressif__tinyusb COMPONENT_LIB)
 target_include_directories(${tusb_lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/usb")
+
+# An sdkconfig made before updates over Wi-Fi keeps rollback off, and the knob would then keep a
+# new version that can't start. Delete sdkconfig (it is rebuilt from sdkconfig.defaults).
+if(NOT CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
+    message(FATAL_ERROR "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is off: delete knob_starter/sdkconfig and build again")
+endif()

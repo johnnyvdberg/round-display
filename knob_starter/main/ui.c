@@ -1582,6 +1582,11 @@ static void set_back_cb(lv_event_t *e) { set_close(); }
 static void set_net_cb(lv_event_t *e) { set_close(); ui_open_network(false); }
 static void set_usb_cb(lv_event_t *e) { set_close(); ui_open_usb_drive(); }
 static void set_stress_cb(lv_event_t *e) { set_close(); stress_toggle(); }
+static void set_update_cb(lv_event_t *e)
+{
+    if (s_cb && s_cb->on_update) s_cb->on_update();     /* restarts: the screen stays till then */
+    else ui_set_status("no updates in this build");
+}
 
 static void set_haptics_cb(lv_event_t *e)
 {
@@ -1599,6 +1604,7 @@ void ui_open_settings(void)
         { "Wi-Fi & setup", set_net_cb,     false },
         { "USB drive",     set_usb_cb,     false },
         { "Haptics",       set_haptics_cb, false },
+        { "Update",        set_update_cb,  false },
         { "Stress test",   set_stress_cb,  false },
         { "Back",          set_back_cb,    true },
     };
@@ -1609,7 +1615,7 @@ void ui_open_settings(void)
             lv_obj_set_style_border_width(b, 1, 0);
             lv_obj_set_style_text_color(lv_obj_get_child(b, 0), COLOR_MUTED, 0);
         }
-        lv_obj_align(b, LV_ALIGN_CENTER, 0, -88 + (int)i * 48);
+        lv_obj_align(b, LV_ALIGN_CENTER, 0, -96 + (int)i * 44);   /* the last still inside the circle */
         if (items[i].cb == set_haptics_cb) s_set_haptics = b;
     }
     bool on = s_cb && s_cb->haptics_on ? s_cb->haptics_on() : false;
@@ -1829,11 +1835,55 @@ bool ui_open_usb_drive(void)
     return true;
 }
 
+/* ----------------------------------------------------------- update ----
+ * The update mode's screen (ota.c): what it is doing, a progress bar, Install and Exit. */
+static lv_obj_t *s_upd_scr, *s_upd_text, *s_upd_bar, *s_upd_install, *s_upd_exit;
+static void (*s_upd_cb)(ui_update_button_t);
+
+static void upd_install_cb(lv_event_t *e) { if (s_upd_cb) s_upd_cb(UI_UPDATE_INSTALL); }
+static void upd_exit_cb(lv_event_t *e) { if (s_upd_cb) s_upd_cb(UI_UPDATE_EXIT); }
+
+void ui_update_open(void (*on_button)(ui_update_button_t b))
+{
+    if (s_upd_scr) return;
+    s_upd_cb = on_button;
+    s_upd_scr = screen_new();
+    lv_obj_t *title = caps_label(s_upd_scr, -112, 200);
+    lv_label_set_text(title, "UPDATE");
+    s_upd_text = label(s_upd_scr, &jost_16, COLOR_TEXT, -24);
+    lv_obj_set_width(s_upd_text, 260);
+    lv_label_set_long_mode(s_upd_text, LV_LABEL_LONG_MODE_WRAP);
+    s_upd_bar = lv_bar_create(s_upd_scr);
+    lv_obj_set_size(s_upd_bar, 200, 8);
+    lv_obj_set_style_bg_color(s_upd_bar, COLOR_OFF, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_upd_bar, COLOR_ACCENT, LV_PART_INDICATOR);
+    lv_bar_set_range(s_upd_bar, 0, 100);
+    lv_obj_align(s_upd_bar, LV_ALIGN_CENTER, 0, 56);
+    s_upd_install = pill(s_upd_scr, "Install", 104, COLOR_ACCENT, upd_install_cb);
+    lv_obj_set_style_text_color(lv_obj_get_child(s_upd_install, 0), COLOR_ON_ACC, 0);
+    s_upd_exit = pill(s_upd_scr, "Exit", 104, COLOR_BUTTON, upd_exit_cb);
+    ui_update_show("", -1, false, false);
+    lv_screen_load(s_upd_scr);
+}
+
+void ui_update_show(const char *text, int percent, bool install, bool exit)
+{
+    if (!s_upd_scr) return;
+    set_text(s_upd_text, text);
+    lv_obj_set_hidden(s_upd_bar, percent < 0);
+    if (percent >= 0) lv_bar_set_value(s_upd_bar, percent > 100 ? 100 : percent, LV_ANIM_OFF);
+    lv_obj_set_hidden(s_upd_install, !install);
+    lv_obj_set_hidden(s_upd_exit, !exit);
+    lv_obj_align(s_upd_install, LV_ALIGN_CENTER, exit ? -58 : 0, 112);
+    lv_obj_align(s_upd_exit, LV_ALIGN_CENTER, install ? 58 : 0, 112);
+}
+
 /* --------------------------------------------------------- console hooks ----
  * For the serial console (console.c): what is on screen, closing the full screens, the
  * stress test. Display lock held. */
 const char *ui_screen_name(void)
 {
+    if (s_upd_scr) return "update";
     if (s_usb_scr) return "usb";
     if (s_net_scr) return "wifi";
     if (s_set_scr) return "settings";

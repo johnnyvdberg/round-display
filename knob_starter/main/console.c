@@ -13,6 +13,7 @@
  */
 #include "console.h"
 #include "radar/radar.h"
+#include "ota.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,6 +65,7 @@ static const char *view_name(void)
 {
     const char *n = "?";
     if (radar_active()) return "radar";          /* the knob's own screens aren't there */
+    if (ota_active()) return "update";
     if (display_lock(200)) { n = ui_screen_name(); display_unlock(); }
     return n;
 }
@@ -345,6 +347,7 @@ static const char *cmd_open(int argc, char **argv)
     const char *what = argc > 1 ? argv[1] : "";
     if (display_is_asleep()) return "the screen is off: wake first";
     if (radar_active()) return "the radar is open: Exit in its layer menu (long press)";
+    if (ota_active()) return "in update mode: Exit on its screen, or reboot";
     if (!strcmp(what, "radar")) app_on_menu_pick(APP_MENU_RADAR);   /* restarts */
     else if (!strcmp(what, "menu")) {
         if (display_lock(500)) { ui_menu_request(); display_unlock(); }
@@ -818,7 +821,8 @@ static const cmd_t CMDS[] = {
     { "wake",   "",                    "screen on, as a knob turn would",                   cmd_wake },
     { "sleep",  "",                    "screen off now",                                    cmd_sleep },
     { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, wifi, radar", cmd_open },
-    { "wifi",   "<status|setup|on|off|tcp>", "Wi-Fi: state, start (setup = access point), stop, TCP sockets", cmd_wifi },
+    { "wifi",   "<status|setup|on|off|tcp|selftest>", "Wi-Fi: state, start (setup = access point), stop, TCP sockets, setup page check", cmd_wifi },
+    { "ota",    "[status|check|install]", "firmware slots and versions; restart into update mode (install: without asking)", ota_console },
     { "haptic", "[effect]",            "play a DRV2605 effect (1 = strong click)",          cmd_haptic },
     { "stress", "[on|off]",            "the full-screen redraw test",                       cmd_stress },
     { "log",    "<tag|*> <level>",     "log level for a tag (app: the stats line)",         cmd_log },

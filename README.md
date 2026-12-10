@@ -29,6 +29,10 @@ chips**: an ESP32-S3 (display, knob, touch, haptics, Wi-Fi) and a classic ESP32 
 The zip contains the program (with its UI compiled in), Espressif's standalone `esptool`, and all
 firmware images. You don't need Python, Node or ESP-IDF.
 
+After that, newer releases install over Wi-Fi: *menu → Settings → Update* (see
+[Updates over Wi-Fi](#updates-over-wi-fi)). Do the first USB flash of a release with update
+support even if the knob already runs knob_starter: it changes the flash layout. Your settings stay.
+
 ### What makes it fool-proof
 
 - **The chip is identified before anything else**, read-only. The knob has one USB-C port, and the plug's
@@ -72,7 +76,8 @@ publishes a GitHub Release with the firmware images, the flasher zips, the web p
 **Tests** (no hardware needed):
 
 ```
-make -C tests/host                 # app logic, device list parser, line splitter (ASan + UBSan)
+make -C tests/host                 # app logic, device list parser, line splitter, update versions
+                                   # and release checks (ASan + UBSan)
 make -C tests/host ui              # the radar screen with LVGL: taps, cards, redraw cost (needs
                                    # an LVGL v9.6.0 checkout: preview/.lvgl, or LVGL_DIR=...)
 python3 tests/blueprint_test.py    # the blueprint's templates against a mock Home Assistant
@@ -115,6 +120,47 @@ To run from source without compiling, use `./flash.sh` (macOS/Linux) or `flash.c
 
 The `knob_starter.bin` in the releases uses the safe defaults (`BOARD_REV_UART_LINK`, knob polarity learned
 at boot, haptics open-loop). Rebuild it after pasting the probe output.
+
+### Updates over Wi-Fi
+
+*Settings → Update* restarts the knob into update mode, a mode of its own like the radar: no
+Bluetooth and no Home Assistant screens, so the download has the RAM. It joins the saved Wi-Fi
+network and reads `version.json` from the repository's latest release
+(`https://github.com/<repo>/releases/latest/download/version.json`, `KNOB_OTA_REPO` in menuconfig,
+this repository by default). If that release is newer, it offers **Install**. Exit, or 5 minutes
+without a tap, restarts into normal mode.
+
+The engine is ESP-IDF's own `esp_https_ota` (TLS with ESP-IDF's certificate bundle, image checks,
+writing the other slot); `main/ota.c` adds what makes it hard to get wrong:
+
+- **Two app slots** (`partitions.csv`): the update goes into the one not running. A power cut, a
+  lost connection or Exit at any moment leaves the knob as it was. A broken download is tried
+  again twice.
+- **Checked before it can boot.** The image must be `knob_starter` for the ESP32-S3, carry the
+  release's version, and have the size given in `version.json`. Once it is written, the slot is
+  read back and its SHA-256 compared with the release's. Only then does it become the slot to boot.
+- **Undone if it can't run.** The bootloader starts a new version on trial
+  (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`). It is kept after 30 s of running, or when it restarts
+  on purpose after 5 s (opening the radar, say). A crash, watchdog or reset before that, and the next
+  start runs the previous version again. The update screen then says that release failed to
+  start here, and doesn't install it by itself again.
+- **Only forward.** A dev build (anything but a `vX.Y.Z` tag, as `git describe` makes) can take
+  the latest release. A knob running something newer than the latest release is left alone.
+- **Not on a low battery** unless USB power is in.
+- The download URL names the release's tag, not "latest", so a release published mid-download
+  can't mix in. The request buffer fits GitHub's long signed download URLs.
+
+**Publishing:** push a tag `vX.Y.Z`. CI builds with that version (`KNOB_VERSION`), refuses a tag
+that isn't one, and adds `knob_starter_app.bin` and `version.json` to the release. The repository
+must be public.
+
+**Over USB:** knob-flash writes the app and also resets `otadata`, so the knob boots what was
+flashed, whichever slot ran before. The console's `ota` shows both slots, their versions and
+states; `ota check` and `ota install` restart into update mode (`install`: no question asked if
+the release is newer).
+
+An `sdkconfig` from before this change keeps rollback off; the build stops and asks you to delete
+it.
 
 ### Display (ST77916) settings in `board_config.h`
 

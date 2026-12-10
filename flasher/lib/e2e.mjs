@@ -31,6 +31,9 @@ export const parse = {
   uptime: (t) => num(/up ([\d.]+) s/, t),
   wifi: (t) => (/wifi (\S+)/.exec(t)?.[1] ?? '?'),
   listens80: (t) => /listen\s+local\s+80\b/.test(t),
+  /* "ota": the app slots: running / other / boots, each "<label> <version> state <state>" */
+  ota: (t) => Object.fromEntries([...t.matchAll(/^(running|other|boots|undone) (\S+) (.+?) state (\S+)$/gm)]
+    .map((m) => [m[1], { slot: m[2], version: m[3], state: m[4] }])),
   /* "wifi selftest": the setup page's requests sent by the knob to itself */
   selftest: (t) => {
     const m = /^selftest (.*)$/m.exec(t);
@@ -131,6 +134,19 @@ export const TESTS = [
       check(p.stack > 2048, `LVGL stack left ${p.stack} B on the energy page`);
       await k('tap');
       check(parse.screen(await k('view')) === 'home', 'a tap on energy did not go home');
+    },
+  },
+  {
+    name: 'update slots: two of them, the running one boots next and is not on trial for long',
+    run: async (k) => {
+      const o = parse.ota(await k('ota'));
+      check(o.running && o.other && o.boots, 'no slot lines (a knob still on the old one-slot layout? flash it over USB once)');
+      check(/^ota_[01]$/.test(o.running.slot) && /^ota_[01]$/.test(o.other.slot) && o.running.slot !== o.other.slot,
+        `slots ${o.running.slot} / ${o.other.slot}`);
+      check(o.boots.slot === o.running.slot, `runs ${o.running.slot} but boots ${o.boots.slot} next`);
+      const up = parse.uptime(await k('info'));
+      // a new version is kept after 30 s of running (ota.c): past that it can't still be on trial
+      if (up > 35) check(o.running.state !== 'trial', `still on trial after ${up} s`);
     },
   },
   {

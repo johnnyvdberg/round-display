@@ -2,6 +2,8 @@
 # firmware build that must stay free of warnings from our code. Binaries are not committed:
 # push a tag like v1.0.0 to build them and publish a GitHub Release with
 #   - firmware: rev_probe.bin, knob_starter.bin, coproc_sleep.bin (merged images for 0x0)
+#   - the knob's update over Wi-Fi (knob_starter/main/ota.c): knob_starter_app.bin (the app
+#     alone) and version.json (its version, size and SHA-256). The tag is the version.
 #   - knob-flash for Windows / macOS / Linux with esptool and firmware/ bundled
 #   - knob-preview.html (the web preview, one file) and the Home Assistant blueprint
 name: build
@@ -48,6 +50,9 @@ jobs:
           - { project: rev_probe,    target: esp32s3 }
           - { project: knob_starter, target: esp32s3 }
           - { project: coproc_sleep, target: esp32 }
+    env:
+      # the version the knob compares for updates: the tag on a release, else git describe
+      KNOB_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Build ${{ matrix.project }}
@@ -61,6 +66,31 @@ jobs:
           if grep -E "^(\.\./)*main/.*warning:|/${{ matrix.project }}/main/.*warning:" build.log; then exit 1; fi
           cd build
           esptool.py --chip ${{ matrix.target }} merge_bin -o "$GITHUB_WORKSPACE/${{ matrix.project }}.bin" @flash_args
+      - name: Update files (knob_starter_app.bin, version.json)
+        if: matrix.project == 'knob_starter'
+        shell: bash
+        run: |
+          mkdir -p ota && cp knob_starter/build/knob_starter.bin ota/knob_starter_app.bin
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          d = json.load(open('knob_starter/build/project_description.json'))
+          app = open('ota/knob_starter_app.bin', 'rb').read()
+          v = d['project_version']
+          tag = os.environ.get('KNOB_VERSION', '')
+          # a release must carry exactly its tag, or every knob would keep offering it again
+          if tag and v != tag: raise SystemExit(f'built as {v}, tagged {tag}')
+          if tag and not re.fullmatch(r'v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?', tag):
+              raise SystemExit(f'tag {tag} is not vMAJOR.MINOR.PATCH: the knob would not take it as a release')
+          m = {'version': v, 'project': d['project_name'], 'chip': d['target'], 'app': 'knob_starter_app.bin',
+               'size': len(app), 'sha256': hashlib.sha256(app).hexdigest()}
+          json.dump(m, open('ota/version.json', 'w'), indent=1)
+          print(m)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: matrix.project == 'knob_starter'
+        with:
+          name: ota
+          path: ota/
       - uses: actions/upload-artifact@v4
         with:
           name: fw-${{ matrix.project }}
@@ -134,6 +164,11 @@ jobs:
         with:
           name: preview
           path: dist
+      - uses: actions/download-artifact@v4
+        continue-on-error: true            # a failed firmware build: a release without the update
+        with:
+          name: ota
+          path: dist
       - run: cp homeassistant/knob_blueprint.yaml homeassistant/knob_proxy.yaml dist/
       - uses: softprops/action-gh-release@v2
         with:
@@ -142,4 +177,5 @@ jobs:
             dist/*.bin
             dist/knob-preview.html
             dist/*.yaml
+            dist/version.json
           generate_release_notes: true
