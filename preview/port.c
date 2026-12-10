@@ -15,10 +15,11 @@
  * that has a few devices, Wi-Fi setup (netcfg.h) and USB drive mode (usbdisk.h), so every
  * screen in ui.c can be tried.
  *
- * The radar (Radar in the hold menu) runs the firmware's radar code with simulated traffic
- * (radar_sim.c). On the knob it is a mode booted into and left by restarting; here the page
- * starts a new instance both ways: restart_wanted() says when, init_radar() starts one in the
- * radar, with radar_map.bin copied into map_buffer() first.
+ * The radar (Radar in the hold menu) runs the firmware's radar code on real ADS-B traffic that
+ * the page fetches (radar_web.c). On the knob it is a mode booted into and left by restarting;
+ * here the page starts a new instance both ways: restart_wanted() says when, init_radar() starts
+ * one in the radar, with radar_map.bin copied into map_buffer() first. Then feed_area() says what
+ * to ask for, and each answer goes into feed_buffer() and feed_body(), or feed_failed().
  */
 #include "lvgl.h"
 #include "ui.h"
@@ -29,7 +30,7 @@
 #include "targets.h"
 #include "lines.h"
 #include "settings.h"
-#include "radar_sim.h"
+#include "radar_web.h"
 #include <stdlib.h>
 
 #define EXPORT(name) __attribute__((export_name(#name)))
@@ -521,15 +522,41 @@ EXPORT(init_radar) int init_radar(uint32_t now_ms, uint32_t map_size)
 {
     display_setup(now_ms);
     s_radar = true;
-    return radar_sim_start(s_tick_ms, s_map, map_size);
+    return radar_web_start(s_map, map_size);
 }
+
+/* the feed, fetched by the page: where to ask (lat, lon, radius NM), the answer, or why not */
+static double s_area[3];
+static char *s_body;
+static uint32_t s_body_max;
+static char s_why[96];
+EXPORT(feed_area) double *feed_area(void)
+{
+    int r;
+    radar_web_area(&s_area[0], &s_area[1], &r);
+    s_area[2] = r;
+    return s_area;
+}
+EXPORT(feed_buffer) char *feed_buffer(uint32_t size)      /* kept for the next answers if big enough */
+{
+    if (size > s_body_max) { s_body = malloc(size + 1); s_body_max = s_body ? size : 0; }
+    return s_body;
+}
+EXPORT(feed_text) char *feed_text(void) { return s_why; }     /* the source's name, or why it failed */
+EXPORT(feed_body) int feed_body(uint32_t len)
+{
+    if (!s_radar || !s_body || len > s_body_max) return 0;
+    s_body[len] = 0;
+    return radar_web_body(s_body, len, s_tick_ms, s_why);
+}
+EXPORT(feed_failed) void feed_failed(void) { if (s_radar) radar_web_failed(s_why); }
 
 /* the console's "radar [ac|apt]" (0 state, 1 aircraft, 2 airports), for the page and its tests */
 static char s_describe[16384];
 EXPORT(radar_describe) char *radar_describe(int what)
 {
     s_describe[0] = 0;
-    if (s_radar) radar_sim_describe(s_describe, sizeof s_describe, what);
+    if (s_radar) radar_web_describe(s_describe, sizeof s_describe, what);
     return s_describe;
 }
 
@@ -544,8 +571,7 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     s_cyc_n = 0;
     if (s_radar) {
         s_tick_ms += dt;
-        radar_sim_frame(s_tick_ms);
-        if (radar_sim_exit()) s_restart = 2;
+        if (radar_web_exit()) s_restart = 2;
         lv_timer_handler();
         return s_cyc_n;
     }
@@ -577,7 +603,7 @@ EXPORT(touch) void touch(int x, int y, int pressed)
 EXPORT(knob) void knob(int delta, uint32_t dt_ms)
 {
     if (!s_radar) app_knob(delta, dt_ms);
-    else if (s_haptics) { radar_sim_knob(delta); s_haptic_events++; }   /* a tick, or the end stop */
+    else if (s_haptics) { radar_web_knob(delta); s_haptic_events++; }   /* a tick, or the end stop */
 }
 
 /* main.c update_fps(): the device prints its own measured numbers; the preview shows the

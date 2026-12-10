@@ -76,10 +76,12 @@
       Turn: drag the ring, scroll, or <kbd>←</kbd> <kbd>→</kbd> (home: the next room; a device: its value) ·
       Tap the screen: the room's device, and back · Hold the screen, slide to a segment and let go:
       a device, or Settings at the bottom (Wi-Fi &amp; setup, USB drive, haptics, stress test)
-      <br>Radar (hold menu, or the button): the firmware's radar screen with simulated traffic around
+      <br>Radar (hold menu, or the button): the firmware's radar screen with real ADS-B traffic around
       Abbenbroek. Turn to zoom, tap an aircraft or an airport's name, tap the card for more; hold for
-      the layers, Show (centre on an airport) and Exit.
-      <span id="radarInfo" class="note"></span>
+      the layers, Show (centre on an airport) and Exit. The traffic comes through
+      <code>preview/serve.py</code> (open the page it serves), or from airplanes.live with a key:
+      <input id="feedKey" type="password" placeholder="airplanes.live API key (optional)" autocomplete="off" style="width:220px">
+      <br><span id="radarInfo" class="note"></span>
     </div>
     <div class="btns">
       <label class="row toggle" title="The ESPHome Bluetooth proxy connects; a fake Home Assistant with eight devices in three rooms answers">
@@ -90,7 +92,7 @@
       <button id="stress">Stress test</button>
       <button id="welcome" title="The first-boot setup screen">Wi-Fi setup</button>
       <button id="phone" title="On the setup page: pick the network and Connect" disabled>Phone: save Wi-Fi</button>
-      <button id="radar" title="Hold menu → Radar: the knob restarts into the radar (simulated traffic, the real map)">Radar</button>
+      <button id="radar" title="Hold menu → Radar: the knob restarts into the radar (real traffic, the real map)">Radar</button>
       <button id="usb" title="What a settings button calls: ui_open_usb_drive()">USB drive</button>
       <button id="eject" title="The computer ejects the drive" disabled>Eject on computer</button>
       <select id="batt" title="Battery label (main.c update_battery)">
@@ -289,7 +291,68 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   window.knob = () => X;                 /* for tests in the console: knob().radar_describe(0)... */
 
   /* The knob restarts into the radar and out of it again (radar.c): here a fresh instance. */
-  let restarting = false;
+  let restarting = false, inRadar = false;
+
+  /* ------------------------------------------------------- radar traffic ----
+   * Real ADS-B, as the knob reads it (radar_net.c): every 3 s, the area the scope shows. The public
+   * feeds send no CORS headers, so a page can't read them itself: preview/serve.py relays them
+   * (/feed), or airplanes.live answers a page directly with an API key. */
+  const POLL_MS = 3000;
+  let lastPoll = 0, polling = false, haveRelay = location.protocol.startsWith('http');
+  const setText = (inst, ptr, text) => {
+    const b = new TextEncoder().encode(text).slice(0, 95);
+    const m = new Uint8Array(inst.memory.buffer, ptr, 96);
+    m.set(b); m[b.length] = 0;
+  };
+  async function ask(lat, lon, r) {
+    const why = [];
+    if (haveRelay) {
+      try {
+        const res = await fetch(`feed?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&r=${r}`, { cache: 'no-store' });
+        if (res.ok) return { name: (res.headers.get('X-Feed') || 'feed') + ' via serve.py', text: await res.text() };
+        if (res.status === 404) haveRelay = false;          /* a plain static server: no relay */
+        else why.push(await res.text());
+      } catch (e) { why.push('serve.py: ' + e.message); }
+    }
+    const key = $('feedKey').value.trim();
+    if (key) {
+      try {
+        const res = await fetch(`https://api.airplanes.live/v2/point/${lat.toFixed(4)}/${lon.toFixed(4)}/${r}`, { headers: { 'X-API-Key': key }, cache: 'no-store' });
+        if (res.ok) return { name: 'airplanes.live', text: await res.text() };
+        why.push('airplanes.live: HTTP ' + res.status);
+      } catch (e) { why.push('airplanes.live: ' + e.message); }
+    }
+    try {                                                  /* works only where the browser allows it */
+      const res = await fetch(`https://api.adsb.lol/v2/point/${lat.toFixed(4)}/${lon.toFixed(4)}/${r}`, { cache: 'no-store' });
+      if (res.ok) return { name: 'adsb.lol', text: await res.text() };
+      why.push('adsb.lol: HTTP ' + res.status);
+    } catch (e) { why.push('adsb.lol: blocked (no CORS)'); }
+    return { why };
+  }
+  async function pollFeed() {
+    const inst = X;
+    polling = true;
+    lastPoll = performance.now();
+    const a = new Float64Array(inst.memory.buffer, inst.feed_area(), 3);
+    const [lat, lon, r] = [a[0], a[1], a[2]];
+    const t0 = performance.now();
+    const got = await ask(lat, lon, r);
+    polling = false;
+    if (inst !== X || restarting) return;                  /* left the radar meanwhile */
+    if (got.text !== undefined) {
+      const bytes = new TextEncoder().encode(got.text);
+      const ptr = inst.feed_buffer(bytes.length);
+      if (!ptr) return;
+      new Uint8Array(inst.memory.buffer, ptr, bytes.length).set(bytes);
+      setText(inst, inst.feed_text(), got.name);
+      const ok = inst.feed_body(bytes.length);
+      $('radarInfo').textContent = ok ? `Traffic: ${got.name}, ${r} NM around ${lat.toFixed(3)}, ${lon.toFixed(3)} (${Math.round(performance.now() - t0)} ms)` : `${got.name}: not a feed answer`;
+    } else {
+      setText(inst, inst.feed_text(), 'no feed: see below the knob');
+      inst.feed_failed();
+      $('radarInfo').textContent = `No traffic: ${got.why.join('; ')}. Run preview/serve.py and open the page it serves, or enter an airplanes.live API key.`;
+    }
+  }
   async function restart(intoRadar) {
     restarting = true;
     try {
@@ -304,7 +367,10 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
         X.ha_connect($('ha').checked ? 1 : 0);
       }
       lastHaptic = X.haptic_events();
+      inRadar = !!map;
+      lastPoll = 0;
       $('radar').textContent = map ? 'Exit radar' : 'Radar';
+      $('radarInfo').textContent = '';
     } catch (e) {
       $('radarInfo').textContent = e.message;
     }
@@ -383,6 +449,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     if (restarting) { requestAnimationFrame(render); return; }
     const want = X.restart_wanted();
     if (want) { restart(want === 1); requestAnimationFrame(render); return; }
+    if (inRadar && !polling && performance.now() - lastPoll >= POLL_MS) pollFeed();
     const t0 = performance.now();
     const n = X.frame(now());
     const hostMs = performance.now() - t0;
@@ -464,6 +531,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   }, { passive: false });
 
   addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;          /* typing a key, not turning */
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { detent(1); e.preventDefault(); }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { detent(-1); e.preventDefault(); }
   });
@@ -566,6 +634,8 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   $('phone').onclick = () => X.net_phone_save();
   setInterval(() => { const n = X.net_state(); $('phone').disabled = !(n === 2 || n === 3 || n === 6); }, 200);
   $('usb').onclick = () => X.usb_open();
+  try { $('feedKey').value = localStorage.getItem('knobFeedKey') || ''; } catch (e) { /* private mode */ }
+  $('feedKey').onchange = () => { try { localStorage.setItem('knobFeedKey', $('feedKey').value.trim()); } catch (e) { /* private mode */ } };
   /* the hold menu's Radar does the same; Exit is in the radar's own hold menu */
   $('radar').onclick = () => { if (!restarting) restart(!X.restart_wanted() && $('radar').textContent === 'Radar'); };
   $('eject').onclick = () => X.usb_eject();

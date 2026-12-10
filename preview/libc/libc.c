@@ -284,7 +284,7 @@ int snprintf(char *buf, size_t n, const char *fmt, ...)
 /* the radar sorts its aircraft by height (a few hundred): Shell sort, no recursion, no memory */
 void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *))
 {
-    unsigned char *b = base, tmp[256];
+    unsigned char *b = base, tmp[512];
     if (size > sizeof tmp) return;
     static const size_t gaps[] = { 701, 301, 132, 57, 23, 10, 4, 1 };
     for (size_t g = 0; g < sizeof gaps / sizeof gaps[0]; g++) {

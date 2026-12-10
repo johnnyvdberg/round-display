@@ -1,0 +1,129 @@
+/*
+ * radar_web.c — the radar (knob_starter/main/radar) in the web preview: the firmware's own
+ * radar_ui.c, radar_model.c, radar_map.c and radar_json.c with the real radar_map.bin, fed with
+ * real ADS-B traffic that the page fetches (web/index.html; the feed answers the knob reads).
+ *
+ * This is radar.c's part: the loading screen, the map, the model around home; then each answer
+ * the page hands over goes through rj_parse into the model, the nearest RM_MAX kept, as body_cb
+ * does on the knob. The page asks for the area radar_web_area() gives, every RADAR_POLL_MS. It
+ * starts a fresh instance to open the radar and another to leave it, as the knob restarts both
+ * ways.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "lvgl.h"
+#include "radar_web.h"
+#include "radar/radar_geo.h"
+#include "radar/radar_json.h"
+#include "radar/radar_map.h"
+#include "radar/radar_mem.h"
+#include "radar/radar_model.h"
+#include "radar/radar_ui.h"
+
+#define START_ZOOM   12               /* radar.c */
+#define BATCH        1200             /* radar.c: read from one answer, before the nearest are kept */
+#define ASK_MARGIN   1.15f            /* radar.c: a little past the edge, for aircraft coming in */
+
+static rmap_t s_map;
+static rm_t s_m;
+static rj_ac_t *s_batch;
+static int s_nb;
+static double s_lat, s_lon;          /* home */
+static double s_clat, s_clon;        /* the centre: home, or an airport */
+static float s_range = 20;
+static bool s_exit, s_ok;
+
+static void exit_cb(void) { s_exit = true; }
+static void zoomed_cb(float range) { s_range = range; }
+static void centred_cb(int k)
+{
+    s_clat = k > 0 ? s_map.centre[k].lat / 1e6 : s_lat;
+    s_clon = k > 0 ? s_map.centre[k].lon / 1e6 : s_lon;
+    rm_centre(&s_m, &s_map, s_clat, s_clon);
+}
+static const radar_ui_cb_t s_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb };
+
+bool radar_web_start(const uint8_t *map, size_t size)
+{
+    radar_ui_loading(&s_cb);
+    radar_ui_row(RADAR_ROW_MAP, RADAR_BUSY, "loading");
+    bool ok = map && rmap_load(&s_map, map, size);
+    if (ok) {
+        s_lat = s_clat = s_map.lat;                   /* home: where the map was baked (Abbenbroek) */
+        s_lon = s_clon = s_map.lon;
+        s_batch = RADAR_CALLOC(BATCH, sizeof *s_batch);
+        ok = s_batch && rm_init(&s_m, &s_map, s_lat, s_lon) && radar_ui_open(&s_map, &s_m, START_ZOOM, 0, s_lat, s_lon);
+    }
+    char row[32];
+    snprintf(row, sizeof row, "%d airports", ok ? s_map.n_apt : 0);
+    radar_ui_row(RADAR_ROW_MAP, ok ? RADAR_OK : RADAR_FAILED, ok ? row : "no map");
+    radar_ui_row(RADAR_ROW_WIFI, ok ? RADAR_OK : RADAR_WAIT, "this browser");
+    radar_ui_row(RADAR_ROW_TRAFFIC, ok ? RADAR_BUSY : RADAR_WAIT, "asking");
+    if (ok) s_range = radar_ui_range();
+    return s_ok = ok;
+}
+
+void radar_web_area(double *lat, double *lon, int *radius_nm)
+{
+    *lat = s_clat;
+    *lon = s_clon;
+    int r = (int)(s_range * ASK_MARGIN + 1 + 0.99f);  /* radar_net_area */
+    *radius_nm = r < 5 ? 5 : r > 250 ? 250 : r;
+}
+
+static void collect(const rj_ac_t *a, void *ctx)
+{
+    (void)ctx;
+    if (s_nb < BATCH && (a->have & RJ_POS)) s_batch[s_nb++] = *a;
+}
+
+static double s_k;                    /* for the sort: cos(lat) */
+static double dist2(const rj_ac_t *a)
+{
+    double dy = a->lat - s_clat, dx = (a->lon - s_clon) * s_k;
+    return dx * dx + dy * dy;
+}
+static int nearer(const void *x, const void *y)
+{
+    double a = dist2(x), b = dist2(y);
+    return (a > b) - (a < b);
+}
+
+void radar_web_failed(const char *why)
+{
+    if (!s_ok) return;
+    radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_FAILED, why);
+    radar_ui_polled(false, why);
+}
+
+/* body_cb */
+bool radar_web_body(const char *json, size_t len, uint32_t now_ms, const char *source)
+{
+    if (!s_ok) return false;
+    s_nb = 0;
+    double t;
+    if (rj_parse(json, len, collect, NULL, &t) < 0) {
+        char why[48];
+        snprintf(why, sizeof why, "%s: not a feed answer", source);
+        radar_web_failed(why);
+        return false;
+    }
+    if (s_nb > RM_MAX) {
+        s_k = cos(s_clat * GEO_RAD);
+        qsort(s_batch, (size_t)s_nb, sizeof *s_batch, nearer);
+        s_nb = RM_MAX;
+    }
+    for (int i = 0; i < s_nb; i++) rm_add(&s_m, &s_batch[i], now_ms);
+    rm_poll_done(&s_m, now_ms);
+    char row[32];
+    snprintf(row, sizeof row, "%d aircraft", s_m.n);
+    radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_OK, row);
+    radar_ui_polled(true, NULL);
+    return true;
+}
+
+bool radar_web_knob(int delta) { return radar_ui_knob(delta); }
+bool radar_web_exit(void) { return s_exit; }
+size_t radar_web_describe(char *buf, size_t n, int what) { return radar_ui_describe(buf, n, what); }

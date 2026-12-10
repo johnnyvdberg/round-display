@@ -223,8 +223,9 @@ Assistant (the radar doesn't use it), no Home Assistant screens. Its map, aircra
 allocated in PSRAM when it opens and are gone when it exits; it fetches nothing in the background,
 and nothing at all while the screen is off. A crash in the radar boots back into normal mode.
 
-Try it without a knob in the web preview (`preview/`, or `knob-preview.html` from a release):
-**Radar** opens the same screen with simulated traffic.
+Try it without a knob in the web preview (`preview/`): **Radar** opens the same screen on real
+traffic, through `preview/serve.py` (the feeds can't be read by a page directly) or with an
+airplanes.live API key.
 
 - **Scope:** centred on home or an airport, north up, at true range and bearing from the centre
   (azimuthal equidistant). Water is tinted, with the coast drawn along it; range rings and a
