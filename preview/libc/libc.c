@@ -80,6 +80,21 @@ int atoi(const char *s)
     while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
     return neg ? -v : v;
 }
+/* Decimal only (no exponent, inf or nan): enough for the targets' 'H lat lon' line. */
+double strtod(const char *s, char **end)
+{
+    const char *p = s;
+    while (*p == ' ' || *p == '\t') p++;
+    int neg = *p == '-';
+    if (neg || *p == '+') p++;
+    double v = 0, scale = 1;
+    int digits = 0;
+    for (; *p >= '0' && *p <= '9'; p++, digits++) v = v * 10 + (*p - '0');
+    if (*p == '.')
+        for (p++; *p >= '0' && *p <= '9'; p++, digits++) v += (*p - '0') * (scale /= 10);
+    if (end) *end = (char *)(digits ? p : s);
+    return neg ? -v : v;
+}
 void abort(void) { __builtin_trap(); }
 
 /* Bump allocator: only reached if something bypasses lv_mem. */

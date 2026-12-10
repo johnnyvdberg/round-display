@@ -447,17 +447,26 @@ void app_init(void)
     show_link();
 }
 
-void app_home(void)
+static void energy_refresh(void);
+
+/* back to the screen it showed (the menu closed), drawn again from what is known now */
+void app_wake(void)
 {
     int r;
     uint32_t seq;
     while (req_take(&r, &seq)) {}            /* taps before the screen woke */
     uint32_t now = plat_ms();
-    if (now - s_energy_ms > ENERGY_STALE_MS) s_energy_ask = true;   /* for the menu */
+    if (now - s_energy_ms > ENERGY_STALE_MS) s_energy_ask = true;   /* for the menu and the page */
     if (targets_from_ha() && now - s_sync_ms > RESYNC_MS) s_sync_ask = true;
     app_flush_send();
-    app_refresh_home();
     if (plat_lock()) { ui_wake(); plat_unlock(); }
+    app_refresh_home();
+    switch (app_view()) {
+    case UI_VIEW_DIAL:   if (targets_get(app_sel)) show_target(); else show_home(); break;
+    case UI_VIEW_COVERS: group_update(); break;
+    case UI_VIEW_ENERGY: energy_refresh(); break;
+    default: break;
+    }
     show_mismatch();
 }
 
@@ -589,12 +598,21 @@ static void energy_item(ui_menu_item_t *it)
     }
 }
 
-/* The room's devices (lights and curtains one item each), Energy last, next to Settings. */
+static void radar_item(ui_menu_item_t *it)
+{
+    memset(it, 0, sizeof *it);
+    it->id = APP_MENU_RADAR;
+    it->icon = UI_ICON_RADAR;
+    copy_utf8(it->label, "Radar", sizeof it->label);
+    copy_utf8(it->state, "air traffic", sizeof it->state);
+}
+
+/* The room's devices (lights and curtains one item each), Energy, then Radar, next to Settings. */
 static void open_menu(void)
 {
     static ui_menu_item_t items[UI_MENU_LIMIT];
     int count = 0;
-    int room_for = UI_MENU_LIMIT - 1 - targets_has_energy();   /* Energy keeps its place */
+    int room_for = UI_MENU_LIMIT - 2 - targets_has_energy();   /* Energy and Radar keep their places */
     uint32_t grouped = 0;
     for (int i = 0; i < targets_count() && count < room_for; i++) {
         target_t *t = targets_get(i);
@@ -619,6 +637,7 @@ static void open_menu(void)
         copy_utf8(it->state, st, sizeof it->state);
     }
     if (targets_has_energy() && count < UI_MENU_LIMIT - 1) energy_item(&items[count++]);
+    if (count < UI_MENU_LIMIT - 1) radar_item(&items[count++]);
     if (plat_lock()) {
         if (ui_menu_show(items, count)) plat_haptic(PLAT_SELECT);   /* false: the finger let go */
         plat_unlock();
@@ -663,6 +682,7 @@ static void handle_request(int req)
     if (req == APP_MENU_ENERGY) { open_energy(); return; }
     if (req == APP_MENU_COVERS) { group_open(DOM_COVER, app_room, -1); return; }
     if (req == APP_MENU_LIGHTS) { group_open(DOM_LIGHT, app_room, -1); return; }
+    if (req == APP_MENU_RADAR) { plat_radar(); return; }
     if (req >= REQ_RING) {
         if (v == UI_VIEW_COVERS) group_ring(req - REQ_RING);
         return;
@@ -691,6 +711,11 @@ static void receive(uint32_t now)
     while (link_recv(line, sizeof line)) {
         int slot;
         switch (targets_apply(line, &slot)) {
+        case TGT_HOME: {
+            double lat, lon;
+            if (targets_home(&lat, &lon)) plat_home(lat, lon);
+            break;
+        }
         case TGT_VERSION:
             s_version_ok = targets_version() == TARGETS_PROTOCOL;
             break;

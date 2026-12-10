@@ -14,6 +14,9 @@ extern char fake_status[64];
 extern int fake_menu_count;               /* items of the last menu shown, -1 = none */
 extern ui_menu_item_t fake_menu[UI_MENU_LIMIT];
 
+extern double fake_home_lat, fake_home_lon;   /* plat_home() */
+extern int fake_radar;                    /* plat_radar() calls */
+
 void fake_reset(void);
 void fake_ha(const char *lines);          /* a write from Home Assistant, '\n' between lines */
 extern void (*fake_on_recv)(void);    /* once, as the next line is read: input from another task */

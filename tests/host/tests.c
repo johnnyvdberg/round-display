@@ -151,8 +151,9 @@ static void test_requests_and_menu(void)
     app_on_menu();
     tick(10);
     CHECK(fake_view == UI_VIEW_MENU);
-    /* Lights, Curtains (one item each), Speaker; scenes are no item of their own */
-    CHECK(fake_menu_count == 3);
+    /* Lights, Curtains (one item each), Speaker, then Radar; scenes are no item of their own */
+    CHECK(fake_menu_count == 4);
+    CHECK(fake_menu[3].id == APP_MENU_RADAR && fake_menu[3].icon == UI_ICON_RADAR);
     CHECK(fake_menu[0].id == APP_MENU_LIGHTS);
     CHECK_STR(fake_menu[0].label, "Lights");
     CHECK_STR(fake_menu[0].value, "33");     /* (50 + 50 + 0) / 3 */
@@ -187,6 +188,25 @@ static void test_big_menu(void)
     app_on_menu();
     tick(10);
     CHECK(fake_menu_count == UI_MENU_LIMIT - 1);
+    CHECK(fake_menu[fake_menu_count - 1].id == APP_MENU_RADAR);   /* Radar keeps its place, last */
+    app_on_menu_pick(APP_MENU_RADAR);
+    tick(10);
+    CHECK(fake_radar == 1);
+}
+
+/* the home Home Assistant sends goes to the platform, for the radar */
+static void test_home(void)
+{
+    double lat, lon;
+    int slot;
+    CHECK(targets_apply("H 51.8492 4.2436", &slot) == TGT_HOME && targets_home(&lat, &lon));
+    CHECK(lat > 51.849 && lat < 51.8493 && lon > 4.2435 && lon < 4.2437);
+    CHECK(targets_apply("H 91 4", &slot) == TGT_NONE && targets_apply("H x", &slot) == TGT_NONE);
+    CHECK(targets_apply("H 12.5", &slot) == TGT_NONE);
+    connect(LIVING);
+    fake_ha("H -33.9 151.2\n");
+    tick(10);
+    CHECK(fake_home_lat == -33.9 && fake_home_lon == 151.2);
 }
 
 static void test_lights_pacing(void)
@@ -436,9 +456,31 @@ static void test_resync_on_wake(void)
     connect(LIVING);
     fake_clear_sent();
     fake_now += 31u * 60u * 1000u;            /* half an hour later the screen wakes */
-    app_home();
+    app_wake();
     tick(10);
     CHECK_STR(fake_sent(), "sync");
+}
+
+/* waking comes back to the screen it showed, with the menu closed */
+static void test_wake_keeps_screen(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(6);                     /* the speaker's dial */
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    app_wake();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    fake_finger = true;                      /* asleep with the menu open over the curtains */
+    app_on_menu_pick(APP_MENU_COVERS);
+    tick(10);
+    app_on_menu();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_MENU);
+    app_wake();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_COVERS);
+    fake_finger = false;
 }
 
 int main(void)
@@ -449,9 +491,11 @@ int main(void)
         { "sync and version", test_sync_and_version },
         { "requests and menu", test_requests_and_menu },
         { "big menu", test_big_menu },
+        { "home for the radar", test_home },
         { "lights pacing", test_lights_pacing },
         { "curtains settle", test_curtains_settle },
         { "resync on wake", test_resync_on_wake },
+        { "wake keeps the screen", test_wake_keeps_screen },
         { "no ui without the lock", test_no_ui_without_lock },
         { "goals expire", test_goals_expire },
         { "preset kept as covers move", test_preset_kept },

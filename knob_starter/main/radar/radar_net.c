@@ -1,0 +1,180 @@
+/* radar_net.c — see radar_net.h */
+#include "radar_net.h"
+#include <stdio.h>
+#include <string.h>
+#include "esp_crt_bundle.h"
+#include "esp_event.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
+#include "netcfg.h"
+#include "radar_mem.h"
+#include "radar_ui.h"
+
+static const char *TAG = "radar_net";
+
+#define BIT_IP     BIT0
+#define BIT_RUN    BIT1               /* not paused */
+#define STACK      (10 * 1024)        /* TLS: in PSRAM, the task never writes flash */
+
+static const struct { const char *name, *fmt; } FEEDS[] = {
+    { "airplanes.live", "https://api.airplanes.live/v2/point/%.4f/%.4f/%d" },
+    { "adsb.lol", "https://api.adsb.lol/v2/point/%.4f/%.4f/%d" },
+};
+#define N_FEEDS (int)(sizeof FEEDS / sizeof FEEDS[0])
+
+static const radar_net_cb_t *s_cb;
+static EventGroupHandle_t s_ev;
+static volatile double s_lat, s_lon;
+static volatile int s_radius = 40;
+static char *s_body;                  /* PSRAM */
+static size_t s_len;
+static bool s_paused;
+
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+        if (s_cb->wifi) s_cb->wifi(RADAR_BUSY, "joining");
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        xEventGroupClearBits(s_ev, BIT_IP);
+        if (!s_paused) {
+            esp_wifi_connect();                /* the driver paces its own retries */
+            if (s_cb->wifi) s_cb->wifi(RADAR_FAILED, "not joined, trying again");
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        xEventGroupSetBits(s_ev, BIT_IP);
+        if (s_cb->wifi) s_cb->wifi(RADAR_OK, "connected");
+    }
+}
+
+static esp_err_t on_http(esp_http_client_event_t *e)
+{
+    if (e->event_id == HTTP_EVENT_ON_DATA && e->data_len > 0) {
+        if (s_len + e->data_len >= RADAR_BODY_MAX) return ESP_FAIL;   /* cut: the parse fails */
+        memcpy(s_body + s_len, e->data, e->data_len);
+        s_len += e->data_len;
+    }
+    return ESP_OK;
+}
+
+/* one poll of feed f; false and why if it didn't work */
+static bool poll_feed(esp_http_client_handle_t *c, int f, char *why, size_t n)
+{
+    char url[96];
+    snprintf(url, sizeof url, FEEDS[f].fmt, s_lat, s_lon, s_radius);
+    if (!*c) {
+        esp_http_client_config_t cfg = {
+            .url = url,
+            .event_handler = on_http,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .timeout_ms = 8000,
+            .keep_alive_enable = true,
+            .buffer_size = 4096,
+            .user_agent = "knob-radar/1.0",
+        };
+        *c = esp_http_client_init(&cfg);
+        if (!*c) { snprintf(why, n, "no memory"); return false; }
+    } else {
+        esp_http_client_set_url(*c, url);
+    }
+    s_len = 0;
+    esp_err_t err = esp_http_client_perform(*c);
+    int status = esp_http_client_get_status_code(*c);
+    if (err != ESP_OK || status != 200) {
+        if (err != ESP_OK) snprintf(why, n, "%s: %s", FEEDS[f].name, esp_err_to_name(err));
+        else snprintf(why, n, "%s: HTTP %d", FEEDS[f].name, status);
+        esp_http_client_cleanup(*c);           /* a new connection next time */
+        *c = NULL;
+        return false;
+    }
+    s_body[s_len] = 0;
+    s_cb->body(s_body, s_len, now_ms(), FEEDS[f].name);
+    return true;
+}
+
+static void task(void *arg)
+{
+    esp_http_client_handle_t c = NULL;
+    int feed = 0, fails = 0;
+    for (;;) {
+        xEventGroupWaitBits(s_ev, BIT_IP | BIT_RUN, pdFALSE, pdTRUE, portMAX_DELAY);
+        uint32_t t0 = now_ms();
+        char why[64];
+        if (poll_feed(&c, feed, why, sizeof why)) {
+            fails = 0;
+        } else {
+            ESP_LOGW(TAG, "%s", why);
+            if (s_cb->failed) s_cb->failed(why);
+            if (++fails >= 2) {                /* the other feed */
+                feed = (feed + 1) % N_FEEDS;
+                fails = 0;
+            }
+        }
+        int32_t left = RADAR_POLL_MS - (int32_t)(now_ms() - t0);
+        if (left > 0) vTaskDelay(pdMS_TO_TICKS(left));
+    }
+}
+
+bool radar_net_start(const radar_net_cb_t *cb)
+{
+    s_cb = cb;
+    wifi_config_t wc = { 0 };
+    char ssid[33], pass[65];
+    if (!netcfg_saved(ssid, pass)) {
+        if (cb->wifi) cb->wifi(RADAR_FAILED, "none saved: set it up first");
+        return false;
+    }
+    memcpy(wc.sta.ssid, ssid, strnlen(ssid, sizeof wc.sta.ssid));   /* 32 bytes, need not end in 0 */
+    strlcpy((char *)wc.sta.password, pass, sizeof wc.sta.password);
+    s_body = RADAR_CALLOC(RADAR_BODY_MAX, 1);
+    s_ev = xEventGroupCreate();
+    if (!s_body || !s_ev) return false;
+    xEventGroupSetBits(s_ev, BIT_RUN);
+    esp_err_t e = esp_netif_init();
+    if (e == ESP_OK) e = esp_event_loop_create_default();
+    if (e == ESP_ERR_INVALID_STATE) e = ESP_OK;
+    if (e != ESP_OK) return false;
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
+    if (esp_wifi_init(&ic) != ESP_OK) return false;
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi, NULL);
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    wc.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    if (esp_wifi_start() != ESP_OK) return false;
+    return xTaskCreatePinnedToCoreWithCaps(task, "radar_net", STACK, NULL, 3, NULL, tskNO_AFFINITY,
+                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
+}
+
+void radar_net_area(double lat, double lon, float radius_nm)
+{
+    s_lat = lat;
+    s_lon = lon;
+    int r = (int)(radius_nm + 0.99f);
+    s_radius = r < 5 ? 5 : r > 250 ? 250 : r;
+}
+
+void radar_net_pause(bool pause)
+{
+    if (!s_ev || pause == s_paused) return;
+    s_paused = pause;
+    if (pause) {
+        xEventGroupClearBits(s_ev, BIT_RUN);
+        esp_wifi_stop();
+    } else {
+        xEventGroupSetBits(s_ev, BIT_RUN);
+        esp_wifi_start();                      /* STA_START: connect */
+    }
+}

@@ -157,7 +157,7 @@ from *menu → Settings → Wi-Fi & setup*, and then opens a setup page. See
 On the knob (the screens carry no gesture hints; this is the whole vocabulary):
 - **Home:** a summary of one room: its temperature if it has a thermostat (else how many devices
   are on) and a line per kind of device. No screen shows the room's name. Waking the screen
-  always comes back here.
+  comes back to the screen it showed (the menu, if open, is closed).
   **Turn:** the next room. **Tap:** the room's last-used device.
 - **Device:** the dial. **Turn:** set it. **Tap:** back to the room.
 - **Curtains** (a room's covers): one ring each, nested, the first outermost; a ring is lit as far
@@ -181,6 +181,7 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
 - **Long press** anywhere: the radial menu, the room's devices around the edge (7 at most) and
   Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.
+- **Radar** (in the menu, last before Settings): local air traffic. See [Radar](#radar) below.
 - **Settings:** Wi-Fi & setup, USB drive, haptics, and the stress test.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
   when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
@@ -196,6 +197,70 @@ settings. Done (or Skip) on that screen restarts the knob: once Wi-Fi has run,
 lwIP's task (`tiT`) can't be stopped, and a restart gives its RAM back (settings are already in
 flash). Leaving the screen from the console (`open home`, `wifi off`) doesn't restart, so tests can
 cycle Wi-Fi.
+
+### Radar
+
+The Radar menu item restarts the knob into the radar, an app of its own; **Exit** (in its layer
+menu) restarts it back. While it runs, the knob runs nothing else: no Bluetooth link to Home
+Assistant (the radar doesn't use it), no Home Assistant screens. Its map, aircraft and screens are
+allocated in PSRAM when it opens and are gone when it exits; it fetches nothing in the background,
+and nothing at all while the screen is off. A crash in the radar boots back into normal mode.
+
+- **Scope:** centred on home, north up, at true range and bearing (azimuthal equidistant). Water
+  is tinted, with the coast drawn along it; range rings and a compass round the edge. The range is
+  at the top, the aircraft count and the age of the last answer at the bottom.
+- **Turn:** zoom, 2.5 to 160 NM from the centre to the edge, four detents a doubling. The range
+  shows big for a moment.
+- **Aircraft:** symbols for light aircraft (and gliders, balloons, drones), airliners, heavies and
+  helicopters, by the ADS-B emitter category, or the type when there is none. Teal: landing on
+  or leaving a runway; warm white: below 10,000 ft; grey: above; coral: an emergency squawk
+  (7500, 7600, 7700) or status; faint: on the ground. Dimmed after 20 s without a position, gone
+  after 60 s. The last five positions trail as dots. A label (callsign, then hundreds of feet,
+  climbing ↑ or descending ↓, and ground speed: `KLM1234` / `035↓ 168`) goes where it covers
+  nothing else; the rest go without.
+- **Tap an aircraft:** a card on the other half of the screen (callsign, type, operator; feet,
+  knots, NM away) and its path. **Tap the card:** details: altitude, vertical speed, ground
+  speed, airspeed and Mach, track, heading, the wind there (as reported, or from airspeed and
+  heading against ground speed and track), squawk, range and bearing from you, how long ago.
+  **Tap:** back. **Tap elsewhere:** the card goes.
+- **Long press:** the layer menu round the edge: Airports (runways and names), Approaches (the
+  runways in use, a 10 NM line out along the final approach), Paths (every aircraft's last
+  8 minutes), Vectors (where each will be in a minute), Labels; Exit at the bottom.
+- **Movement** between answers is dead reckoning: along the aircraft's turn at its reported turn
+  rate (or the one from its last two tracks), at its ground speed. A new position isn't jumped
+  to: the difference fades out over about a second.
+- **Runways in use** are worked out from the traffic: an aircraft lined up within 15° of a
+  runway, on its extended centreline (a funnel widening from 0.4 NM), within 12 NM, low enough for
+  a ~3° path and not climbing is landing on it; one climbing out along it is leaving it. A
+  runway stays in use for 10 minutes after its last one.
+- **Home:** Home Assistant's `zone.home`, which the blueprint sends with each sync (`H <lat>
+  <lon>`; older knobs skip the line). The setup page (*Radar*) can set another place instead.
+- **Data:** traffic from [airplanes.live](https://airplanes.live/) (`/v2/point`, every 3 s, out
+  to a little past the edge), or [adsb.lol](https://adsb.lol/) when that fails twice; both public,
+  no key. The radar joins the saved Wi-Fi network itself (set it up on the setup screen first).
+- **Memory:** in PSRAM: the background picture (360 x 360 RGB565, 253 KB), up to 600 aircraft with
+  their paths (~330 KB), the answer (up to 1.5 MB, usually 100-400 KB), the 144 pre-rotated
+  symbols, the airport and runway tables, the fetch task's stack and mbedTLS's buffers
+  (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`; nothing else uses TLS). Internal RAM keeps what the
+  screen needs fast: LVGL's draw buffers.
+- **Drawing:** the background (water, rings, compass, runways, approaches, paths, history dots)
+  is a picture drawn by `radar_gfx.c` on a zoom, a layer change or an answer. Over it, one object
+  draws the aircraft. A 50 ms timer moves them and invalidates only the small boxes of those that
+  moved a whole pixel or turned to the next of 36 pre-rotated symbols, so a frame redraws a few
+  small areas, not the scope.
+
+**The map** (`main/radar/radar_map.bin`, ~0.5 MB in flash) is made by `tools/make_radar_map.py`
+for one centre, Abbenbroek by default: airports and runways from OurAirports (public domain), and
+the water, built with shapely from the OpenStreetMap coastline, rivers, lakes and harbour basins
+(and Natural Earth's lakes further out). The water isn't drawn on the knob: each of the 25 zoom
+levels is a picture baked by the tool, generalized for its scale (strips of land and channels
+under a pixel wide closed or dropped, so the delta stays legible), with 4 shades of water and of
+coast, run-length coded. On the knob a zoom unpacks one into the background. For another home,
+run the tool with `--lat` and `--lon` (`--preview DIR` writes each level as a PNG) and build
+again; a centre away from the map's moves the water with it, and far away there is none.
+
+Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), shown on
+the radar's loading screen; airports from [OurAirports](https://ourairports.com/data/).
 
 ### USB drive mode (SD card on your computer)
 

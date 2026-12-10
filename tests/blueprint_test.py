@@ -107,6 +107,7 @@ def reset():
                                                            "group_name": "Living room"})
     put("sensor.grid", "640", {"unit_of_measurement": "W"})
     put("sensor.gas", "2.43", {"unit_of_measurement": "m³"})
+    put("zone.home", "0", {"friendly_name": "Home", "latitude": 51.849176, "longitude": 4.243591})
     for e in ["light.living_room_ceiling", "light.living_room_floor", "cover.window_left", "climate.thermostat"]:
         AREA[e] = "Living Room"
 
@@ -172,6 +173,10 @@ def test_sync():
     check("P 2 100 60" in lines, "cover presets")
     check("S 2 60" in lines and "X 3 heating" in lines and "C 3 20.8" in lines, "states")
     check("E grid 640" in lines and "E gas_day 2430" in lines, "the energy")
+    check("H 51.8492 4.2436" in lines, "home, for the radar")
+    del DB["zone.home"]
+    check(not any(x.startswith("H ") for x in lines_of(run({"id": "command", "event": {"data": {"payload": "sync"}}}))),
+          "no home zone: no H line")
 
 
 def test_resync_trigger():

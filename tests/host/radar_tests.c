@@ -1,0 +1,317 @@
+/* radar_tests.c — host tests of the radar's core: the feed parser, the aircraft model (dead
+ * reckoning, easing, expiry, runway inference), the map reader and the rasteriser.
+ * make -C tests/host */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "radar/radar_gfx.h"
+#include "radar/radar_json.h"
+#include "radar/radar_map.h"
+#include "radar/radar_model.h"
+
+static int s_failed, s_checks;
+#define CHECK(c) do { s_checks++; if (!(c)) { s_failed++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#define NEAR(a, b, eps) CHECK(fabs((double)(a) - (double)(b)) <= (eps))
+
+/* ------------------------------------------------------------------- json ---- */
+static rj_ac_t s_ac[8];
+static int s_n;
+static void keep(const rj_ac_t *a, void *ctx) { (void)ctx; if (s_n < 8) s_ac[s_n++] = *a; }
+
+static void test_json(void)
+{
+    const char *j =
+        "{\"ac\":[{\"hex\":\"484f6d\",\"type\":\"adsb_icao\",\"flight\":\"KLM1234 \",\"r\":\"PH-BXA\",\"t\":\"B738\","
+        "\"desc\":\"BOEING 737-800\",\"ownOp\":\"KLM\",\"alt_baro\":3500,\"alt_geom\":3600,\"gs\":182.4,\"ias\":170,"
+        "\"tas\":180,\"mach\":0.284,\"wd\":250,\"ws\":18,\"track\":238.5,\"track_rate\":-1.5,\"baro_rate\":-768,"
+        "\"squawk\":\"1000\",\"emergency\":\"none\",\"category\":\"A3\",\"nav_altitude_mcp\":2000,\"lat\":51.95,"
+        "\"lon\":4.43,\"nic\":8,\"mlat\":[],\"tisb\":[],\"nav_modes\":[\"approach\",\"lnav\"],\"seen_pos\":0.4,"
+        "\"seen\":0.1,\"rssi\":-20.5,\"true_heading\":236.2},\n"
+        " {\"hex\":\"~2a0001\",\"alt_baro\":\"ground\",\"gs\":12,\"lat\":51.9,\"lon\":4.4,\"flight\":\"\\u00e9\\\"x\"},"
+        " {\"hex\":\"3c6444\",\"lat\":51.0,\"emergency\":\"general\",\"squawk\":\"7700\",\"alt_baro\":null}],"
+        "\"msg\":\"No error\",\"now\":1765372800123,\"total\":3,\"ctime\":1765372800123,\"ptime\":5}";
+    double now;
+    s_n = 0;
+    CHECK(rj_parse(j, strlen(j), keep, NULL, &now) == 3);
+    NEAR(now, 1765372800.123, 1e-3);
+    rj_ac_t *a = &s_ac[0];
+    CHECK(a->hex == 0x484f6d);
+    CHECK(!strcmp(a->flight, "KLM1234") && !strcmp(a->reg, "PH-BXA") && !strcmp(a->type, "B738"));
+    CHECK(!strcmp(a->desc, "BOEING 737-800") && !strcmp(a->op, "KLM") && !strcmp(a->cat, "A3"));
+    CHECK(a->alt == 3500 && !a->ground && !a->emergency && a->nav_alt == 2000);
+    NEAR(a->gs, 182.4, 1e-3); NEAR(a->trk, 238.5, 1e-4); NEAR(a->rate, -1.5, 1e-6); NEAR(a->vs, -768, 1e-6);
+    NEAR(a->mach, 0.284, 1e-6); NEAR(a->hdg, 236.2, 1e-4); NEAR(a->wd, 250, 0); NEAR(a->ws, 18, 0);
+    NEAR(a->lat, 51.95, 1e-9); NEAR(a->lon, 4.43, 1e-9); NEAR(a->seen_pos, 0.4, 1e-6);
+    uint32_t want = RJ_POS | RJ_ALT | RJ_GS | RJ_TRK | RJ_RATE | RJ_VS | RJ_TAS | RJ_IAS | RJ_MACH | RJ_HDG | RJ_NAV_ALT | RJ_WIND | RJ_SEEN_POS;
+    CHECK(a->have == want);
+    a = &s_ac[1];
+    CHECK(a->hex == (0x2a0001 | RJ_HEX_OTHER) && a->ground && (a->have & RJ_ALT) && !strcmp(a->flight, "?\"x"));
+    a = &s_ac[2];                                    /* lat without lon: no position */
+    CHECK(!(a->have & RJ_POS) && !(a->have & RJ_ALT) && a->emergency && !strcmp(a->squawk, "7700"));
+
+    const char *readsb = "{ \"now\" : 1765372800.5, \"messages\": 1, \"aircraft\" : [ ] }";
+    s_n = 0;
+    CHECK(rj_parse(readsb, strlen(readsb), keep, NULL, &now) == 0);
+    NEAR(now, 1765372800.5, 1e-6);
+    const char *bad[] = { "", "[]", "{\"ac\":[{\"hex\":\"1\"", "{\"ac\":[{\"hex\":}]}", "{\"msg\":\"x\"}", "<html>" };
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(rj_parse(bad[i], strlen(bad[i]), keep, NULL, &now) == -1);
+    /* a long string is cut, not in a UTF-8 character */
+    const char *cut = "{\"ac\":[{\"hex\":\"1\",\"r\":\"ABCDEFGHIJ\xC3\xA9xyz\"}]}";
+    s_n = 0;
+    CHECK(rj_parse(cut, strlen(cut), keep, NULL, NULL) == 1 && !strcmp(s_ac[0].reg, "ABCDEFGHIJ"));
+}
+
+/* ------------------------------------------------------------------ model ---- */
+static rj_ac_t fix(uint32_t hex, double lat, double lon, float trk, float gs, int alt)
+{
+    rj_ac_t a;
+    memset(&a, 0, sizeof a);
+    a.hex = hex;
+    a.lat = lat;
+    a.lon = lon;
+    a.trk = trk;
+    a.gs = gs;
+    a.alt = alt;
+    a.have = RJ_POS | RJ_TRK | RJ_GS | RJ_ALT | RJ_SEEN_POS;
+    return a;
+}
+
+static void test_model(void)
+{
+    rm_t m;
+    const double LAT = 51.85, LON = 4.24;
+    CHECK(rm_init(&m, NULL, LAT, LON));
+    float x, y, t;
+    /* projection: 1 degree of latitude north is 60 NM, near enough */
+    geo_xy(&m.home, LAT + 1, LON, &x, &y);
+    NEAR(x, 0, 1e-3); NEAR(y, 60.04, 0.05);
+
+    /* straight: 360 kt east is 0.1 NM a second */
+    rj_ac_t a = fix(0xABC, LAT, LON, 90, 360, 20000);
+    uint32_t now = 100000;
+    rm_add(&m, &a, now);
+    rm_poll_done(&m, now);
+    CHECK(m.n == 1 && rm_find(&m, 0xABC) == 0 && rm_find(&m, 0xABD) == -1);
+    rm_pos(&m.ac[0], now + 10000, &x, &y, &t);
+    NEAR(x, 1.0, 1e-4); NEAR(y, 0, 1e-4); NEAR(t, 90, 1e-3);
+
+    /* a turn: 3 deg/s for RM_TURN_S (30 s) is a quarter circle of radius v / w, then straight on */
+    a = fix(0xDEF, LAT, LON, 0, 360, 20000);
+    a.rate = 3;
+    a.have |= RJ_RATE;
+    rm_add(&m, &a, now);
+    int k = rm_find(&m, 0xDEF);
+    float r = 0.1f / (3 * 3.14159265f / 180);
+    rm_pos(&m.ac[k], now + 15000, &x, &y, &t);     /* half way: 45 degrees round */
+    NEAR(x, r * (1 - cos(45 * GEO_RAD)), 1e-3); NEAR(y, r * sin(45 * GEO_RAD), 1e-3); NEAR(t, 45, 1e-2);
+    rm_pos(&m.ac[k], now + 30000, &x, &y, &t);
+    NEAR(x, r, 1e-3); NEAR(y, r, 1e-3); NEAR(t, 90, 1e-2);
+    rm_pos(&m.ac[k], now + 40000, &x, &y, &t);     /* then straight: 1 NM east */
+    NEAR(x, r + 1.0, 1e-3); NEAR(y, r, 1e-3); NEAR(t, 90, 1e-2);
+
+    /* a new fix a little off the dead reckoning is eased in, not jumped to */
+    rm_pos(&m.ac[0], now + 5000, &x, &y, &t);       /* drawn at 0.5 NM east */
+    a = fix(0xABC, LAT + 0.1 / 60, LON + 0.5 / 60 / cos(LAT * GEO_RAD), 90, 360, 20000);   /* 0.1 NM north */
+    rm_add(&m, &a, now + 5000);
+    float x2, y2;
+    rm_pos(&m.ac[0], now + 5000, &x2, &y2, &t);
+    NEAR(x2, x, 2e-3); NEAR(y2, y, 2e-3);           /* no jump */
+    rm_pos(&m.ac[0], now + 5000 + 5 * RM_EASE_MS, &x2, &y2, &t);
+    NEAR(y2, 0.1, 2e-3);                            /* then on the fix */
+    /* far off: jumped to */
+    a = fix(0xABC, LAT + 5.0 / 60, LON, 90, 360, 20000);
+    rm_add(&m, &a, now + 6000);
+    rm_pos(&m.ac[0], now + 6000, &x2, &y2, &t);
+    NEAR(y2, 5.0, 0.01);
+
+    /* the turn rate from two tracks when none is reported */
+    a = fix(0x111, LAT, LON, 100, 200, 5000);
+    rm_add(&m, &a, now);
+    a = fix(0x111, LAT, LON + 0.001, 110, 200, 5000);
+    rm_add(&m, &a, now + 4000);
+    NEAR(m.ac[rm_find(&m, 0x111)].rate, 2.5, 1e-3);
+
+    /* the path: a point every RM_TRAIL_MS */
+    int before = m.ac[rm_find(&m, 0x111)].trail_n;
+    a = fix(0x111, LAT, LON + 0.002, 110, 200, 5000);
+    rm_add(&m, &a, now + 4000 + RM_TRAIL_MS);
+    CHECK(m.ac[rm_find(&m, 0x111)].trail_n == before + 1);
+    CHECK(rm_trail(&m.ac[rm_find(&m, 0x111)], 0, &x, &y) && !rm_trail(&m.ac[rm_find(&m, 0x111)], 99, &x, &y));
+
+    /* a position RM_DROP_MS old is dropped; the table and the hash stay right */
+    for (uint32_t h = 0x200; h < 0x200 + 50; h++) {
+        a = fix(h, LAT, LON, 0, 100, 1000);
+        rm_add(&m, &a, now);
+    }
+    int n = m.n;
+    a = fix(0x200, LAT, LON, 0, 100, 1000);
+    rm_add(&m, &a, now + RM_DROP_MS);
+    rm_poll_done(&m, now + RM_DROP_MS + 7000);       /* 0xABC's last fix was at now + 6000 */
+    CHECK(m.n < n && rm_find(&m, 0x200) >= 0 && rm_find(&m, 0x201) == -1 && rm_find(&m, 0xABC) == -1);
+    for (int i = 0; i < m.n; i++) CHECK(rm_find(&m, m.ac[i].d.hex) == i);
+    /* reported seen_pos: the fix is that much older */
+    a = fix(0x999, LAT, LON, 0, 100, 1000);
+    a.seen_pos = 70;
+    rm_add(&m, &a, now);
+    CHECK(rm_find(&m, 0x999) == -1);
+    rm_free(&m);
+}
+
+/* a map with one airport, runway 06/24 at home pointing 060, and 2 zoom levels */
+static size_t make_map(uint8_t *b, double lat, double lon)
+{
+    size_t o = 0;
+#define PUT(v, n) do { uint32_t v_ = (uint32_t)(v); for (int i_ = 0; i_ < (n); i_++) b[o++] = (uint8_t)(v_ >> (8 * i_)); } while (0)
+    memcpy(b, "RMAP", 4); o = 4;
+    PUT(2, 2); PUT(1, 2); PUT(1, 2); PUT(2, 2); PUT(4, 2); PUT(4, 2);
+    PUT((int32_t)lrint(lat * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4); PUT(175, 2); PUT(25, 2); PUT(0, 4);
+    PUT((int32_t)lrint(lat * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4); PUT(-10, 2); PUT(0, 2); PUT(1, 1); PUT(0, 1);
+    memcpy(b + o, "EHRD", 4); o += 4; memcpy(b + o, "RTM", 3); o += 3; b[o++] = 0;
+    memset(b + o, 0, 24); memcpy(b + o, "Rotterdam", 9); o += 24; o += 2;
+    double dlat = 1.0 / 60 * cos(60 * GEO_RAD), dlon = 1.0 / 60 * sin(60 * GEO_RAD) / cos(lat * GEO_RAD);  /* 1 NM at 060 */
+    PUT((int32_t)lrint(lat * 1e6), 4); PUT((int32_t)lrint(lon * 1e6), 4);
+    PUT((int32_t)lrint((lat + dlat) * 1e6), 4); PUT((int32_t)lrint((lon + dlon) * 1e6), 4);
+    PUT(-12, 2); PUT(6076, 2); memcpy(b + o, "06\0\0", 4); o += 4; memcpy(b + o, "24\0\0", 4); o += 4; PUT(1, 1); PUT(45, 1); PUT(0, 2);
+    size_t tab = o;
+    o += 12;
+    size_t z0 = o;
+    b[o++] = 1 << 4 | 15; b[o++] = 0;          /* 16 px of 1 */
+    size_t z1 = o;
+    b[o++] = 2 << 4 | 3; b[o++] = 3 << 4 | 11; /* 4 px of 2, 12 px of 3 */
+    size_t e = o;
+    o = tab; PUT(z0, 4); PUT(z1, 4); PUT(e, 4);
+    return e;
+#undef PUT
+}
+
+static void test_map_and_runways(void)
+{
+    static uint8_t file[512];
+    const double LAT = 51.95, LON = 4.44;
+    size_t size = make_map(file, LAT, LON);
+    rmap_t map;
+    CHECK(rmap_load(&map, file, size));
+    CHECK(map.n_apt == 1 && map.n_rwy == 1 && map.n_zoom == 2 && map.size_px == 4);
+    CHECK(!memcmp(map.apt[0].ident, "EHRD", 4) && map.apt[0].elev_ft == -10 && map.rwy[0].length_ft == 6076);
+    NEAR(rmap_zoom_nm(&map, 0), 2.5, 1e-6); NEAR(rmap_zoom_nm(&map, 4), 5.0, 1e-5);
+    uint16_t pal[16], px[16];
+    for (int i = 0; i < 16; i++) pal[i] = (uint16_t)(100 + i);
+    CHECK(rmap_water(&map, 0, pal, px, 0, 0));
+    for (int i = 0; i < 16; i++) CHECK(px[i] == 101);
+    CHECK(rmap_water(&map, 1, pal, px, 0, 0));
+    CHECK(px[0] == 102 && px[3] == 102 && px[4] == 103 && px[15] == 103);
+    CHECK(rmap_water(&map, 1, pal, px, 1, 1));         /* moved: right and down, pal[0] where it isn't */
+    CHECK(px[0] == 100 && px[3] == 100 && px[4] == 100 && px[5] == 102 && px[7] == 102 && px[9] == 103 && px[15] == 103);
+    CHECK(!rmap_water(&map, 2, pal, px, 0, 0));
+    file[4] = 1;
+    rmap_t bad;
+    CHECK(!rmap_load(&bad, file, size));
+    file[4] = 2;
+    CHECK(!rmap_load(&bad, file, size - 1));
+
+    /* runway 06 from home: landing at 060, the threshold at home; 24 lands at 240 */
+    rm_t m;
+    CHECK(rm_init(&m, &map, LAT, LON));
+    CHECK(m.n_end == 2);
+    NEAR(m.end[0].hdg, 60, 0.2); NEAR(m.end[1].hdg, 240, 0.2); NEAR(m.end[0].len_nm, 1.0, 0.01);
+    CHECK(!memcmp(m.end[0].id, "06", 3) && !memcmp(m.end[1].id, "24", 3));
+    uint32_t now = 1000;
+    /* 5 NM out on the extended centreline of 06 (at 240 from it), 1600 ft, coming down at 060 */
+    double d = 5.0 / 60, b = 240 * GEO_RAD;
+    rj_ac_t a = fix(0x1, LAT + d * cos(b), LON + d * sin(b) / cos(LAT * GEO_RAD), 61, 140, 1600);
+    a.vs = -700;
+    a.have |= RJ_VS;
+    rm_add(&m, &a, now);
+    /* the same but at 9000 ft: not landing */
+    rj_ac_t hi = a;
+    hi.hex = 0x2;
+    hi.alt = 9000;
+    rm_add(&m, &hi, now);
+    /* climbing out past the far end of 24 ... at 240, 2 NM past 24's threshold */
+    rj_ac_t dep = fix(0x3, LAT + 2.0 / 60 * cos(b), LON + 2.0 / 60 * sin(b) / cos(LAT * GEO_RAD), 240, 160, 1500);
+    dep.vs = 2000;
+    dep.have |= RJ_VS;
+    rm_add(&m, &dep, now);
+    rm_poll_done(&m, now);
+    rm_ac_t *ar = &m.ac[rm_find(&m, 0x1)], *h = &m.ac[rm_find(&m, 0x2)], *dp = &m.ac[rm_find(&m, 0x3)];
+    CHECK(ar->phase == RM_ARR && ar->rwy == 0);
+    CHECK(h->phase == RM_NONE && h->rwy == -1);
+    CHECK(dp->phase == RM_DEP && dp->rwy == 1);
+    CHECK(rm_active(&m.end[0], now + 60000, true) && !rm_active(&m.end[0], now, false));
+    CHECK(rm_active(&m.end[1], now, false) && !rm_active(&m.end[1], now + RM_ACTIVE_MS, false));
+    rm_free(&m);
+    rmap_free(&map);
+}
+
+/* -------------------------------------------------------------------- gfx ---- */
+static void test_gfx(void)
+{
+    static uint16_t px[32 * 32];
+    gfx_t g = { px, 32, 32 };
+    CHECK(gfx_565s(0xFF0000) == 0x00F8 && gfx_565s(0x0000FF) == 0x1F00);
+    CHECK(gfx_mix(0x000000, 0xFFFFFF, 255) == 0xFFFFFF && gfx_mix(0x204060, 0x204060, 77) == 0x204060);
+    memset(px, 0, sizeof px);
+    gfx_blend(&g, 3, 3, 0xFFFFFF, 255);
+    CHECK(px[3 * 32 + 3] == 0xFFFF);
+    gfx_blend(&g, -1, 3, 0xFFFFFF, 255);                 /* clipped, no write */
+    gfx_blend(&g, 32, 3, 0xFFFFFF, 255);
+    gfx_blend(&g, 4, 4, 0xFFFFFF, 128);                  /* half: about half green */
+    uint16_t v = (uint16_t)(px[4 * 32 + 4] >> 8 | px[4 * 32 + 4] << 8);
+    CHECK(((v >> 5) & 63) >= 30 && ((v >> 5) & 63) <= 33);
+    /* a horizontal line on a pixel row: full on that row, nothing around it */
+    memset(px, 0, sizeof px);
+    gfx_line(&g, 2, 10.0f, 20, 10.0f, 0xFFFFFF, 255);
+    CHECK(px[10 * 32 + 10] == 0xFFFF && px[9 * 32 + 10] == 0 && px[11 * 32 + 10] == 0 && px[10 * 32 + 25] == 0);
+    gfx_line(&g, -50, -50, 100, 100, 0xFFFFFF, 255);     /* far off both ends: clipped, no write outside */
+    gfx_thick(&g, 5, 20, 25, 20, 3, 0x00FF00, 255);
+    CHECK(px[20 * 32 + 15] == gfx_565s(0x00FF00) && px[24 * 32 + 15] == 0);
+    memset(px, 0, sizeof px);
+    gfx_ring(&g, 16, 16, 10, 0xFFFFFF, 255);
+    CHECK(px[16 * 32 + 16] == 0 && px[16 * 32 + 26] != 0 && px[6 * 32 + 16] != 0 && px[16 * 32 + 5] != 0);
+    gfx_ring(&g, 16, 16, 100, 0xFFFFFF, 255);            /* bigger than the buffer */
+    gfx_dot(&g, 16, 16, 2, 0xFF0000, 255);
+    CHECK(px[16 * 32 + 16] == gfx_565s(0xFF0000));
+    static uint8_t a8[GFX_KINDS][GFX_SPRITE * GFX_SPRITE], b8[GFX_SPRITE * GFX_SPRITE];
+    int area[GFX_KINDS];
+    for (int k = 0; k < GFX_KINDS; k++) {
+        gfx_plane(a8[k], k, 0);
+        area[k] = 0;
+        for (int i = 0; i < GFX_SPRITE * GFX_SPRITE; i++) area[k] += a8[k][i];
+        CHECK(a8[k][0] == 0 && a8[k][15] == 0 && a8[k][15 * 16] == 0);   /* fits the box */
+    }
+    CHECK(area[GFX_LIGHT] < area[GFX_JET] && area[GFX_JET] < area[GFX_HEAVY]);
+    CHECK(a8[GFX_JET][2 * 16 + 8] > 0 && a8[GFX_JET][2 * 16 + 2] == 0);      /* nose up, wings behind it */
+    CHECK(a8[GFX_JET][9 * 16 + 2] > 0 && a8[GFX_JET][9 * 16 + 13] > 0);
+    CHECK(a8[GFX_HELI][2 * 16 + 4] > 0 && a8[GFX_HELI][2 * 16 + 8] == 0);    /* the rotor's ring */
+    gfx_plane(b8, GFX_JET, 90);                                              /* nose right */
+    CHECK(b8[8 * 16 + 13] > 0 && b8[2 * 16 + 8] == 0);
+    for (int i = 0; i < GFX_SPRITE; i++)                                      /* = the jet turned */
+        for (int j = 0; j < GFX_SPRITE; j++) CHECK(abs(b8[i * 16 + j] - a8[GFX_JET][(15 - j) * 16 + i]) < 40);
+
+    /* the kind: by category, else by type */
+    rj_ac_t d;
+    memset(&d, 0, sizeof d);
+    strcpy(d.cat, "A7"); CHECK(rm_kind(&d) == GFX_HELI);
+    strcpy(d.cat, "A5"); CHECK(rm_kind(&d) == GFX_HEAVY);
+    strcpy(d.cat, "A3"); CHECK(rm_kind(&d) == GFX_JET);
+    strcpy(d.cat, "A1"); CHECK(rm_kind(&d) == GFX_LIGHT);
+    strcpy(d.cat, "B1"); CHECK(rm_kind(&d) == GFX_LIGHT);
+    d.cat[0] = 0;
+    strcpy(d.type, "EC35"); CHECK(rm_kind(&d) == GFX_HELI);
+    strcpy(d.type, "B77W"); CHECK(rm_kind(&d) == GFX_HEAVY);
+    strcpy(d.type, "A319"); d.gs = 420; d.have = RJ_GS; CHECK(rm_kind(&d) == GFX_JET);
+    strcpy(d.type, "H25B"); CHECK(rm_kind(&d) == GFX_JET);
+    strcpy(d.type, "C172"); d.gs = 105; d.alt = 2500; d.have = RJ_GS | RJ_ALT; CHECK(rm_kind(&d) == GFX_LIGHT);
+    d.type[0] = 0; strcpy(d.desc, "AIRBUS HELICOPTERS H-145"); CHECK(rm_kind(&d) == GFX_HELI);
+}
+
+int main(void)
+{
+    test_json();
+    test_model();
+    test_map_and_runways();
+    test_gfx();
+    printf("radar: %d checks, %d failed\n", s_checks, s_failed);
+    return s_failed != 0;
+}

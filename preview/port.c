@@ -23,6 +23,7 @@
 #include "netcfg.h"
 #include "targets.h"
 #include "lines.h"
+#include "settings.h"
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 
@@ -102,6 +103,8 @@ bool plat_lock(void) { return true; }
 void plat_unlock(void) {}
 void plat_haptic(plat_haptic_t h) { if (s_haptics) s_haptic_events++; }
 void plat_poke(void) {}                    /* app_tick() runs every frame */
+void plat_home(double lat, double lon) { (void)lat; (void)lon; }
+void plat_radar(void) {}                   /* the radar is the knob's alone: it needs its Wi-Fi */
 
 static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_haptic_events++; return s_haptics; }
 static bool haptics_on(void) { return s_haptics; }
@@ -166,6 +169,7 @@ esp_err_t netcfg_start(bool setup)
 void netcfg_stop(void) { net_set(NET_OFF, ""); }
 void netcfg_get(net_info_t *out) { *out = s_net; }
 bool netcfg_has_wifi(void) { return s_net_saved; }
+void settings_request(uint32_t req) { (void)req; }   /* reboot or forget: nothing to do here */
 
 /* starting -> setup (0.3 s) -> a phone joins (3 s); the page's Connect is the JS "phone saves
  * Wi-Fi" button; connecting -> ready (1.5 s) */
@@ -546,7 +550,7 @@ EXPORT(set_battery) void set_battery(int soc, int usb, int charging)
 }
 
 /* main.c wake_display(): the screen comes back on the room summary */
-EXPORT(wake) void wake(void) { app_home(); }
+EXPORT(wake) void wake(void) { app_wake(); }
 
 /* USB drive: what a settings button would call, and the computer's side. */
 EXPORT(usb_open)  int  usb_open(void)          { return ui_open_usb_drive(); }

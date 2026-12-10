@@ -17,3 +17,7 @@ preview/build/
 firmware/knob_starter.bin
 preview/web/knob.wasm
 tests/host/build/
+
+# tools/make_radar_map.py downloads
+tools/.radar_src/
+tools/__pycache__/

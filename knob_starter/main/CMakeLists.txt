@@ -1,12 +1,16 @@
 idf_component_register(
     SRCS "main.c" "display.c" "touch.c" "haptic.c" "knob.c" "ui.c" "audio.c" "battery.c" "batlearn.c" "sdcard.c" "usbdisk.c" "profile.c"
          "app.c" "group.c" "lines.c" "targets.c" "link.c" "netcfg.c" "settings.c" "power.c" "console.c"
-         "fonts/jost_14.c" "fonts/jost_16.c" "fonts/jost_20.c" "fonts/jost_medium_14.c"
+         "radar/radar.c" "radar/radar_ui.c" "radar/radar_net.c" "radar/radar_map.c" "radar/radar_model.c"
+         "radar/radar_json.c" "radar/radar_gfx.c"
+         "fonts/jost_12.c" "fonts/jost_14.c" "fonts/jost_16.c" "fonts/jost_20.c" "fonts/jost_medium_14.c"
          "fonts/jost_light_26.c" "fonts/jost_light_44.c" "fonts/jost_light_84.c"
          "fonts/icons_16.c" "fonts/icons_26.c" "fonts/icons_56.c"
     INCLUDE_DIRS "."
     # setup page and the Home Assistant files it hands out (netcfg.c)
     EMBED_TXTFILES "web/config.html" "../../homeassistant/knob_blueprint.yaml" "../../homeassistant/knob_proxy.yaml"
+    # the radar's airports and prebaked water (tools/make_radar_map.py), read in place from flash
+    EMBED_FILES "radar/radar_map.bin"
     PRIV_INCLUDE_DIRS "usb"
     # BOARD_LVGL_FAST_IRAM (Kconfig): LVGL's drawing hot paths in IRAM
     LDFRAGMENTS "lvgl_fast.lf")

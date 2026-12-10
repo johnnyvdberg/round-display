@@ -74,7 +74,7 @@ typedef struct {
     int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */
 } target_t;
 
-typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY, TGT_VERSION } tgt_change_t;   /* R, N, P: TGT_DEF */
+typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY, TGT_VERSION, TGT_HOME } tgt_change_t;   /* R, N, P: TGT_DEF */
 
 /* The protocol this firmware speaks. A sync starts with "V <version>" from the blueprint; a
  * different number (or none) means the blueprint and the firmware don't go together. */
@@ -101,6 +101,9 @@ int          target_preset_pos(const target_t *t, int k);   /* 0-100, -1 = stays
 /* The house's energy, in tenths of W or kWh. False if Home Assistant hasn't sent it. */
 bool         targets_energy(energy_key_t k, int *tenths);
 bool         targets_has_energy(void);  /* grid power or gas known: the energy screens make sense */
+
+/* Home Assistant's home ("H <lat> <lon>", degrees): where the radar is centred. False if none. */
+bool         targets_home(double *lat, double *lon);
 
 /* Apply one line from Home Assistant. Returns what changed; *slot is the device it was about. */
 tgt_change_t targets_apply(const char *line, int *slot);

@@ -43,6 +43,7 @@ esp_err_t netcfg_start(bool setup);   /* setup = force the access point */
 void      netcfg_stop(void);
 void      netcfg_get(net_info_t *out);
 bool      netcfg_has_wifi(void);      /* a home network is saved */
+bool      netcfg_saved(char ssid[33], char pass[65]);   /* it, for the radar's own Wi-Fi */
 
 /* The network stack has been started at least once (lwIP exists): for the console. */
 bool netcfg_started(void);

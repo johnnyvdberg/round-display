@@ -24,6 +24,9 @@ TEXT=0x20-0x7E,0xA0-0xFF,0x2013,0x2014,0x2022,0x2026,0x2212
 for s in 14 16 20; do
   gen jost_$s $s --font "$J/jost-latin-400-normal.woff" -r $TEXT --font "$J/jost-latin-ext-400-normal.woff" -r 0x100-0x17F
 done
+# the radar's labels: arrows (climbing, descending) from Material Symbols, put at U+2191, U+2193
+gen jost_12 12 --font "$J/jost-latin-400-normal.woff" -r 0x20-0x7E,0xB0,0xB7 \
+  --font "$M/material-symbols-rounded-latin-500-normal.woff" -r 0xe5d8=\>0x2191,0xe5db=\>0x2193
 gen jost_medium_14 14 --font "$J/jost-latin-500-normal.woff" -r 0x20-0x7E,0xB0
 gen jost_light_26 26 --font "$J/jost-latin-300-normal.woff" -r 0x20-0x7E,0xA0-0xFF
 gen jost_light_44 44 --font "$J/jost-latin-300-normal.woff" -r 0x20-0x7E,0xB0,0xB3
@@ -33,7 +36,8 @@ gen jost_light_84 84 --font "$J/jost-latin-300-normal.woff" -r 0x30-0x39,0x2E,0x
 gen icons_16 16 --font "$M/material-symbols-rounded-latin-400-normal.woff" -r 0xe1a7,0xe1a4,0xe1a3,0xea0b,0xe1e0,0xe63e
 # menu: lightbulb, blinds, roller_shades, mode_fan, speaker, thermostat, settings, tune, home,
 #       volume_up, power_settings_new, toggle_on; energy: bolt, solar_power, electric_meter,
-#       battery_full
+#       battery_full; radar: radar, flight, flight_land, route, navigation, label, logout
 gen icons_26 26 --font "$M/material-symbols-rounded-latin-300-normal.woff" \
-  -r 0xe0f0,0xe286,0xec12,0xf168,0xe32d,0xf076,0xe8b8,0xe429,0xe88a,0xe050,0xe8ac,0xe9f6,0xea0b,0xec0f,0xec1b,0xe1a4
+  -r 0xe0f0,0xe286,0xec12,0xf168,0xe32d,0xf076,0xe8b8,0xe429,0xe88a,0xe050,0xe8ac,0xe9f6,0xea0b,0xec0f,0xec1b,0xe1a4 \
+  -r 0xf04e,0xe539,0xe904,0xeacd,0xe55d,0xe892,0xe9ba
 gen icons_56 56 --font "$M/material-symbols-rounded-latin-200-normal.woff" -r 0xe1e0,0xe63e

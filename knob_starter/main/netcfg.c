@@ -1,4 +1,5 @@
 #include "netcfg.h"
+#include <math.h>
 #include <string.h>
 #include <stdio.h>
 #include <sys/param.h>
@@ -81,6 +82,7 @@ static bool saved_wifi(char ssid[33], char pass[65])
 static bool saved_ssid(char *out, size_t n) { char s[33]; bool ok = saved_wifi(s, NULL); strlcpy(out, ok ? s : "", n); return ok; }
 
 bool netcfg_has_wifi(void) { char s[33]; return saved_wifi(s, NULL); }
+bool netcfg_saved(char ssid[33], char pass[65]) { return saved_wifi(ssid, pass); }
 
 static void random_text(char *out, size_t len)
 {
@@ -190,6 +192,15 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddBoolToObject(j, "haptics", s.haptics);
     cJSON_AddNumberToObject(j, "sleep_s", s.sleep_s);
     cJSON_AddNumberToObject(j, "deep_h", s.deep_h);
+    cJSON_AddBoolToObject(j, "home_set", s.home_set);
+    if (s.home_set) {
+        cJSON_AddNumberToObject(j, "home_lat", s.home_lat / 1e6);
+        cJSON_AddNumberToObject(j, "home_lon", s.home_lon / 1e6);
+    }
+    if (s.ha_home) {
+        cJSON_AddNumberToObject(j, "ha_lat", s.ha_lat / 1e6);
+        cJSON_AddNumberToObject(j, "ha_lon", s.ha_lon / 1e6);
+    }
     cJSON_AddStringToObject(j, "address", addr);
     cJSON_AddBoolToObject(j, "ble_paired", link_paired());
     cJSON_AddBoolToObject(j, "pinned", link_pinned());
@@ -297,6 +308,20 @@ static esp_err_t settings_post(httpd_req_t *req)
     if (cJSON_IsBool(h)) s.haptics = cJSON_IsTrue(h);
     if (cJSON_IsNumber(sl)) s.sleep_s = (uint16_t)MAX(0, MIN(3600, sl->valueint));
     if (cJSON_IsNumber(dh)) s.deep_h = (uint8_t)MAX(0, MIN(72, dh->valueint));
+    cJSON *hs = cJSON_GetObjectItem(j, "home_set"), *la = cJSON_GetObjectItem(j, "home_lat"), *lo = cJSON_GetObjectItem(j, "home_lon");
+    if (cJSON_IsBool(hs)) {
+        bool set = cJSON_IsTrue(hs) && cJSON_IsNumber(la) && cJSON_IsNumber(lo) && fabs(la->valuedouble) <= 90 &&
+                   fabs(lo->valuedouble) <= 180;
+        if (cJSON_IsTrue(hs) && !set) {
+            cJSON_Delete(j);
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "latitude -90 to 90, longitude -180 to 180");
+        }
+        s.home_set = set;
+        if (set) {
+            s.home_lat = (int32_t)lround(la->valuedouble * 1e6);
+            s.home_lon = (int32_t)lround(lo->valuedouble * 1e6);
+        }
+    }
     cJSON_Delete(j);
     settings_put(&s);
     httpd_resp_set_type(req, "application/json");

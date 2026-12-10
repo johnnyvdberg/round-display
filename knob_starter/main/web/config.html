@@ -79,6 +79,20 @@
     <div class="msg" id="saveMsg"></div>
   </section>
 
+  <section class="card">
+    <h2>Radar</h2>
+    <p class="note" id="homeNote">The radar is centred on Home Assistant's home.</p>
+    <label class="check"><input type="checkbox" id="homeSet"> Centre it here instead</label>
+    <label for="homeLat">Latitude</label>
+    <input id="homeLat" type="number" step="any" inputmode="decimal" placeholder="51.8492">
+    <label for="homeLon">Longitude</label>
+    <input id="homeLon" type="number" step="any" inputmode="decimal" placeholder="4.2436">
+    <p class="note">Its map (coast, water, airports) is made for one place when the firmware is built: see
+      <code>tools/make_radar_map.py</code>. A centre far from it shows the traffic without the water.</p>
+    <button id="saveHome" type="button">Save</button>
+    <div class="msg" id="homeMsg"></div>
+  </section>
+
   <section class="card" id="haCard">
     <h2>Home Assistant</h2>
     <p class="note"><span class="dot" id="bleDot"></span><span id="bleText">…</span></p>
@@ -166,6 +180,12 @@ async function load() {
   $('sleep').value = String(info.sleep_s);
   if (!$('sleep').value) $('sleep').value = '30';
   $('deep').value = String(info.deep_h ?? 0);
+  $('homeNote').textContent = info.ha_lat !== undefined
+    ? `Home Assistant's home: ${info.ha_lat.toFixed(4)}, ${info.ha_lon.toFixed(4)}. The radar is centred there unless you set a place here.`
+    : 'Home Assistant has not sent its home yet (it comes with the blueprint). Until then, or instead, set a place here.';
+  $('homeSet').checked = !!info.home_set;
+  $('homeLat').value = info.home_set ? info.home_lat : '';
+  $('homeLon').value = info.home_set ? info.home_lon : '';
   if (!$('deep').value) $('deep').value = '0';
   $('bleDot').className = 'dot' + (info.ble_connected ? ' on' : '');
   $('bleText').textContent = info.ble_connected ? 'Connected to Home Assistant through the proxy.'
@@ -263,6 +283,15 @@ $('save').onclick = async () => {
     await api('/api/settings', { name: $('name').value.trim(), haptics: $('haptics').checked, sleep_s: +$('sleep').value, deep_h: +$('deep').value });
     msg('saveMsg', 'Saved.', 'ok');
   } catch (e) { msg('saveMsg', e.message, 'bad'); }
+};
+
+$('saveHome').onclick = async () => {
+  const on = $('homeSet').checked;
+  try {
+    await api('/api/settings', on ? { home_set: true, home_lat: +$('homeLat').value, home_lon: +$('homeLon').value }
+                                  : { home_set: false });
+    msg('homeMsg', 'Saved. The radar uses it the next time it opens.', 'ok');
+  } catch (e) { msg('homeMsg', e.message, 'bad'); }
 };
 
 $('copyProxy').onclick = async () => {

@@ -37,6 +37,7 @@ LV_FONT_DECLARE(icons_56)
 #define ICON_SOLAR      "\xEE\xB0\x8F"   /* U+EC0F solar_power */
 #define ICON_METER      "\xEE\xB0\x9B"   /* U+EC1B electric_meter */
 #define ICON_BATTERY_V  ICON_BATTERY      /* U+E1A4, also in icons_26 */
+#define ICON_RADAR      "\xEF\x81\x8E"   /* U+F04E radar */
 
 /* Palette: the housing is bright red, so the screen stays black with warm whites and greys
  * and a single cool accent, teal, the complement of the red. */
@@ -1295,6 +1296,7 @@ static const char *icon_text(uint8_t icon)
     case UI_ICON_NUMBER:   return ICON_TUNE;
     case UI_ICON_SETTINGS: return ICON_SETTINGS;
     case UI_ICON_ENERGY:   return ICON_BOLT;
+    case UI_ICON_RADAR:    return ICON_RADAR;
     default:               return ICON_HOME;
     }
 }
@@ -1535,9 +1537,7 @@ ui_view_t ui_view(void)
 void ui_wake(void)
 {
     s_menu_wanted = false;
-    menu_close();
-    screen_close(&s_set_scr);
-    ui_show_home();
+    menu_close();                            /* the screen behind it stays */
 }
 
 void ui_create(const ui_cb_t *cb)

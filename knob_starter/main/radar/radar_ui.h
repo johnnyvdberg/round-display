@@ -1,0 +1,26 @@
+/* radar_ui.h — the radar's screens: loading, the scope (water, rings, runways, approaches and
+ * paths in a background picture, the aircraft drawn over it), an aircraft's card and details, and
+ * the layer menu. Every call with the display lock held. */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "radar_map.h"
+#include "radar_model.h"
+
+enum { RADAR_ROW_WIFI, RADAR_ROW_MAP, RADAR_ROW_TRAFFIC, RADAR_ROWS };
+enum { RADAR_WAIT, RADAR_BUSY, RADAR_OK, RADAR_FAILED };
+
+typedef struct {
+    void (*exit)(void);           /* Exit in the layer menu */
+    void (*zoomed)(float range_nm);   /* the zoom changed: the next poll can ask for that much */
+} radar_ui_cb_t;
+
+void radar_ui_loading(const radar_ui_cb_t *cb);                  /* the loading screen */
+void radar_ui_row(int row, int state, const char *text);         /* one of its rows */
+/* the scope, once map and model are loaded (it stays on the loading screen until the first poll) */
+bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom);
+void radar_ui_close(void);
+void radar_ui_knob(int delta);                                   /* zoom */
+void radar_ui_polled(bool ok, const char *why);                  /* after a poll went into the model */
+float radar_ui_range(void);                                       /* NM, centre to edge */
+int  radar_ui_zoom(void);

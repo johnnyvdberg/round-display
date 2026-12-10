@@ -264,6 +264,17 @@ void copy_utf8(char *dst, const char *src, size_t size)
     dst[n] = 0;
 }
 
+static bool s_has_home;
+static double s_home_lat, s_home_lon;
+
+bool targets_home(double *lat, double *lon)
+{
+    if (!s_has_home) return false;
+    *lat = s_home_lat;
+    *lon = s_home_lon;
+    return true;
+}
+
 tgt_change_t targets_apply(const char *line, int *slot)
 {
     const char *p = line + 1;
@@ -273,6 +284,15 @@ tgt_change_t targets_apply(const char *line, int *slot)
     case 'V':
         if (!parse_int(&p, &s_version)) s_version = 0;
         return TGT_VERSION;
+    case 'H': {
+        char *e1, *e2;
+        double lat = strtod(p, &e1), lon = strtod(e1, &e2);
+        if (e1 == p || e2 == e1 || lat < -90 || lat > 90 || lon < -180 || lon > 180) return TGT_NONE;
+        s_home_lat = lat;
+        s_home_lon = lon;
+        s_has_home = true;
+        return TGT_HOME;
+    }
     case 'L': {
         int n;
         if (!parse_int(&p, &n) || n < 0) return TGT_NONE;

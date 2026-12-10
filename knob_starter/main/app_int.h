@@ -25,6 +25,7 @@
 #define APP_MENU_ENERGY (-3)
 #define APP_MENU_COVERS (-4)
 #define APP_MENU_LIGHTS (-5)
+#define APP_MENU_RADAR  (-8)
 
 /* app.c */
 extern int app_room;                 /* room on the home screen */

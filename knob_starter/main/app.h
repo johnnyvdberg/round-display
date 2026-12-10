@@ -17,7 +17,7 @@ void app_init(void);                          /* after ui_create(), display lock
 void app_knob(int delta, uint32_t dt_ms);     /* one detent */
 void app_tick(void);                          /* every loop: link traffic, send pacing, demo */
 bool app_busy(void);                          /* something is moving: poll faster */
-void app_home(void);                          /* the screen woke up: show the room */
+void app_wake(void);                          /* the screen woke up: the screen it showed, redrawn */
 
 void app_on_tap(void);
 void app_on_ring(int k);
@@ -33,3 +33,5 @@ bool     plat_lock(void);
 void     plat_unlock(void);
 void     plat_haptic(plat_haptic_t h);
 void     plat_poke(void);                     /* wake the app task: a request is waiting */
+void     plat_home(double lat, double lon);   /* Home Assistant's home: keep it for the radar */
+void     plat_radar(void);                    /* the Radar item: restart into the radar */

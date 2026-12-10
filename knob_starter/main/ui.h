@@ -11,7 +11,7 @@
 
 /* Menu items: the devices of a room and Settings. */
 typedef enum { UI_ICON_LIGHT, UI_ICON_COVER, UI_ICON_FAN, UI_ICON_MEDIA, UI_ICON_CLIMATE,
-               UI_ICON_NUMBER, UI_ICON_OTHER, UI_ICON_ENERGY, UI_ICON_SETTINGS } ui_icon_t;
+               UI_ICON_NUMBER, UI_ICON_OTHER, UI_ICON_ENERGY, UI_ICON_SETTINGS, UI_ICON_RADAR } ui_icon_t;
 #define UI_MENU_LIMIT    16         /* segments on the ring, Settings included: past 8 they
                                        show only their icon (the middle names the one lit) */
 #define UI_MENU_SETTINGS (-2)       /* id of the Settings item: ui.c opens the settings itself */
@@ -57,7 +57,7 @@ void ui_set_room(const ui_room_t *r);   /* also while hidden: it shows when swit
 typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_COVERS, UI_VIEW_ENERGY, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;
 ui_view_t ui_view(void);
 /* The screen woke up: close the menu and settings (setup and USB drive stay), show home. */
-void ui_wake(void);
+void ui_wake(void);              /* the screen woke: the menu closes, the rest stays as it was */
 
 /* ------------------------------------------------------------- dial ----
  * Values are step indexes 0..steps; the text is the number without its unit ("21.5").

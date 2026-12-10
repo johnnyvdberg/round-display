@@ -354,6 +354,12 @@ action:
               {%- set full = sync and not late -%}
               {%- if full -%}
                 {%- set ns.out = ['V 2', 'L ' ~ targets | count] -%}
+                {#- home, for the knob's radar: older knobs skip the line -#}
+                {%- set hlat = state_attr('zone.home', 'latitude') -%}
+                {%- set hlon = state_attr('zone.home', 'longitude') -%}
+                {%- if hlat is number and hlon is number -%}
+                  {%- set ns.out = ns.out + ['H ' ~ '%.4f' | format(hlat) ~ ' ' ~ '%.4f' | format(hlon)] -%}
+                {%- endif -%}
                 {%- for p in presets -%}
                   {%- set ns.out = ns.out + ['N ' ~ loop.index0 ~ ' ' ~ (p.name | default('?') | string)[:16] | trim] -%}
                 {%- endfor -%}

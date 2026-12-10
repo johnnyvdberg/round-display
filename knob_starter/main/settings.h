@@ -12,6 +12,11 @@ typedef struct {
     uint8_t  deep_h;          /* deep sleep after this many hours with the screen off, 0 = never.
                                  Drops the Bluetooth link until the knob is turned (power.h) */
     bool     onboarded;       /* the first-boot setup screen was shown */
+    /* the radar's centre: the setup page's, if set, else Home Assistant's home ("H") */
+    bool     home_set;
+    int32_t  home_lat, home_lon;     /* microdegrees */
+    bool     ha_home;
+    int32_t  ha_lat, ha_lon;
 } settings_t;
 
 enum {
@@ -28,3 +33,5 @@ settings_t settings_get(void);
 void       settings_put(const settings_t *s);    /* saves; flags what changed */
 void       settings_request(uint32_t req);       /* SET_REQ_* */
 uint32_t   settings_take_changes(void);          /* and clears them */
+void       settings_ha_home(double lat, double lon);   /* saved when it moved (~10 m) */
+bool       settings_radar_home(double *lat, double *lon);   /* false: no home known */

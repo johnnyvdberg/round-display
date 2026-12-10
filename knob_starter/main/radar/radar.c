@@ -1,0 +1,162 @@
+/* radar.c — see radar.h */
+#include "radar.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "display.h"
+#include "radar_json.h"
+#include "radar_map.h"
+#include "radar_mem.h"
+#include "radar_model.h"
+#include "radar_net.h"
+#include "radar_ui.h"
+#include "settings.h"
+
+static const char *TAG = "radar";
+
+#define BOOT_RADAR   0x52414452u      /* "RADR" */
+#define START_ZOOM   12               /* 20 NM */
+#define BATCH        1200             /* aircraft read from one answer, before the nearest are kept */
+#define ASK_MARGIN   1.15f            /* ask for a little past the edge: aircraft coming in */
+
+extern const uint8_t map_start[] asm("_binary_radar_map_bin_start");
+extern const uint8_t map_end[] asm("_binary_radar_map_bin_end");
+
+RTC_NOINIT_ATTR static uint32_t s_boot;
+static bool s_on;
+static rmap_t s_map;
+static rm_t s_m;
+static rj_ac_t *s_batch;              /* PSRAM */
+static int s_nb;
+static double s_lat, s_lon;
+
+bool radar_boot_requested(void)
+{
+    bool r = s_boot == BOOT_RADAR;
+    s_boot = 0;                       /* once: a crash in the radar comes back to normal */
+    return r;
+}
+
+void radar_request(void)
+{
+    s_boot = BOOT_RADAR;
+    esp_restart();
+}
+
+bool radar_active(void) { return s_on; }
+
+static void exit_cb(void) { esp_restart(); }
+static void zoomed_cb(float range) { radar_net_area(s_lat, s_lon, range * ASK_MARGIN + 1); }
+static const radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb };
+
+static void collect(const rj_ac_t *a, void *ctx)
+{
+    if (s_nb < BATCH && (a->have & RJ_POS)) s_batch[s_nb++] = *a;
+}
+
+static double s_k;                    /* for the sort: cos(lat) */
+static double dist2(const rj_ac_t *a)
+{
+    double dy = a->lat - s_lat, dx = (a->lon - s_lon) * s_k;
+    return dx * dx + dy * dy;
+}
+static int nearer(const void *x, const void *y)
+{
+    double a = dist2(x), b = dist2(y);
+    return (a > b) - (a < b);
+}
+
+static void failed_cb(const char *why)
+{
+    if (display_lock(-1)) {
+        radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_FAILED, why);
+        radar_ui_polled(false, why);
+        display_unlock();
+    }
+}
+
+/* parsed with no lock held (it takes a while), then into the model at once */
+static void body_cb(const char *json, size_t len, uint32_t now, const char *source)
+{
+    s_nb = 0;
+    double t;
+    if (rj_parse(json, len, collect, NULL, &t) < 0) {
+        char why[48];
+        snprintf(why, sizeof why, "%s: not a feed answer", source);
+        failed_cb(why);
+        return;
+    }
+    if (s_nb > RM_MAX) {
+        s_k = cos(s_lat * GEO_RAD);
+        qsort(s_batch, s_nb, sizeof *s_batch, nearer);
+        s_nb = RM_MAX;
+    }
+    if (!display_lock(-1)) return;
+    for (int i = 0; i < s_nb; i++) rm_add(&s_m, &s_batch[i], now);
+    rm_poll_done(&s_m, now);
+    char row[32];
+    snprintf(row, sizeof row, "%d aircraft", s_m.n);
+    radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_OK, row);
+    radar_ui_polled(true, NULL);
+    display_unlock();
+}
+
+static void wifi_cb(int state, const char *text)
+{
+    if (display_lock(-1)) {
+        radar_ui_row(RADAR_ROW_WIFI, state, text);
+        if (state == RADAR_OK) radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_BUSY, "asking");
+        display_unlock();
+    }
+}
+
+static const radar_net_cb_t s_net_cb = { .body = body_cb, .failed = failed_cb, .wifi = wifi_cb };
+
+void radar_start(void)
+{
+    s_on = true;
+    if (display_lock(-1)) {
+        radar_ui_loading(&s_ui_cb);
+        radar_ui_row(RADAR_ROW_MAP, RADAR_BUSY, "loading");
+        display_unlock();
+    }
+    bool ok = rmap_load(&s_map, map_start, (size_t)(map_end - map_start));
+    if (!settings_radar_home(&s_lat, &s_lon)) {   /* none from Home Assistant yet: the map's */
+        s_lat = s_map.lat;
+        s_lon = s_map.lon;
+    }
+    ok = ok && rm_init(&s_m, &s_map, s_lat, s_lon);
+    s_batch = ok ? RADAR_CALLOC(BATCH, sizeof *s_batch) : NULL;
+    ok = ok && s_batch;
+    if (display_lock(-1)) {
+        ok = ok && radar_ui_open(&s_map, &s_m, START_ZOOM);
+        char row[32];
+        snprintf(row, sizeof row, "%d airports", s_map.n_apt);
+        radar_ui_row(RADAR_ROW_MAP, ok ? RADAR_OK : RADAR_FAILED, ok ? row : "no memory");
+        radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_WAIT, "after Wi-Fi");
+        display_unlock();
+    }
+    ESP_LOGI(TAG, "map %s, home %.4f %.4f, %u bytes PSRAM free", ok ? "loaded" : "FAILED", s_lat, s_lon,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    if (!ok) return;
+    radar_net_area(s_lat, s_lon, rmap_zoom_nm(&s_map, START_ZOOM) * ASK_MARGIN + 1);
+    if (!radar_net_start(&s_net_cb)) ESP_LOGW(TAG, "no Wi-Fi: nothing to show");
+}
+
+bool radar_knob(int delta)
+{
+    bool moved = false;
+    if (display_lock(50)) {
+        int z = radar_ui_zoom();
+        radar_ui_knob(delta);
+        moved = radar_ui_zoom() != z;
+        display_unlock();
+    }
+    return moved;
+}
+
+void radar_sleep(void) { radar_net_pause(true); }
+void radar_wake(void) { radar_net_pause(false); }

@@ -1,4 +1,6 @@
 #include "settings.h"
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -23,6 +25,18 @@ void settings_load(void)
     if (nvs_get_u16(h, "sleep_s", &u16) == ESP_OK) s_set.sleep_s = u16;
     if (nvs_get_u8(h, "onboarded", &u8) == ESP_OK) s_set.onboarded = u8;
     if (nvs_get_u8(h, "deep_h", &u8) == ESP_OK) s_set.deep_h = u8;
+    int32_t a, b;
+    if (nvs_get_u8(h, "home_set", &u8) == ESP_OK && nvs_get_i32(h, "home_lat", &a) == ESP_OK &&
+        nvs_get_i32(h, "home_lon", &b) == ESP_OK) {
+        s_set.home_set = u8;
+        s_set.home_lat = a;
+        s_set.home_lon = b;
+    }
+    if (nvs_get_i32(h, "ha_lat", &a) == ESP_OK && nvs_get_i32(h, "ha_lon", &b) == ESP_OK) {
+        s_set.ha_home = true;
+        s_set.ha_lat = a;
+        s_set.ha_lon = b;
+    }
     nvs_close(h);
 }
 
@@ -52,6 +66,13 @@ void settings_put(const settings_t *in)
         nvs_set_u16(h, "sleep_s", s.sleep_s);
         nvs_set_u8(h, "onboarded", s.onboarded);
         nvs_set_u8(h, "deep_h", s.deep_h);
+        nvs_set_u8(h, "home_set", s.home_set);
+        nvs_set_i32(h, "home_lat", s.home_lat);
+        nvs_set_i32(h, "home_lon", s.home_lon);
+        if (s.ha_home) {
+            nvs_set_i32(h, "ha_lat", s.ha_lat);
+            nvs_set_i32(h, "ha_lon", s.ha_lon);
+        }
         nvs_commit(h);
         nvs_close(h);
     }
@@ -72,4 +93,24 @@ uint32_t settings_take_changes(void)
     s_changes = 0;
     xSemaphoreGive(s_mux);
     return c;
+}
+
+void settings_ha_home(double lat, double lon)
+{
+    settings_t s = settings_get();
+    int32_t a = (int32_t)lround(lat * 1e6), b = (int32_t)lround(lon * 1e6);
+    if (s.ha_home && labs((long)(a - s.ha_lat)) < 100 && labs((long)(b - s.ha_lon)) < 150) return;   /* every sync sends it */
+    s.ha_home = true;
+    s.ha_lat = a;
+    s.ha_lon = b;
+    settings_put(&s);
+}
+
+bool settings_radar_home(double *lat, double *lon)
+{
+    settings_t s = settings_get();
+    if (!s.home_set && !s.ha_home) return false;
+    *lat = (s.home_set ? s.home_lat : s.ha_lat) / 1e6;
+    *lon = (s.home_set ? s.home_lon : s.ha_lon) / 1e6;
+    return true;
 }

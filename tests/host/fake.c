@@ -7,6 +7,7 @@
 
 uint32_t fake_now = 1000;
 ui_view_t fake_view;
+static ui_view_t s_under_menu;          /* what the menu covers */
 bool fake_connected, fake_lost, fake_finger;
 bool fake_lock_ok = true;
 int fake_unlocked;
@@ -23,6 +24,7 @@ void fake_reset(void)
 {
     fake_now += 10000;                    /* time only goes forward, test after test */
     fake_view = UI_VIEW_HOME;
+    s_under_menu = UI_VIEW_HOME;
     fake_connected = fake_lost = fake_finger = false;
     fake_status[0] = 0;
     fake_menu_count = -1;
@@ -55,6 +57,10 @@ void plat_unlock(void) { s_depth--; }
 #define LOCKED() do { if (s_depth <= 0) fake_unlocked++; } while (0)
 void plat_haptic(plat_haptic_t h) { (void)h; }
 void plat_poke(void) {}
+double fake_home_lat, fake_home_lon;
+int fake_radar;
+void plat_home(double lat, double lon) { fake_home_lat = lat; fake_home_lon = lon; }
+void plat_radar(void) { fake_radar++; }
 
 /* ----------------------------------------------------------------- link ---- */
 bool link_connected(void) { return fake_connected; }
@@ -77,7 +83,7 @@ bool link_lost(void) { bool l = fake_lost; fake_lost = false; return l; }
 
 /* ------------------------------------------------------------------- ui ---- */
 ui_view_t ui_view(void) { LOCKED(); return fake_view; }
-void ui_wake(void) { LOCKED(); fake_view = UI_VIEW_HOME; }
+void ui_wake(void) { LOCKED(); if (fake_view == UI_VIEW_MENU) fake_view = s_under_menu; }
 void ui_show_home(void) { LOCKED(); fake_view = UI_VIEW_HOME; }
 void ui_set_room(const ui_room_t *r) { LOCKED(); (void)r; }
 void ui_show_dial(void) { LOCKED(); fake_view = UI_VIEW_DIAL; }
@@ -100,13 +106,14 @@ void ui_set_energy(const ui_energy_t *e) { LOCKED(); (void)e; }
 void ui_format_power(int w, char *num, size_t n, const char **unit) { snprintf(num, n, "%d", w); *unit = "W"; }
 void ui_set_link(ui_link_t state) { LOCKED(); (void)state; }
 void ui_set_status(const char *text) { LOCKED(); snprintf(fake_status, sizeof fake_status, "%s", text); }
-void ui_menu_cancel(void) { LOCKED(); fake_finger = false; if (fake_view == UI_VIEW_MENU) fake_view = UI_VIEW_HOME; }
+void ui_menu_cancel(void) { LOCKED(); fake_finger = false; if (fake_view == UI_VIEW_MENU) fake_view = s_under_menu; }
 bool ui_menu_show(const ui_menu_item_t *items, int count)
 { LOCKED();
     if (!fake_finger) return false;
     if (count > UI_MENU_LIMIT - 1) count = UI_MENU_LIMIT - 1;
     memcpy(fake_menu, items, (size_t)count * sizeof *items);
     fake_menu_count = count;
+    if (fake_view != UI_VIEW_MENU) s_under_menu = fake_view;
     fake_view = UI_VIEW_MENU;
     return true;
 }

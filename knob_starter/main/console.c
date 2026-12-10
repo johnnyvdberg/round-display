@@ -12,6 +12,7 @@
  * The console's task waits on the port and costs nothing while nobody types.
  */
 #include "console.h"
+#include "radar/radar.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +63,7 @@ static int arg_int(int argc, char **argv, int i, int def)
 static const char *view_name(void)
 {
     const char *n = "?";
+    if (radar_active()) return "radar";          /* the knob's own screens aren't there */
     if (display_lock(200)) { n = ui_screen_name(); display_unlock(); }
     return n;
 }
@@ -342,7 +344,9 @@ static const char *cmd_open(int argc, char **argv)
 {
     const char *what = argc > 1 ? argv[1] : "";
     if (display_is_asleep()) return "the screen is off: wake first";
-    if (!strcmp(what, "menu")) {
+    if (radar_active()) return "the radar is open: Exit in its layer menu (long press)";
+    if (!strcmp(what, "radar")) app_on_menu_pick(APP_MENU_RADAR);   /* restarts */
+    else if (!strcmp(what, "menu")) {
         if (display_lock(500)) { ui_menu_request(); display_unlock(); }
         app_on_menu();
     }
@@ -360,7 +364,7 @@ static const char *cmd_open(int argc, char **argv)
         else ui_open_network(false);
         display_unlock();
     } else {
-        return "open <home|menu|energy|covers|lights|device N|settings|wifi>";
+        return "open <home|menu|energy|covers|lights|device N|settings|wifi|radar>";
     }
     vTaskDelay(pdMS_TO_TICKS(150));                 /* the app task has drawn it */
     printf("screen %s\n", view_name());
@@ -527,6 +531,7 @@ static const char *cmd_haptic(int argc, char **argv)
 
 static const char *cmd_stress(int argc, char **argv)
 {
+    if (radar_active()) return "not in the radar";
     bool on = argc > 1 && !strcmp(argv[1], "on");
     if (argc > 1 && !on && strcmp(argv[1], "off")) return "stress <on|off>";
     if (!display_lock(500)) return "display busy";
@@ -810,7 +815,7 @@ static const cmd_t CMDS[] = {
     { "touchlog", "<on|off>",          "log every touch reading and menu hover change",     cmd_touchlog },
     { "wake",   "",                    "screen on, as a knob turn would",                   cmd_wake },
     { "sleep",  "",                    "screen off now",                                    cmd_sleep },
-    { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, wifi", cmd_open },
+    { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, wifi, radar", cmd_open },
     { "wifi",   "<status|setup|on|off|tcp>", "Wi-Fi: state, start (setup = access point), stop, TCP sockets", cmd_wifi },
     { "haptic", "[effect]",            "play a DRV2605 effect (1 = strong click)",          cmd_haptic },
     { "stress", "[on|off]",            "the full-screen redraw test",                       cmd_stress },
