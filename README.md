@@ -155,8 +155,10 @@ writing the other slot); `main/ota.c` adds what makes it hard to get wrong:
 - The download URL names the release's tag, not "latest", so a release published mid-download
   can't mix in. The request buffer fits GitHub's long signed download URLs.
 
-**Publishing:** push a tag `vX.Y.Z`. CI builds with that version (`KNOB_VERSION`), refuses a tag
-that isn't one, and adds `knob_starter_app.bin` and `version.json` to the release. The repository
+**Publishing:** push a tag `vX.Y.Z`, or *Actions → build → Run workflow* on main with the version.
+With Run workflow, don't push changes to `.github/workflows/` to main while it builds: GitHub then
+refuses the workflow's own token the tag (the release job says so).
+CI builds with that version (`KNOB_VERSION`), refuses a tag that isn't one, and adds `knob_starter_app.bin` and `version.json` to the release. The repository
 must be public.
 
 **Over USB:** knob-flash writes the app and also resets `otadata`, so the knob boots what was

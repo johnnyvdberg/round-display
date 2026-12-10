@@ -225,6 +225,22 @@ jobs:
           name: ota
           path: dist
       - run: cp homeassistant/knob_blueprint.yaml homeassistant/knob_proxy.yaml dist/
+      # GitHub won't let this workflow's token create a tag on a commit when the commits after it
+      # on main change .github/workflows/ (a bare 403 "Resource not accessible by integration",
+      # whatever permissions say). So with Run workflow, nothing that touches the workflow may land on
+      # main while the release builds. Say that, rather than the 403.
+      - name: Main hasn't moved past the built commit with workflow changes
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          [[ "$head" == "$GITHUB_SHA" ]] && exit 0
+          changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$head" --jq '.files[].filename' | grep '^\.github/workflows/' || true)
+          if [[ -n "$changed" ]]; then
+            echo "::error::main moved to ${head:0:7} while $KNOB_VERSION was built from ${GITHUB_SHA:0:7}, and changed $changed. GitHub doesn't let this workflow tag ${GITHUB_SHA:0:7} now: run the release again (it builds main's head), or push the tag yourself."
+            exit 1
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           # a pushed tag, or the version given to Run workflow: then the tag is made here, on
