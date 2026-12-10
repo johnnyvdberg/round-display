@@ -241,6 +241,14 @@ knob_starter has a command line on its USB port (`main/console.c`, on unless `BO
   `stress on|off`, `refr [full] [n]` (time one redraw), `bench <n> <command>`, and `lvprof start|stop`
   (LVGL's built-in profiler, when built with `CONFIG_LV_USE_PROFILER_BUILTIN`; see "Speed and memory");
 - **Wi-Fi:** `wifi status|setup|on|off|tcp` (`tcp` lists the open sockets);
+- **SD card:** `sd info`, `sd mount [1|4]` (retry, 1- or 4-bit bus), `sd pins` (each line's level),
+  `sd probe` (start the card step by step at 400 kHz, printing each answer and the card state),
+  `sd read [KB] [MB]` (raw read speed), `sd write [MB]` (writes, reads back and deletes a test
+  file), `sd tail` (reads the last sectors), `sd last` (the last USB drive session: reads, writes,
+  errors and timings, kept through the restart);
+- **LCD:** `lcd regs` (the panel's status registers and how often it was repaired), `lcd init`,
+  `lcd reset` (reset pin, then init), `lcd swreset` (panel back to defaults; the next wake repairs it),
+  `lcd lightsleep <ms>` (light sleep with the screen off; USB normally prevents it);
 - **debugging:** `touchlog on` (every touch reading and menu hover change), `log <tag> <level>`.
 
 Every command ends with `@ok <command> <ms>` or `@err <command>: <reason>`, so scripts can wait
@@ -297,6 +305,14 @@ connection. `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION` keeps light sleep off while a 
 S3's USB port, so the console and `knob-flash monitor` keep working; on battery it doesn't block.
 USB drive mode holds its own lock. While the screen is off, the backlight's LEDC channel is stopped
 (output low, timer paused) and the panel's TE interrupt is off.
+
+**Panel in light sleep.** `CONFIG_PM_SLP_DISABLE_GPIO` turns every pad off in light sleep, which left
+the panel's CS and reset lines floating. After a restart out of light sleep the panel was once
+found back in its power-on state: white noise on screen, touch still working. The LCD's CS and
+reset now stay driven in sleep (`gpio_sleep_sel_dis`), and the firmware reads the panel's status
+registers back at start and on wake (no polling while the screen is on). If the init table has been
+lost (signal mode or power mode register wrong), it sends it again and logs `panel lost its
+settings`. `lcd regs` shows the count; the e2e suite tests it with `lcd swreset`.
 
 **Deep sleep** (setup page, "Deep sleep after", default never): after that many hours with the screen
 off, the knob deep-sleeps with EXT1 wake on the knob lines. Home Assistant shows it unavailable until

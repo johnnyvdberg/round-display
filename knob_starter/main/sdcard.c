@@ -8,11 +8,12 @@
 
 static const char *TAG = "sdcard";
 static sdmmc_card_t *s_card;
+static int s_width = 4;                   /* sdcard_set_width(): 1 for a card with a bad DAT1-3 */
 
 static sdmmc_slot_config_t slot_config(void)
 {
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
-    slot.width = 4;
+    slot.width = s_width;
     slot.clk = BOARD_SD_PIN_CLK;
     slot.cmd = BOARD_SD_PIN_CMD;
     slot.d0 = BOARD_SD_PIN_D0;
@@ -45,6 +46,8 @@ esp_err_t sdcard_mount(void)
 }
 
 bool sdcard_ok(void) { return s_card != NULL; }
+void sdcard_set_width(int w) { s_width = w == 1 ? 1 : 4; }
+sdmmc_card_t *sdcard_card(void) { return s_card; }
 
 esp_err_t sdcard_release(void)
 {

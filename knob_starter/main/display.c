@@ -55,6 +55,7 @@ static const char *TAG = "display";
 
 static SemaphoreHandle_t s_lvgl_mux;
 static esp_lcd_panel_io_handle_t s_io;
+static esp_lcd_panel_handle_t s_panel;
 static SemaphoreHandle_t s_flush_sem;      /* DMA done -> flush_wait_cb */
 static volatile int s_bl_pending = -1;     /* duty to apply once real frames are on the glass */
 static uint8_t s_bl_duty = 255;
@@ -88,6 +89,13 @@ static volatile bool s_asleep;
 static bool s_dimmed;
 static TaskHandle_t s_lvgl_task;
 static int64_t s_last_slpout_us;
+
+/* Panel health. After the chip restarted out of light sleep, the panel was found back in its
+ * power-on defaults (18-bit colour, no vendor table): the screen showed white noise while touch
+ * still worked, and sending the init table again fixed it. panel_lost() reads it back at start
+ * and on wake (the failure came across sleep and restarts; no polling while the screen is on). */
+static uint8_t s_boot_colmod[2];
+static uint32_t s_panel_heals;
 
 /* ---------------------------------------------------------- backlight ---- */
 static void backlight_init(uint8_t duty)
@@ -124,6 +132,70 @@ static void panel_cmd(uint8_t cmd)
     /* Same encoding the SH8601 driver uses for QSPI: opcode 0x02, 24-bit address 00 cmd 00.
      * The SPI panel IO waits for queued colour transfers before sending a parameter. */
     esp_lcd_panel_io_tx_param(s_io, (QSPI_WRITE_CMD << 24) | ((int)cmd << 8), NULL, 0);
+}
+
+/* Read a panel register: opcode 0x0B, address 00 cmd 00, data back on D1 (single line). */
+esp_err_t display_read_reg(uint8_t cmd, uint8_t *out, size_t n)
+{
+    if (!s_io) return ESP_ERR_INVALID_STATE;
+    return esp_lcd_panel_io_rx_param(s_io, (0x0B << 24) | ((int)cmd << 8), out, n);
+}
+
+/* Recovery: hw = pulse the reset pin first, then send the init table again and redraw. */
+esp_err_t display_panel_reinit(bool hw)
+{
+    if (!s_panel) return ESP_ERR_INVALID_STATE;
+    display_lock(-1);
+    esp_err_t e = ESP_OK;
+    if (hw) e = esp_lcd_panel_reset(s_panel);
+    if (e == ESP_OK) e = esp_lcd_panel_init(s_panel);
+    s_last_slpout_us = esp_timer_get_time();
+    if (!s_asleep) lv_obj_invalidate(lv_screen_active());
+    display_unlock();
+    return e;
+}
+
+/* True when the panel, which should be on, has lost the init table. Raw bytes of single-line
+ * reads, compared with what a good panel returns:
+ *   0x0E signal mode  80 once TEON (end of the init table) ran; 00 after a reset or SWRESET;
+ *                     a plain SLPOUT + DISPON on wake does not set it, so it tells the cases apart
+ *   0x0A power mode   8C awake; 0C asleep (sleep-in, SWRESET)
+ *   0x0C pixel format 00 80 initialised; 33 33 seen in the broken state (logged only) */
+static bool panel_lost(uint8_t out[2])
+{
+    uint8_t c[2] = {0}, m[2] = {0}, t[2] = {0};
+    if (esp_lcd_panel_io_rx_param(s_io, (0x0B << 24) | (0x0E << 8), t, 2) != ESP_OK) return false;
+    if (esp_lcd_panel_io_rx_param(s_io, (0x0B << 24) | (0x0A << 8), m, 2) != ESP_OK) return false;
+    esp_lcd_panel_io_rx_param(s_io, (0x0B << 24) | (0x0C << 8), c, 2);
+    if (out) { out[0] = c[0]; out[1] = c[1]; }
+    return !(t[0] & 0x80) || !(m[0] & 0x80);
+}
+
+/* Caller holds the LVGL lock (or LVGL is not running yet). */
+static void panel_heal(const char *when)
+{
+    uint8_t b[2];
+    if (!panel_lost(b)) return;
+    s_panel_heals++;
+    ESP_LOGW(TAG, "panel lost its settings (%s, pixel format %02X %02X): sending the init table again",
+             when, b[0], b[1]);
+    esp_lcd_panel_init(s_panel);
+    s_last_slpout_us = esp_timer_get_time();
+    if (lv_display_get_default()) lv_obj_invalidate(lv_screen_active());
+}
+
+void display_panel_swreset(void)
+{
+    display_lock(-1);
+    panel_cmd(0x01);                              /* SWRESET: back to power-on defaults */
+    vTaskDelay(pdMS_TO_TICKS(120));
+    display_unlock();
+}
+
+uint32_t display_panel_heals(uint8_t boot_colmod[2])
+{
+    if (boot_colmod) { boot_colmod[0] = s_boot_colmod[0]; boot_colmod[1] = s_boot_colmod[1]; }
+    return s_panel_heals;
 }
 
 /* ------------------------------------------------------- tearing effect ---- */
@@ -431,7 +503,14 @@ esp_err_t display_start(void)
     ESP_ERROR_CHECK(esp_lcd_new_panel_sh8601(s_io, &pcfg, &panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
+    s_panel = panel;
     s_last_slpout_us = esp_timer_get_time();      /* init table ends with SLPOUT */
+    panel_lost(s_boot_colmod);
+    panel_heal("start");
+    /* Light sleep turns off every pad (CONFIG_PM_SLP_DISABLE_GPIO): keep the panel's chip select
+     * and reset driven high instead of floating, so it sees no stray commands or reset. */
+    gpio_sleep_sel_dis(BOARD_LCD_PIN_CS);
+    gpio_sleep_sel_dis(BOARD_LCD_PIN_RST);
 
 #if BOARD_LCD_TE_SYNC
     te_start();
@@ -525,6 +604,7 @@ void display_wake(void)
 #endif
     display_lock(-1);
     s_asleep = false;
+    panel_heal("wake");
     lv_obj_invalidate(lv_screen_active());              /* redraw anything that changed meanwhile */
     display_unlock();
     xTaskNotifyGive(s_lvgl_task);

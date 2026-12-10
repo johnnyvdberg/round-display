@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -25,6 +26,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"
+#include "esp_sleep.h"
 #include "esp_app_desc.h"
 #include "lwip/tcpip.h"
 #include "lwip/priv/tcp_priv.h"
@@ -39,6 +41,11 @@
 #include "battery.h"
 #include "lvgl.h"
 #include "settings.h"
+#include "sdcard.h"
+#include "driver/gpio.h"
+#include "usbdisk.h"
+#include "sdmmc_cmd.h"
+#include "driver/sdmmc_host.h"
 
 #define LINE_MAX_LEN  160
 #define ARGS_MAX      12
@@ -280,6 +287,56 @@ static const char *cmd_sleep(int argc, char **argv)
     return NULL;
 }
 
+/* ---------------------------------------------------------------- lcd ---- */
+/* regs: the panel's read-back registers. After init: 0x0A has sleep out + display on
+ * (0x9C-ish), 0x0C pixel format 0x55 (RGB565); power-on defaults are 0x08 and 0x66.
+ * lightsleep: put the chip in light sleep for ms with the screen off, as auto light sleep
+ * does on battery (USB on a computer keeps it awake). The console drops for that time. */
+static const char *cmd_lcd(int argc, char **argv)
+{
+    const char *sub = argc > 1 ? argv[1] : "regs";
+    if (!strcmp(sub, "regs")) {
+        static const struct { uint8_t cmd; uint8_t n; const char *name; } R[] = {
+            { 0x04, 4, "RDDID" }, { 0x09, 5, "RDDST" }, { 0x0A, 2, "RDDPM power mode" },
+            { 0x0B, 2, "RDDMADCTL" }, { 0x0C, 2, "RDDCOLMOD pixel format" },
+            { 0x0D, 2, "RDDIM image mode" }, { 0x0E, 2, "RDDSM signal mode" }, { 0x0F, 2, "RDDSDR self-diag" },
+        };
+        display_lock(-1);
+        for (size_t i = 0; i < sizeof R / sizeof R[0]; i++) {
+            uint8_t b[8] = {0};
+            esp_err_t e = display_read_reg(R[i].cmd, b, R[i].n);
+            printf("  %02X %-24s", R[i].cmd, R[i].name);
+            if (e != ESP_OK) printf(" %s\n", esp_err_to_name(e));
+            else { for (int k = 0; k < R[i].n; k++) printf(" %02X", b[k]); printf("\n"); }
+        }
+        display_unlock();
+        uint8_t bc[2];
+        uint32_t heals = display_panel_heals(bc);
+        printf("  pixel format at start %02X %02X (33 33 = power-on defaults), re-initialised %lu times\n",
+               bc[0], bc[1], (unsigned long)heals);
+        return NULL;
+    }
+    if (!strcmp(sub, "lightsleep")) {
+        if (!display_is_asleep()) return "sleep the screen first";
+        int ms = argc > 2 ? atoi(argv[2]) : 3000;
+        if (ms < 10 || ms > 60000) return "ms: 10..60000";
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_sleep_enable_timer_wakeup((uint64_t)ms * 1000);
+        esp_err_t e = esp_light_sleep_start();
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+        vTaskDelay(pdMS_TO_TICKS(1500));              /* let the USB serial come back */
+        printf("  light sleep %d ms: %s, cause %d\n", ms, esp_err_to_name(e), (int)esp_sleep_get_wakeup_cause());
+        return NULL;
+    }
+    if (!strcmp(sub, "swreset")) { display_panel_swreset(); return NULL; }
+    if (!strcmp(sub, "reset") || !strcmp(sub, "init")) {
+        esp_err_t e = display_panel_reinit(!strcmp(sub, "reset"));
+        return e == ESP_OK ? NULL : esp_err_to_name(e);
+    }
+    return "usage: lcd [regs|reset|init|swreset|lightsleep ms]";
+}
+
 /* --------------------------------------------------------------- open ---- */
 static const char *cmd_open(int argc, char **argv)
 {
@@ -511,6 +568,223 @@ static const char *cmd_reboot(int argc, char **argv)
     return NULL;
 }
 
+/* ---- sd: card info, raw read speed, and a write/read-back check through the file system.
+ * Runs in its own task: FATFS and stdio need more stack than the console has. */
+typedef struct { int what, kb, mb; const char *err; SemaphoreHandle_t done; } sd_job_t;
+static void sd_probe(void);
+
+static void sd_job(void *arg)
+{
+    sd_job_t *j = arg;
+    sdmmc_card_t *c = sdcard_card();
+    if (j->what == 4) { sd_probe(); goto out; }          /* no card mounted: c is NULL */
+    const uint32_t ss = c->csd.sector_size;
+    if (j->what == 0) {
+        printf("%s  %llu MB  %u-bit  %d kHz (max %d)  ddr %d  sector %u\n", c->cid.name,
+               ((unsigned long long)c->csd.capacity * ss) >> 20, 1u << c->log_bus_width,
+               (int)c->real_freq_khz, (int)c->max_freq_khz, (int)c->is_ddr, (unsigned)ss);
+    } else if (j->what == 3) {                          /* the last 64 sectors, 8 at a time */
+        uint8_t *b = heap_caps_malloc(8 * ss, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        if (!b) { j->err = "no DMA RAM"; goto out; }
+        uint32_t end = (uint32_t)c->csd.capacity;
+        for (uint32_t lba = end - 64; lba < end; lba += 8) {
+            int64_t t = esp_timer_get_time();
+            esp_err_t e = sdmmc_read_sectors(c, b, lba, 8);
+            printf("sectors %u-%u: %s  %.1f ms\n", (unsigned)lba, (unsigned)lba + 7, esp_err_to_name(e),
+                   (esp_timer_get_time() - t) / 1e3);
+        }
+        free(b);
+    } else if (j->what == 1) {                          /* raw reads, j->kb per command */
+        size_t n = (size_t)j->kb * 1024;
+        uint8_t *b = heap_caps_malloc(n, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        if (!b) { j->err = "no DMA RAM for that size"; goto out; }
+        uint32_t total = (uint32_t)j->mb << 20, errs = 0, lba = 0;
+        int64_t t = esp_timer_get_time();
+        for (uint32_t done = 0; done < total; done += n, lba += n / ss)
+            if (sdmmc_read_sectors(c, b, lba, n / ss) != ESP_OK) errs++;
+        t = esp_timer_get_time() - t;
+        printf("read %d MB in %d KB commands: %.0f KB/s  errors %u\n", j->mb, j->kb,
+               (double)total / 1024 / (t / 1e6), (unsigned)errs);
+        free(b);
+    } else {                                            /* file write, read back, compare */
+        const char *path = SDCARD_MOUNT "/_sdtest.bin";
+        const size_t n = 4096;
+        uint32_t *b = malloc(n);
+        if (!b) { j->err = "out of memory"; goto out; }
+        uint32_t words = ((uint32_t)j->mb << 20) / 4, bad = 0;
+        FILE *f = fopen(path, "wb");
+        if (!f) { free(b); j->err = "can't create the test file"; goto out; }
+        int64_t t = esp_timer_get_time();
+        for (uint32_t w = 0; w < words; w += n / 4) {
+            for (uint32_t i = 0; i < n / 4; i++) b[i] = (w + i) * 2654435761u;
+            if (fwrite(b, 1, n, f) != n) { bad++; break; }
+        }
+        fflush(f); fsync(fileno(f)); fclose(f);
+        int64_t tw = esp_timer_get_time() - t;
+        f = fopen(path, "rb");
+        t = esp_timer_get_time();
+        for (uint32_t w = 0; f && w < words; w += n / 4) {
+            if (fread(b, 1, n, f) != n) { bad++; break; }
+            for (uint32_t i = 0; i < n / 4; i++) if (b[i] != (w + i) * 2654435761u) bad++;
+        }
+        int64_t tr = esp_timer_get_time() - t;
+        if (f) fclose(f);
+        remove(path);
+        printf("file %d MB: write %.0f KB/s  read %.0f KB/s  bad words %u\n", j->mb,
+               (j->mb * 1024.0) / (tw / 1e6), (j->mb * 1024.0) / (tr / 1e6), (unsigned)bad);
+        free(b);
+    }
+out:
+    xSemaphoreGive(j->done);
+    vTaskDelete(NULL);
+}
+
+/* sd probe: start the card by hand (1-bit, 400 kHz) and print its status at each step, then try
+ * the SCR read and a plain one-sector read. Shows a locked card, an error bit or a dead data line. */
+static esp_err_t sd_cmd(int op, uint32_t arg, int flags, void *data, size_t len, uint32_t *resp)
+{
+    sdmmc_command_t c = { .opcode = op, .arg = arg, .flags = flags, .data = data, .datalen = len,
+                          .buflen = len, .blklen = len, .timeout_ms = 1000 };
+    esp_err_t e = sdmmc_host_do_transaction(SDMMC_HOST_SLOT_1, &c);
+    if (resp) memcpy(resp, c.response, sizeof c.response);
+    return e != ESP_OK ? e : c.error;              /* the command's own result is in .error */
+}
+
+static void sd_status(const char *when, uint32_t rca)
+{
+    uint32_t r[4] = { 0 };
+    esp_err_t e = sd_cmd(13, rca << 16, SCF_CMD_AC | SCF_RSP_R1, NULL, 0, r);
+    static const char *const st[] = { "idle", "ready", "ident", "stby", "tran", "data", "rcv", "prg", "dis" };
+    uint32_t s = r[0], cs = (s >> 9) & 15;
+    printf("  status %-12s %s  %08lx  state %s%s%s%s%s%s%s%s\n", when, esp_err_to_name(e), (unsigned long)s,
+           cs < 9 ? st[cs] : "?", s & (1u << 25) ? "  LOCKED" : "", s & (1u << 24) ? "  lock-failed" : "",
+           s & (1u << 21) ? "  GENERAL-ERROR" : "", s & (1u << 20) ? "  CC-ERROR" : "",
+           s & (1u << 19) ? "  ECC-FAILED" : "", s & (1u << 23) ? "  CRC-ERROR(last cmd)" : "",
+           s & (1u << 8) ? "  ready-for-data" : "");
+}
+
+static void sd_probe(void)
+{
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 1;
+    slot.clk = BOARD_SD_PIN_CLK; slot.cmd = BOARD_SD_PIN_CMD; slot.d0 = BOARD_SD_PIN_D0;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    if (sdmmc_host_init() != ESP_OK || sdmmc_host_init_slot(SDMMC_HOST_SLOT_1, &slot) != ESP_OK) {
+        printf("SD host init failed\n");
+        return;
+    }
+    sdmmc_host_set_card_clk(SDMMC_HOST_SLOT_1, 400);
+    uint32_t r[4];
+    uint8_t *buf = heap_caps_calloc(1, 512, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    sd_cmd(0, 0, SCF_CMD_BC | SCF_RSP_R0, NULL, 0, NULL);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    esp_err_t e = sd_cmd(8, 0x1AA, SCF_CMD_BCR | SCF_RSP_R7, NULL, 0, r);
+    printf("CMD8  %s  %08lx (1aa = SD v2)\n", esp_err_to_name(e), (unsigned long)r[0]);
+    uint32_t ocr = 0;
+    for (int i = 0; i < 100 && !(ocr & (1u << 31)); i++) {
+        sd_cmd(55, 0, SCF_CMD_AC | SCF_RSP_R1, NULL, 0, NULL);
+        if (sd_cmd(41, (1u << 30) | 0xFF8000, SCF_CMD_BCR | SCF_RSP_R3, NULL, 0, r) == ESP_OK) ocr = r[0];
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    printf("ACMD41 OCR %08lx  %s  %s\n", (unsigned long)ocr, ocr & (1u << 31) ? "powered up" : "NOT READY",
+           ocr & (1u << 30) ? "SDHC/SDXC" : "SDSC");
+    e = sd_cmd(2, 0, SCF_CMD_BCR | SCF_RSP_R2, NULL, 0, r);
+    printf("CMD2  %s  CID %08lx %08lx %08lx %08lx\n", esp_err_to_name(e), (unsigned long)r[3],
+           (unsigned long)r[2], (unsigned long)r[1], (unsigned long)r[0]);
+    e = sd_cmd(3, 0, SCF_CMD_BCR | SCF_RSP_R6, NULL, 0, r);
+    uint32_t rca = r[0] >> 16;
+    printf("CMD3  %s  RCA %04lx\n", esp_err_to_name(e), (unsigned long)rca);
+    sd_status("standby", rca);
+    e = sd_cmd(7, rca << 16, SCF_CMD_AC | SCF_RSP_R1B | SCF_WAIT_BUSY, NULL, 0, r);
+    printf("CMD7  %s (select)\n", esp_err_to_name(e));
+    sd_status("selected", rca);
+    sd_cmd(55, rca << 16, SCF_CMD_AC | SCF_RSP_R1, NULL, 0, NULL);
+    e = sd_cmd(51, 0, SCF_CMD_ADTC | SCF_CMD_READ | SCF_RSP_R1, buf, 8, r);
+    printf("ACMD51 (SCR, 8 bytes on D0)  %s  %02x %02x %02x %02x\n", esp_err_to_name(e), buf[0], buf[1], buf[2], buf[3]);
+    sd_status("after SCR", rca);
+    e = sd_cmd(16, 512, SCF_CMD_AC | SCF_RSP_R1, NULL, 0, r);
+    memset(buf, 0, 512);
+    e = sd_cmd(17, 0, SCF_CMD_ADTC | SCF_CMD_READ | SCF_RSP_R1, buf, 512, r);
+    printf("CMD17 (sector 0)  %s  signature %02x%02x (55aa = partition table)\n", esp_err_to_name(e), buf[510], buf[511]);
+    sd_status("after read", rca);
+    free(buf);
+    sdmmc_host_deinit();
+}
+
+static const char *cmd_sd(int argc, char **argv)
+{
+    const char *what = argc > 1 ? argv[1] : "info";
+    if (!strcmp(what, "mount")) {                       /* retry: after a card swap or a failed boot */
+        if (sdcard_card()) return "already mounted";
+        sdcard_set_width(arg_int(argc, argv, 2, 4));
+        esp_err_t e = sdcard_mount();
+        return e == ESP_OK ? NULL : esp_err_to_name(e);
+    }
+    if (!strcmp(what, "pins")) {                        /* each SD line: pulled up, then down */
+        if (sdcard_card()) return "unmounted only: the SD driver owns the pins";
+        static const struct { const char *n; int pin; } L[] = {
+            { "CLK", BOARD_SD_PIN_CLK }, { "CMD", BOARD_SD_PIN_CMD }, { "D0", BOARD_SD_PIN_D0 },
+            { "D1", BOARD_SD_PIN_D1 }, { "D2", BOARD_SD_PIN_D2 }, { "D3", BOARD_SD_PIN_D3 } };
+        for (size_t i = 0; i < sizeof L / sizeof L[0]; i++) {
+            gpio_reset_pin(L[i].pin);
+            gpio_set_direction(L[i].pin, GPIO_MODE_INPUT);
+            gpio_set_pull_mode(L[i].pin, GPIO_PULLUP_ONLY);
+            vTaskDelay(pdMS_TO_TICKS(5));
+            int up = gpio_get_level(L[i].pin);
+            gpio_set_pull_mode(L[i].pin, GPIO_PULLDOWN_ONLY);
+            vTaskDelay(pdMS_TO_TICKS(5));
+            int down = gpio_get_level(L[i].pin);
+            gpio_set_pull_mode(L[i].pin, GPIO_PULLUP_ONLY);
+            printf("%-3s GPIO%-2d  pull-up reads %d  pull-down reads %d  -> %s\n", L[i].n, L[i].pin, up, down,
+                   up && !down ? "floating (nothing drives it)" : up && down ? "held high (external pull-up or the card)"
+                   : !up && !down ? "held LOW" : "odd");
+        }
+        return NULL;
+    }
+    if (!strcmp(what, "probe")) {
+        if (sdcard_card()) return "unmounted only";
+        static sd_job_t pj;
+        pj = (sd_job_t){ .what = 4 };
+        pj.done = xSemaphoreCreateBinary();
+        if (!pj.done || xTaskCreate(sd_job, "sdtest", 6144, &pj, 3, NULL) != pdPASS) return "out of memory";
+        xSemaphoreTake(pj.done, portMAX_DELAY);
+        vSemaphoreDelete(pj.done);
+        return NULL;
+    }
+    if (!strcmp(what, "last")) {                        /* the last USB drive session */
+        usbdisk_stats_t u = usbdisk_last_stats();
+        if (!u.valid) return "no USB drive session since power-on";
+        printf("card %u kHz %u-bit  computer mounts %u  not-ready answers %u\n",
+               (unsigned)u.card_khz, (unsigned)u.card_width, (unsigned)u.mounts, (unsigned)u.unready);
+        printf("reads  %u (%u sectors)  errors %u  avg %.1f ms  max %.1f ms  %.0f KB/s while reading\n",
+               (unsigned)u.reads, (unsigned)u.read_sectors, (unsigned)u.read_errs,
+               u.reads ? u.read_us / 1e3 / u.reads : 0.0, u.read_max_us / 1e3,
+               u.read_us ? u.read_sectors * 512.0 / 1024 / (u.read_us / 1e6) : 0.0);
+        printf("writes %u (%u sectors)  errors %u  avg %.1f ms  max %.1f ms  %.0f KB/s while writing\n",
+               (unsigned)u.writes, (unsigned)u.write_sectors, (unsigned)u.write_errs,
+               u.writes ? u.write_us / 1e3 / u.writes : 0.0, u.write_max_us / 1e3,
+               u.write_us ? u.write_sectors * 512.0 / 1024 / (u.write_us / 1e6) : 0.0);
+        if (u.read_errs || u.write_errs)
+            printf("last error %s at sector %u\n", esp_err_to_name(u.last_err_code), (unsigned)u.last_err_lba);
+        return NULL;
+    }
+    if (!sdcard_card()) return "no SD card mounted (try sd mount)";
+    static sd_job_t j;
+    j = (sd_job_t){ .err = NULL };
+    if (!strcmp(what, "info")) j.what = 0;
+    else if (!strcmp(what, "read")) { j.what = 1; j.kb = arg_int(argc, argv, 2, 4); j.mb = arg_int(argc, argv, 3, 4); }
+    else if (!strcmp(what, "tail")) j.what = 3;
+    else if (!strcmp(what, "write")) { j.what = 2; j.mb = arg_int(argc, argv, 2, 2); }
+    else return "sd <info|mount|last|tail|read [KB per command] [MB]|write [MB]>";
+    if (j.what && (j.mb < 1 || j.mb > 64 || (j.what == 1 && (j.kb < 1 || j.kb > 64)))) return "KB 1..64, MB 1..64";
+    j.done = xSemaphoreCreateBinary();
+    if (!j.done) return "out of memory";
+    if (xTaskCreate(sd_job, "sdtest", 6144, &j, 3, NULL) != pdPASS) { vSemaphoreDelete(j.done); return "out of memory"; }
+    xSemaphoreTake(j.done, portMAX_DELAY);
+    vSemaphoreDelete(j.done);
+    return j.err;
+}
+
 static const char *cmd_help(int argc, char **argv);
 static const char *cmd_bench(int argc, char **argv);
 
@@ -542,6 +816,8 @@ static const cmd_t CMDS[] = {
     { "stress", "[on|off]",            "the full-screen redraw test",                       cmd_stress },
     { "log",    "<tag|*> <level>",     "log level for a tag (app: the stats line)",         cmd_log },
     { "wait",   "[ms]",                "do nothing for a while (1000)",                     cmd_wait },
+    { "lcd",    "[regs|reset|init|swreset|lightsleep ms]", "panel registers; re-init; panel to defaults; light sleep", cmd_lcd },
+    { "sd",     "<info|mount [1|4]|pins|probe|last|tail|read [KB] [MB]|write [MB]>", "SD card: info, raw read speed, file write check", cmd_sd },
     { "bench",  "<n> <command...>",    "run a command n times: min/avg/max ms",             cmd_bench },
     { "echo",   "<text>",              "print the text (marks a place in a log)",           cmd_echo },
     { "reboot", "",                    "restart the knob",                                  cmd_reboot },
