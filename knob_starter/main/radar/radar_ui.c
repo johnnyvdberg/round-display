@@ -9,6 +9,7 @@
  * a frame rather than the scope. Labels are placed (decluttered) only on a poll or a zoom. */
 #include "radar_ui.h"
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,8 @@ LV_FONT_DECLARE(icons_26)
 #define HIDDEN    INT16_MIN
 #define NO_LABEL  0xFF
 #define VECTOR_S  60                  /* a vector shows where it will be in a minute */
+#define DIRTY_MAX 28                  /* LVGL keeps 32 dirty areas a frame and past that redraws the
+                                       * whole screen: the scope hands it at most this many a tick */
 
 /* the knob's palette (ui.c) */
 #define C_ACCENT 0x5FD4CC
@@ -72,6 +75,10 @@ static lv_obj_t *s_card, *s_card_cs, *s_card_sub, *s_card_v[3], *s_card_c[3];
 static lv_obj_t *s_det, *s_det_cs, *s_det_sub, *s_det_c[10], *s_det_v[10];
 static lv_obj_t *s_menu, *s_menu_btn[L_N], *s_menu_ctr;
 static lv_obj_t *s_pick, *s_roller;   /* the list of centres */
+static lv_obj_t *s_apc, *s_apc_id, *s_apc_name, *s_apc_rwy, *s_apc_use, *s_apc_go;   /* an airport's card */
+static int s_apt = -1;                /* the airport tapped, rmap_t.apt */
+static int s_row_state[RADAR_ROWS];
+static char s_row_text[RADAR_ROWS][32];
 static int s_centre;                  /* rmap_t.centre the scope is on, 0 home */
 static geo_home_t s_me;               /* home: its dot, and FROM YOU */
 static lv_timer_t *s_tick;
@@ -80,6 +87,7 @@ static lv_image_dsc_t s_bg_dsc;
 static lv_image_dsc_t *s_spr;         /* [kind * ROTS + rot] */
 static uint8_t *s_spr_px;
 static float *s_apt_xy;               /* NM from the centre, 2 an airport */
+static int16_t *s_apt_px;             /* where it is on screen at this zoom, HIDDEN: not named */
 static int16_t *s_order;              /* declutter scratch */
 static int s_zoom, s_wdx, s_wdy;
 static float s_ppn;                   /* px a NM */
@@ -203,6 +211,49 @@ static void invalidate_ac(const rm_ac_t *a)
     lv_obj_invalidate_area(s_fg, &b);
 }
 
+/* What moved in one tick, handed to LVGL at its end, in at most DIRTY_MAX boxes: two become one
+ * when that is no bigger (LVGL's own rule), and when the list is full a box goes into the one it
+ * grows least. Busy close-in traffic then redraws a little more than moved, not the screen. */
+static lv_area_t s_dirty[DIRTY_MAX];
+static int s_ndirty;
+static bool s_batching;
+
+static uint32_t grown(const lv_area_t *a, const lv_area_t *b)  /* what a's box gains taking b */
+{
+    lv_area_t u = *a;
+    grow(&u, b);
+    return lv_area_get_size(&u) - lv_area_get_size(a);
+}
+
+static void dirty(const lv_area_t *b)
+{
+    if (!s_batching) {
+        lv_obj_invalidate_area(s_fg, b);
+        return;
+    }
+    int best = 0;
+    uint32_t least = UINT32_MAX;
+    for (int k = 0; k < s_ndirty; k++) {
+        uint32_t g = grown(&s_dirty[k], b);
+        if (g <= lv_area_get_size(b)) {               /* no bigger than both: one box */
+            grow(&s_dirty[k], b);
+            return;
+        }
+        if (g < least) {
+            least = g;
+            best = k;
+        }
+    }
+    if (s_ndirty < DIRTY_MAX) s_dirty[s_ndirty++] = *b;
+    else grow(&s_dirty[best], b);
+}
+
+static void dirty_flush(void)
+{
+    for (int k = 0; k < s_ndirty; k++) lv_obj_invalidate_area(s_fg, &s_dirty[k]);
+    s_ndirty = 0;
+}
+
 /* where every aircraft is now: true if it moved a pixel, turned or changed colour */
 static bool place(rm_ac_t *a, uint32_t now)
 {
@@ -216,12 +267,19 @@ static bool place(rm_ac_t *a, uint32_t now)
     int dx = px - C, dy = py - C;
     if (dx * dx + dy * dy > (C + 12) * (C + 12)) px = py = HIDDEN;   /* off the round screen */
     if (px == a->ui_x && py == a->ui_y && rot == a->ui_rot && state == a->ui_state) return false;
-    invalidate_ac(a);
+    bool was = a->ui_x != HIDDEN;
+    lv_area_t b = was ? ac_box(a) : (lv_area_t){ 0 };
     a->ui_x = (int16_t)px;
     a->ui_y = (int16_t)py;
     a->ui_rot = (uint8_t)rot;
     a->ui_state = (uint8_t)state;
-    invalidate_ac(a);
+    if (px != HIDDEN) {                             /* where it was and where it is: one box */
+        lv_area_t n = ac_box(a);
+        if (was) grow(&b, &n);
+        else b = n;
+        was = true;
+    }
+    if (was) dirty(&b);
     return true;
 }
 
@@ -357,27 +415,48 @@ static void bg_draw(void)
 }
 
 /* ----------------------------------------------------------- foreground ---- */
+/* airport i named on the scope at this zoom, and where it is */
+static bool apt_shown(int i, int *x, int *y)
+{
+    if (!s_layer[L_AIRPORTS] || s_apt_px[2 * i] == HIDDEN) return false;
+    *x = s_apt_px[2 * i];
+    *y = s_apt_px[2 * i + 1];
+    return true;
+}
+
+/* where each airport is named at this zoom, once: not in every draw call */
+static void apt_place(void)
+{
+    float range = rmap_zoom_nm(s_map, s_zoom);
+    for (int i = 0; i < s_map->n_apt; i++) {
+        const rmap_apt_t *ap = &s_map->apt[i];
+        int x = (int)lroundf(sx(s_apt_xy[2 * i])), y = (int)lroundf(sy(s_apt_xy[2 * i + 1]));
+        bool named = !((ap->kind == RMAP_SMALL && range > 20) || (ap->kind == RMAP_MEDIUM && range > 80) || range > 135) &&
+                     (x - C) * (x - C) + (y - C) * (y - C) <= 160 * 160;
+        s_apt_px[2 * i] = named ? (int16_t)x : HIDDEN;
+        s_apt_px[2 * i + 1] = (int16_t)y;
+    }
+}
+
+static lv_area_t apt_label_box(int x, int y) { return (lv_area_t){ x + 5, y + 2, x + 5 + 36, y + 2 + 15 }; }
+
 static void fg_draw_cb(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
     const lv_area_t *clip = &layer->_clip_area;
-    float range = rmap_zoom_nm(s_map, s_zoom);
     char buf[40];
     lv_draw_label_dsc_t t;
     lv_draw_label_dsc_init(&t);
     t.font = &jost_12;
     t.text_local = 1;
-    if (s_layer[L_AIRPORTS])                       /* airport names, where there is room */
-        for (int i = 0; i < s_map->n_apt; i++) {
-            const rmap_apt_t *ap = &s_map->apt[i];
-            if ((ap->kind == RMAP_SMALL && range > 20) || (ap->kind == RMAP_MEDIUM && range > 80) || range > 135) continue;
-            int x = (int)lroundf(sx(s_apt_xy[2 * i])), y = (int)lroundf(sy(s_apt_xy[2 * i + 1]));
-            if ((x - C) * (x - C) + (y - C) * (y - C) > 160 * 160) continue;
-            lv_area_t a = { x + 5, y + 2, x + 5 + 36, y + 2 + 15 };
+    for (int i = 0; s_layer[L_AIRPORTS] && i < s_map->n_apt; i++) {   /* airport names */
+            int x, y;
+            if (!apt_shown(i, &x, &y)) continue;
+            lv_area_t a = apt_label_box(x, y);
             if (!overlap(&a, clip)) continue;
-            snprintf(buf, sizeof buf, "%.4s", ap->ident);
+            snprintf(buf, sizeof buf, "%.4s", s_map->apt[i].ident);
             t.text = buf;
-            t.color = COL(C_FAINT);
+            t.color = COL(i == s_apt ? C_ACCENT : C_FAINT);
             t.align = LV_TEXT_ALIGN_LEFT;
             lv_draw_label(layer, &t, &a);
         }
@@ -497,6 +576,10 @@ static void card_update(void)
 
 static void select_ac(uint32_t hex)
 {
+    if (hex == s_sel) {                             /* the same, or nothing again: no redraw */
+        card_update();
+        return;
+    }
     int old = sel_index();
     if (old >= 0) invalidate_ac(&s_m->ac[old]);
     s_sel = hex;
@@ -504,8 +587,8 @@ static void select_ac(uint32_t hex)
     if (i >= 0) {
         s_card_top = s_m->ac[i].ui_y > C;          /* the card on the half the aircraft isn't */
         place(&s_m->ac[i], now_ms());
-        declutter();
     }
+    declutter();                                    /* its label first, or the label it had gone */
     bg_draw();                                      /* its path */
     lv_obj_invalidate(s_fg);
     card_update();
@@ -632,12 +715,12 @@ static void centre_name(void)
 
 static void pick_close_cb(lv_event_t *e) { lv_obj_set_hidden(s_pick, true); }
 
-static void pick_go_cb(lv_event_t *e)
+static void apt_select(int i);
+
+static void centre_on(int k)
 {
-    int k = (int)lv_roller_get_selected(s_roller);
-    lv_obj_set_hidden(s_pick, true);
-    lv_obj_set_hidden(s_menu, true);
     if (k == s_centre || k < 0 || k >= s_map->n_centre) return;
+    apt_select(-1);
     if (s_cb && s_cb->centred) s_cb->centred(k);   /* the model, around the new centre */
     s_centre = k;
     apt_xy();
@@ -645,7 +728,13 @@ static void pick_go_cb(lv_event_t *e)
     centre_name();
     set_zoom(s_zoom);                              /* its water, the label, the feed's area */
     redraw_all();
-    lv_obj_invalidate(s_fg);
+}
+
+static void pick_go_cb(lv_event_t *e)
+{
+    lv_obj_set_hidden(s_pick, true);
+    lv_obj_set_hidden(s_menu, true);
+    centre_on((int)lv_roller_get_selected(s_roller));
 }
 
 static void menu_centre_cb(lv_event_t *e)
@@ -660,7 +749,7 @@ static void pick_build(void)
     plain(s_pick);
     lv_obj_set_size(s_pick, S, S);
     lv_obj_set_style_bg_color(s_pick, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_pick, 240, 0);
+    lv_obj_set_style_bg_opa(s_pick, LV_OPA_COVER, 0);
     lv_obj_set_clickable(s_pick, true);
     lv_obj_add_event_cb(s_pick, pick_close_cb, LV_EVENT_CLICKED, NULL);   /* anywhere else: back */
     lv_obj_t *t = text(s_pick, &jost_16, C_MUTED);
@@ -732,6 +821,148 @@ static void menu_build(void)
     lv_obj_set_hidden(s_menu, true);
 }
 
+/* -------------------------------------------------------- airport card ---- */
+static bool s_apc_top;
+
+static int apt_centre(int i)                       /* the map centre airport i is, 0: none */
+{
+    for (int k = 1; k < s_map->n_centre; k++)
+        if (!memcmp(s_map->centre[k].ident, s_map->apt[i].ident, 4)) return k;
+    return 0;
+}
+
+static void ids(char *buf, size_t n, size_t *k, const char *id)   /* "24", "24 · 18R" */
+{
+    if (*k + 12 < n) *k += snprintf(buf + *k, n - *k, "%s%.4s", *k ? " \xC2\xB7 " : "", id);
+}
+
+static void apc_update(void)
+{
+    if (s_apt < 0) {
+        lv_obj_set_hidden(s_apc, true);
+        return;
+    }
+    const rmap_apt_t *ap = &s_map->apt[s_apt];
+    char buf[112], arr[32] = "", dep[32] = "";
+    if (ap->iata[0]) snprintf(buf, sizeof buf, "%.4s \xC2\xB7 %.3s", ap->ident, ap->iata);
+    else snprintf(buf, sizeof buf, "%.4s", ap->ident);
+    lv_label_set_text(s_apc_id, buf);
+    float x, y;
+    geo_xy(&s_me, ap->lat / 1e6, ap->lon / 1e6, &x, &y);
+    float d = hypotf(x, y);
+    snprintf(buf, sizeof buf, d < 10 ? "%.24s \xC2\xB7 %.1f NM" : "%.24s \xC2\xB7 %.0f NM", ap->name, d);
+    lv_label_set_text(s_apc_name, buf);
+    size_t k = 0;
+    buf[0] = 0;
+    for (int r = 0; r < ap->n_rwy && k + 14 < sizeof buf; r++) {
+        const rmap_rwy_t *w = &s_map->rwy[ap->first_rwy + r];
+        k += snprintf(buf + k, sizeof buf - k, "%s%.4s/%.4s", k ? "   " : "", w->le_id, w->he_id);
+    }
+    lv_label_set_text(s_apc_rwy, ap->n_rwy ? buf : "No runways");
+    uint32_t now = now_ms();
+    size_t ka = 0, kd = 0;
+    for (int i = 0; i < s_m->n_end; i++) {          /* the runways in use, as seen from the traffic */
+        const rm_end_t *e = &s_m->end[i];
+        if (e->apt != s_apt) continue;
+        if (rm_active(e, now, true)) ids(arr, sizeof arr, &ka, e->id);
+        if (rm_active(e, now, false)) ids(dep, sizeof dep, &kd, e->id);
+    }
+    if (ka && kd) snprintf(buf, sizeof buf, "Landing %s  \xC2\xB7  Taking off %s", arr, dep);
+    else if (ka) snprintf(buf, sizeof buf, "Landing %s", arr);
+    else if (kd) snprintf(buf, sizeof buf, "Taking off %s", dep);
+    else snprintf(buf, sizeof buf, "No runway in use seen");
+    lv_label_set_text(s_apc_use, buf);
+    lv_obj_set_style_text_color(s_apc_use, COL(ka || kd ? C_ACCENT : C_FAINT), 0);
+    int c = apt_centre(s_apt);
+    lv_obj_set_hidden(s_apc_go, !c || c == s_centre);
+    lv_obj_set_style_pad_top(s_apc, s_apc_top ? 52 : 16, 0);
+    lv_obj_set_style_pad_bottom(s_apc, s_apc_top ? 16 : 34, 0);
+    lv_obj_set_hidden(s_apc, false);
+    lv_obj_update_layout(s_apc);
+    lv_obj_set_y(s_apc, s_apc_top ? 0 : S - lv_obj_get_height(s_apc));
+}
+
+static void apt_invalidate(int i)
+{
+    int x, y;
+    if (i < 0 || !apt_shown(i, &x, &y)) return;
+    lv_area_t a = apt_label_box(x, y);
+    lv_obj_invalidate_area(s_fg, &a);
+}
+
+static void apt_select(int i)
+{
+    if (i != s_apt) {
+        apt_invalidate(s_apt);
+        s_apt = i;
+        apt_invalidate(i);
+    }
+    int x, y;
+    if (i >= 0) s_apc_top = !apt_shown(i, &x, &y) || y > C;   /* the half the airport isn't */
+    apc_update();
+}
+
+static void apc_close_cb(lv_event_t *e) { apt_select(-1); }
+static void apc_go_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    if (s_apt >= 0) centre_on(apt_centre(s_apt));
+}
+
+static void apc_build(void)
+{
+    s_apc = lv_obj_create(s_scr);
+    plain(s_apc);
+    lv_obj_set_size(s_apc, S, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(s_apc, lv_color_hex(0x090908), 0);
+    lv_obj_set_style_bg_opa(s_apc, LV_OPA_COVER, 0);     /* opaque: LVGL draws nothing under it */
+    lv_obj_set_clickable(s_apc, true);
+    lv_obj_set_flex_flow(s_apc, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_apc, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_apc, 3, 0);
+    s_apc_id = text(s_apc, &jost_20, C_TEXT);
+    s_apc_name = text(s_apc, &jost_14, C_MUTED);
+    s_apc_rwy = text(s_apc, &jost_14, C_TEXT);
+    s_apc_use = text(s_apc, &jost_14, C_FAINT);
+    lv_obj_t *const wide[] = { s_apc_name, s_apc_rwy, s_apc_use };
+    for (int k = 0; k < 3; k++) {
+        lv_obj_set_width(wide[k], 260);
+        lv_label_set_long_mode(wide[k], LV_LABEL_LONG_MODE_DOTS);
+    }
+    s_apc_go = lv_obj_create(s_apc);
+    plain(s_apc_go);
+    lv_obj_set_size(s_apc_go, 132, 38);
+    lv_obj_set_style_margin_top(s_apc_go, 6, 0);
+    lv_obj_set_style_radius(s_apc_go, 19, 0);
+    lv_obj_set_style_bg_color(s_apc_go, lv_color_hex(0x214B48), 0);
+    lv_obj_set_style_bg_opa(s_apc_go, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(s_apc_go, true);
+    lv_obj_t *gl = text(s_apc_go, &jost_16, C_TEXT);
+    lv_label_set_text(gl, "Centre here");
+    lv_obj_center(gl);
+    lv_obj_add_event_cb(s_apc_go, apc_go_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_apc, apc_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_hidden(s_apc, true);
+}
+
+/* the airport named nearest p (its dot or its name), -1 */
+static int apt_at(int px, int py)
+{
+    int best = -1, bd = 20 * 20;
+    for (int i = 0; i < s_map->n_apt; i++) {
+        int x, y;
+        if (!apt_shown(i, &x, &y)) continue;
+        int d0 = (x - px) * (x - px) + (y - py) * (y - py);
+        int d1 = (x + 23 - px) * (x + 23 - px) + (y + 10 - py) * (y + 10 - py);
+        int d = d0 < d1 ? d0 : d1;
+        if (d < bd) {
+            bd = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
 /* -------------------------------------------------------------- input ---- */
 static void tap_cb(lv_event_t *e)
 {
@@ -748,15 +979,33 @@ static void tap_cb(lv_event_t *e)
             best = a->d.hex;
         }
     }
-    select_ac(best);
+    if (best) {                                     /* an aircraft first: they are what moves */
+        apt_select(-1);
+        select_ac(best);
+        return;
+    }
+    select_ac(0);
+    apt_select(apt_at(p.x, p.y));                   /* an airport, or nothing: both cards go */
 }
 
 static void long_cb(lv_event_t *e) { lv_obj_set_hidden(s_menu, false); }
 
+/* the scope can't be seen: the details, or the menu or list over it (they would be redrawn
+ * under every aircraft box for nothing) */
+static bool covered(void)
+{
+    return !lv_obj_is_hidden(s_det) || !lv_obj_is_hidden(s_menu) || !lv_obj_is_hidden(s_pick);
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     uint32_t now = now_ms();
-    for (int i = 0; i < s_m->n; i++) place(&s_m->ac[i], now);
+    if (!covered()) {                                  /* when it is again, they move on from there */
+        s_batching = true;
+        for (int i = 0; i < s_m->n; i++) place(&s_m->ac[i], now);
+        s_batching = false;
+        dirty_flush();
+    }
     if (s_flash_until && (int32_t)(now - s_flash_until) >= 0) {
         lv_obj_set_hidden(s_flash, true);
         s_flash_until = 0;
@@ -766,6 +1015,7 @@ static void tick_cb(lv_timer_t *t)
         if (s_sel && sel_index() < 0) select_ac(0);    /* it went */
         if (!lv_obj_is_hidden(s_card)) card_update();
         if (!lv_obj_is_hidden(s_det)) det_update();
+        if (!lv_obj_is_hidden(s_apc)) apc_update();      /* the runways in use */
         status_update();                                /* the age */
     }
 }
@@ -825,7 +1075,10 @@ void radar_ui_loading(const radar_ui_cb_t *cb)
 
 void radar_ui_row(int row, int state, const char *txt)
 {
-    if (!s_load || row < 0 || row >= RADAR_ROWS) return;
+    if (row < 0 || row >= RADAR_ROWS) return;
+    s_row_state[row] = state;
+    snprintf(s_row_text[row], sizeof s_row_text[row], "%s", txt);
+    if (!s_load) return;
     static const uint32_t DOT[] = { 0x3A3734, C_ACCENT, C_ACCENT, C_CORAL };
     lv_obj_set_style_bg_color(s_row_dot[row], COL(DOT[state]), 0);
     lv_obj_set_style_bg_opa(s_row_dot[row], state == RADAR_BUSY ? LV_OPA_60 : LV_OPA_COVER, 0);
@@ -843,6 +1096,7 @@ static void set_zoom(int z)
     float bx, by;                                    /* where the water was baked from */
     const rmap_centre_t *ct = &s_map->centre[s_centre];
     geo_xy(&s_m->home, ct->lat / 1e6, ct->lon / 1e6, &bx, &by);
+    apt_place();
     s_wdx = (int)lroundf(bx * s_ppn);
     s_wdy = (int)lroundf(-by * s_ppn);
     char buf[16];
@@ -863,8 +1117,9 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     s_spr = RADAR_CALLOC(GFX_KINDS * ROTS, sizeof *s_spr);
     s_spr_px = RADAR_CALLOC(GFX_KINDS * ROTS, GFX_SPRITE * GFX_SPRITE);
     s_apt_xy = RADAR_CALLOC(map->n_apt ? 2 * map->n_apt : 1, sizeof *s_apt_xy);
+    s_apt_px = RADAR_CALLOC(map->n_apt ? 2 * map->n_apt : 1, sizeof *s_apt_px);
     s_order = RADAR_CALLOC(RM_MAX, sizeof *s_order);
-    if (!s_px || !s_spr || !s_spr_px || !s_apt_xy || !s_order) {
+    if (!s_px || !s_spr || !s_spr_px || !s_apt_xy || !s_apt_px || !s_order) {
         radar_ui_close();
         return false;
     }
@@ -921,7 +1176,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     plain(s_card);
     lv_obj_set_size(s_card, S, 150);
     lv_obj_set_style_bg_color(s_card, lv_color_hex(0x090908), 0);
-    lv_obj_set_style_bg_opa(s_card, 242, 0);
+    lv_obj_set_style_bg_opa(s_card, LV_OPA_COVER, 0);   /* opaque: LVGL draws nothing under it */
     lv_obj_set_clickable(s_card, true);
     lv_obj_set_flex_flow(s_card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(s_card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -931,6 +1186,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     lv_label_set_long_mode(s_card_sub, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_t *cols = lv_obj_create(s_card);
     plain(cols);
+    lv_obj_set_clickable(cols, false);              /* a tap anywhere on the card is the card's */
     lv_obj_set_size(cols, 270, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_top(cols, 6, 0);
     lv_obj_set_flex_flow(cols, LV_FLEX_FLOW_ROW);
@@ -939,6 +1195,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     for (int k = 0; k < 3; k++) {
         lv_obj_t *c = lv_obj_create(cols);
         plain(c);
+        lv_obj_set_clickable(c, false);
         lv_obj_set_size(c, 86, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -976,6 +1233,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     lv_obj_add_event_cb(s_det, det_close_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_set_hidden(s_det, true);
 
+    apc_build();
     menu_build();
     pick_build();
     if (s_load) lv_obj_move_foreground(s_load);
@@ -993,13 +1251,16 @@ void radar_ui_close(void)
     RADAR_FREE(s_spr);
     RADAR_FREE(s_spr_px);
     RADAR_FREE(s_apt_xy);
+    RADAR_FREE(s_apt_px);
     RADAR_FREE(s_order);
     s_px = NULL;
     s_spr = NULL;
     s_spr_px = NULL;
     s_apt_xy = NULL;
+    s_apt_px = NULL;
     s_order = NULL;
     s_bg = s_fg = NULL;
+    s_apt = -1;
 }
 
 bool radar_ui_knob(int delta)
@@ -1050,3 +1311,66 @@ void radar_ui_polled(bool ok, const char *why)
 
 float radar_ui_range(void) { return s_map ? rmap_zoom_nm(s_map, s_zoom) : 0; }
 int radar_ui_zoom(void) { return s_zoom; }
+
+/* ------------------------------------------------------------ console ---- */
+static size_t put(char *buf, size_t n, size_t k, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+static size_t put(char *buf, size_t n, size_t k, const char *fmt, ...)
+{
+    if (k >= n) return k;
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(buf + k, n - k, fmt, ap);
+    va_end(ap);
+    return w < 0 ? k : k + (size_t)w;
+}
+
+size_t radar_ui_describe(char *buf, size_t n, int what)
+{
+    static const char *const ROW[] = { "wait", "busy", "ok", "failed" };
+    size_t k = 0;
+    buf[0] = 0;
+    if (what == RADAR_DESCRIBE_STATE) {
+        bool scope = s_fg && !s_load;
+        k = put(buf, n, k, "radar %s", scope ? "scope" : "loading");
+        if (s_fg) {
+            const char *top = !lv_obj_is_hidden(s_det) ? "details" : !lv_obj_is_hidden(s_pick) ? "pick"
+                            : !lv_obj_is_hidden(s_menu) ? "menu" : !lv_obj_is_hidden(s_apc) ? "airport"
+                            : !lv_obj_is_hidden(s_card) ? "card" : "-";
+            char lay[L_N + 1];
+            for (int i = 0; i < L_N; i++) lay[i] = s_layer[i] ? '1' : '0';
+            lay[L_N] = 0;
+            int age = s_m->poll_ms ? (int)((now_ms() - s_m->poll_ms) / 1000) : -1;
+            k = put(buf, n, k, "  zoom %d  range %.1f  centre %.4s  aircraft %d  poll %d  sel %06lX  airport %.4s"
+                    "  open %s  pick %d  layers %s\n", s_zoom, rmap_zoom_nm(s_map, s_zoom), s_map->centre[s_centre].ident,
+                    s_m->n, age, (unsigned long)(s_sel & 0xFFFFFF), s_apt >= 0 ? s_map->apt[s_apt].ident : "-", top,
+                    (int)lv_roller_get_selected(s_roller), lay);
+            if (!lv_obj_is_hidden(s_apc) && !lv_obj_is_hidden(s_apc_go)) {
+                lv_area_t a;
+                lv_obj_get_coords(s_apc_go, &a);
+                k = put(buf, n, k, "centre_here %d %d\n", (int)(a.x1 + a.x2) / 2, (int)(a.y1 + a.y2) / 2);
+            }
+        } else {
+            k = put(buf, n, k, "\n");
+        }
+        for (int r = 0; r < RADAR_ROWS; r++)
+            k = put(buf, n, k, "row %s %s %s\n", r == RADAR_ROW_WIFI ? "wifi" : r == RADAR_ROW_MAP ? "map" : "traffic",
+                    ROW[s_row_state[r] & 3], s_row_text[r]);
+    } else if (what == RADAR_DESCRIBE_AIRCRAFT && s_fg) {
+        for (int i = 0; i < s_m->n; i++) {
+            const rm_ac_t *a = &s_m->ac[i];
+            if (a->ui_x == HIDDEN) continue;
+            char cs[16];
+            callsign(a, cs, sizeof cs);
+            k = put(buf, n, k, "ac %06lX %d %d %s%s\n", (unsigned long)(a->d.hex & 0xFFFFFF), a->ui_x, a->ui_y, cs,
+                    a->ui_label != NO_LABEL ? " labelled" : "");
+        }
+    } else if (what == RADAR_DESCRIBE_AIRPORTS && s_fg) {
+        for (int i = 0; i < s_map->n_apt; i++) {
+            int x, y;
+            if (!apt_shown(i, &x, &y)) continue;
+            int c = apt_centre(i);
+            k = put(buf, n, k, "apt %.4s %d %d%s\n", s_map->apt[i].ident, x, y, c ? " centre" : "");
+        }
+    }
+    return k < n ? k : n - 1;
+}

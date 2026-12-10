@@ -27,6 +27,10 @@ jobs:
         working-directory: flasher
       - name: Host tests (app logic, parser, line splitter; ASan + UBSan)
         run: make -C tests/host
+      - name: Radar screen with LVGL v9.6.0 (taps, cards, redraw cost; ASan + UBSan)
+        run: |
+          git clone --depth 1 -b v9.6.0 https://github.com/lvgl/lvgl.git preview/.lvgl
+          make -C tests/host -j"$(nproc)" ui
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Blueprint templates

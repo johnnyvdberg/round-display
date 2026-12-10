@@ -13,3 +13,4 @@ bool radar_knob(int delta);        /* zoom; false at the end of the range */
 void radar_sleep(void);            /* the screen went off: no Wi-Fi, no polls */
 void radar_wake(void);             /* back on: the scope as it was, polls again */
 bool radar_active(void);
+const char *radar_console(int argc, char **argv);   /* the console's radar command: NULL or an error */

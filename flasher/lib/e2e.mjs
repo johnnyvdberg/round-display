@@ -2,6 +2,10 @@
 // (lib/console.mjs). "knob-flash test" runs them; each test drives the knob the way a person
 // would (turns, taps, long presses, screens, Wi-Fi) and checks what the firmware reports.
 //
+// The radar is an app of its own that the knob restarts into and out of: its tests run last,
+// after a deliberate restart into it, and end with its Exit (another restart). The suite checks
+// for unexpected reboots between those.
+//
 // The suite leaves the knob as it found it: home screen, Wi-Fi off, stress test off. Tests
 // that need something the knob may not have (energy data from Home Assistant, a haptic
 // driver) are skipped, not failed, when it isn't there. Any crash, assert or watchdog line in
@@ -27,6 +31,27 @@ export const parse = {
   uptime: (t) => num(/up ([\d.]+) s/, t),
   wifi: (t) => (/wifi (\S+)/.exec(t)?.[1] ?? '?'),
   listens80: (t) => /listen\s+local\s+80\b/.test(t),
+  psram: (t) => num(/psram\s+free\s+(\d+)/, t),
+  refr: (t) => ({ avg: num(/avg ([\d.]+) ms/, t), max: num(/max ([\d.]+) ms/, t) }),
+  /* "radar": the scope's state (null outside the radar) */
+  radar: (t) => {
+    const m = /^radar (scope|loading)/m.exec(t);
+    if (!m) return null;
+    const word = (re) => re.exec(t)?.[1] ?? null;
+    const here = /centre_here (\d+) (\d+)/.exec(t);
+    return {
+      scope: m[1] === 'scope', zoom: num(/zoom (\d+)/, t), range: num(/range ([\d.]+)/, t),
+      aircraft: num(/aircraft (\d+)/, t), poll: num(/poll (-?\d+)/, t), pick: num(/pick (\d+)/, t),
+      centre: word(/centre (\S+)/), sel: word(/sel (\S+)/), airport: word(/airport (\S+)/), open: word(/open (\S+)/),
+      layers: word(/layers (\d+)/), centreHere: here ? [+here[1], +here[2]] : null,
+      rows: Object.fromEntries([...t.matchAll(/^row (\S+) (\S+) ?(.*)$/gm)].map((r) => [r[1], { state: r[2], text: r[3] }])),
+    };
+  },
+  /* "radar ac", "radar apt": what is on the scope and where */
+  aircraft: (t) => [...t.matchAll(/^ac (\S+) (-?\d+) (-?\d+) (\S+)/gm)].map((m) => ({ hex: m[1], x: +m[2], y: +m[3], cs: m[4] })),
+  airports: (t) => [...t.matchAll(/^apt (\S+) (-?\d+) (-?\d+)( centre)?/gm)]
+    .map((m) => ({ ident: m[1], x: +m[2], y: +m[3], centre: !!m[4] })),
+  radarCentre: (t) => /radar_centre "([^"]*)"/.exec(t)?.[1] ?? null,
 };
 
 /* Every test gets `k`: k(cmd) runs a command and returns its output text, failing the test
@@ -193,16 +218,268 @@ export const TESTS = [
   },
 ];
 
+/* ---- the radar ---- */
+const SHOW = [180, 298];              // the list of centres: Show
+const MENU_CENTRE = [180, 176];       // the layer menu: the centre (opens the list)
+const MENU_PATHS = [180, 38];         // the layer menu: Paths
+const MENU_EMPTY = [180, 250];        // the layer menu: no button (closes it)
+const MENU_EXIT = [180, 321];
+const d2 = (a, x, y) => (a.x - x) ** 2 + (a.y - y) ** 2;
+
+async function radar(k) { return parse.radar(await k('radar')); }
+
+/** The scope, with nothing open over it; a Skip if it never got past loading. */
+async function scope(k) {
+  let r = await radar(k);
+  check(r, 'the radar command answers nothing like a radar');
+  if (!r.scope) throw new Skip(`the radar is still loading (Wi-Fi ${r.rows.wifi?.state} "${r.rows.wifi?.text}", traffic ${r.rows.traffic?.state} "${r.rows.traffic?.text}")`);
+  for (let i = 0; i < 3 && r.open !== '-'; i++) {           // a card or the menu left open
+    if (r.open === 'menu') await k(`tap ${MENU_EMPTY.join(' ')}`);
+    else if (r.open === 'pick' || r.open === 'details') await k('tap 180 30');
+    else await k(`tap ${(await emptySpot(k)).join(' ')}`);
+    r = await radar(k);
+  }
+  check(r.open === '-', `could not close what is open over the scope (${r.open})`);
+  return r;
+}
+
+/** A point on the scope with no aircraft or airport name near it (a tap there selects nothing). */
+async function emptySpot(k) {
+  const ac = parse.aircraft(await k('radar ac')), apt = parse.airports(await k('radar apt'));
+  for (let r = 40; r <= 130; r += 15)
+    for (let a = 0; a < 360; a += 20) {
+      const x = Math.round(180 + r * Math.sin(a * Math.PI / 180)), y = Math.round(180 - r * Math.cos(a * Math.PI / 180));
+      if (ac.every((p) => d2(p, x, y) > 40 * 40) && apt.every((p) => d2(p, x, y) > 40 * 40 && d2(p, x - 23, y - 10) > 40 * 40)) return [x, y];
+    }
+  throw new Skip('the scope is too busy to find an empty spot');
+}
+
+async function pickCentre(k, steps) {
+  await k('press 180 180 900');                               // a long press: the layer menu
+  check((await radar(k)).open === 'menu', 'a long press did not open the layer menu');
+  await k(`tap ${MENU_CENTRE.join(' ')}`);
+  check((await radar(k)).open === 'pick', 'the centre in the layer menu did not open the list');
+  if (steps) await k(`knob ${steps} 60`);
+  await k('wait 400');                                        // the roller's animation
+  await k(`tap ${SHOW.join(' ')}`);
+  await k('wait 300');
+  return radar(k);
+}
+
+export const RADAR_ENTER = {
+  name: 'radar: the menu item restarts the knob into the radar; its map loads',
+  run: async (k) => {
+    await k('wake');
+    await k.restart('open radar', 'radar');
+    let r = null;
+    for (let i = 0; i < 45; i++) {                            // Wi-Fi, then the first poll: the scope
+      r = await radar(k);
+      if (r?.scope || r?.rows.wifi?.state === 'failed') break;
+      await k('wait 1000');
+    }
+    check(r, 'no radar state');
+    check(r.rows.map?.state === 'ok' && /\d+ airports/.test(r.rows.map.text), `the map did not load: ${r.rows.map?.text}`);
+    const m = parse.mem(await k('mem'));
+    check(m.internal > 30000, `internal RAM free ${m.internal} B in the radar, want > 30000`);
+    check(m.stack > 1024, `LVGL stack left ${m.stack} B, want > 1024`);
+    const ps = parse.psram(await k('mem'));
+    check(ps > 1 << 20, `PSRAM free ${ps} B in the radar, want > 1 MB`);
+  },
+};
+
+export const RADAR_TESTS = [
+  {
+    name: 'radar: Wi-Fi joins and traffic comes in',
+    run: async (k) => {
+      const r = await radar(k);
+      if (!r.scope) throw new Skip(`no traffic: Wi-Fi ${r.rows.wifi.state} "${r.rows.wifi.text}", traffic ${r.rows.traffic.state} "${r.rows.traffic.text}"`);
+      check(r.rows.wifi.state === 'ok', `Wi-Fi row ${r.rows.wifi.state} "${r.rows.wifi.text}"`);
+      check(r.poll >= 0 && r.poll < 30, `the last poll was ${r.poll} s ago`);
+      await k('wait 12000');                                  // polls go on
+      const r2 = await radar(k);
+      check(r2.poll >= 0 && r2.poll < 30, `no poll since: the last one ${r2.poll} s ago`);
+    },
+  },
+  {
+    name: 'radar: the knob zooms in and out and stops at the ends',
+    run: async (k) => {
+      const r0 = await scope(k);
+      await k('knob 2');
+      const r1 = await radar(k);
+      check(r1.zoom === r0.zoom - 2 && r1.range < r0.range, `clockwise: zoom ${r0.zoom} -> ${r1.zoom}, want ${r0.zoom - 2}`);
+      await k('knob 40 40');
+      check((await radar(k)).zoom === 0, 'turning on clockwise did not stop at the closest zoom');
+      await k('knob -60 40');
+      const far = (await radar(k)).zoom;
+      check(far > r0.zoom, `turning on anticlockwise ended at zoom ${far}`);
+      await k('knob -3 40');
+      check((await radar(k)).zoom === far, 'turning past the farthest zoom changed it');
+      await k(`knob ${far - r0.zoom} 40`);
+      check((await radar(k)).zoom === r0.zoom, 'did not come back to the zoom it had');
+    },
+  },
+  {
+    name: 'radar: tap an aircraft for its card, the card for its details',
+    run: async (k) => {
+      await scope(k);
+      const ac = parse.aircraft(await k('radar ac'));
+      const a = ac.find((p) => d2(p, 180, 180) < 130 * 130 && ac.every((q) => q === p || d2(q, p.x, p.y) > 20 * 20));
+      if (!a) throw new Skip(`no aircraft to tap on its own (${ac.length} on the scope)`);
+      await k(`tap ${a.x} ${a.y}`);
+      let r = await radar(k);
+      check(r.sel === a.hex && r.open === 'card', `tapped ${a.cs} (${a.hex}) at ${a.x},${a.y}: selected ${r.sel}, open ${r.open}`);
+      await k(`tap 180 ${a.y > 180 ? 100 : 280}`);             // the card, on the half the aircraft isn't
+      check((await radar(k)).open === 'details', 'a tap on the card did not open the details');
+      await k('tap 180 180');
+      r = await radar(k);
+      check(r.open === 'card', `a tap on the details did not go back to the card (${r.open})`);
+      await k(`tap ${(await emptySpot(k)).join(' ')}`);
+      r = await radar(k);
+      check(r.open === '-' && r.sel === '000000', `a tap on nothing kept ${r.open} (${r.sel})`);
+    },
+  },
+  {
+    name: 'radar: tap an airport for its card; Centre here moves the scope there and back',
+    run: async (k) => {
+      const r0 = await scope(k);
+      const ac = parse.aircraft(await k('radar ac'));
+      const clear = (x, y) => ac.every((p) => d2(p, x, y) >= 26 * 26);
+      let target = null;
+      for (const a of parse.airports(await k('radar apt')).sort((p, q) => q.centre - p.centre)) {
+        const spot = [[a.x, a.y], [a.x + 23, a.y + 10]].find(([x, y]) => clear(x, y));
+        if (spot && a.ident !== r0.centre) { target = { ...a, spot }; break; }
+      }
+      if (!target) throw new Skip('no airport name on the scope clear of aircraft');
+      await k(`tap ${target.spot.join(' ')}`);
+      let r = await radar(k);
+      check(r.open === 'airport' && r.airport === target.ident, `tapped ${target.ident}: open ${r.open}, airport ${r.airport}`);
+      if (!target.centre) {
+        check(!r.centreHere, `${target.ident} is no centre of the map, but the card offers Centre here`);
+        await k(`tap 180 ${target.y > 180 ? 60 : 300}`);       // the card: closes it
+        check((await radar(k)).open === '-', 'a tap on the airport card did not close it');
+        return;
+      }
+      check(r.centreHere, `${target.ident} is a centre, but its card has no Centre here`);
+      await k(`tap ${r.centreHere.join(' ')}`);
+      await k('wait 300');
+      r = await radar(k);
+      check(r.centre === target.ident && r.open === '-', `Centre here: centre ${r.centre}, open ${r.open}`);
+      check(parse.radarCentre(await k('settings')) === target.ident, 'the new centre was not saved');
+      const apt = parse.airports(await k('radar apt')).find((a) => a.ident === target.ident);
+      check(!apt || d2(apt, 180, 180) < 12 * 12, `${target.ident} is drawn at ${apt?.x},${apt?.y}, not in the middle`);
+      r = await pickCentre(k, -40);                            // the list, to its top: home
+      check(r.centre === 'HOME', `the list did not go back home (centre ${r.centre})`);
+      check(parse.radarCentre(await k('settings')) === '', 'home was not saved as the centre');
+    },
+  },
+  {
+    name: 'radar: the layer menu turns a layer on and off',
+    run: async (k) => {
+      const r0 = await scope(k);
+      await k('press 180 180 900');
+      check((await radar(k)).open === 'menu', 'a long press did not open the layer menu');
+      await k(`tap ${MENU_PATHS.join(' ')}`);
+      const r1 = await radar(k);
+      check(r1.layers[2] !== r0.layers[2] && r1.open === 'menu', `Paths: layers ${r0.layers} -> ${r1.layers}`);
+      await k(`tap ${MENU_PATHS.join(' ')}`);
+      check((await radar(k)).layers === r0.layers, 'Paths again did not put it back');
+      await k(`tap ${MENU_EMPTY.join(' ')}`);
+      check((await radar(k)).open === '-', 'a tap beside the buttons did not close the menu');
+    },
+  },
+  {
+    name: 'radar: drawing cost (full redraw, moving traffic)',
+    run: async (k) => {
+      const r0 = await scope(k);
+      const f = parse.refr(await k('refr full 5'));
+      check(f.avg < 60, `a full redraw of the scope takes ${f.avg} ms on average, want < 60`);
+      await k('knob 6 40');                                   // closer in: aircraft move more pixels a frame
+      try {
+        const p = parse.perf(await k('perf 4000'));
+        check(p.lvgl < 60, `LVGL busy ${p.lvgl}% of a core with traffic moving, want < 60`);
+        check(p.stack > 1024, `LVGL stack left ${p.stack} B`);
+      } finally {
+        const back = r0.zoom - (await radar(k)).zoom;
+        if (back) await k(`knob -${back} 40`);
+      }
+    },
+  },
+  {
+    name: 'radar: sleep and wake keep the scope, and polls start again',
+    run: async (k) => {
+      const r0 = await scope(k);
+      await k('sleep');
+      check(parse.asleep(await k('view')), 'sleep did not turn the screen off');
+      await k('wait 3000');
+      await k('wake');
+      let r = await radar(k);
+      check(r.scope && r.zoom === r0.zoom && r.centre === r0.centre, `after waking: ${JSON.stringify(r)}`);
+      for (let i = 0; i < 30 && !(r.poll >= 0 && r.poll < 5); i++) { await k('wait 1000'); r = await radar(k); }
+      check(r.poll >= 0 && r.poll < 5, `no poll in 30 s after waking (Wi-Fi joins again; last ${r.poll} s ago)`);
+    },
+  },
+];
+
+export const RADAR_EXIT = {
+  name: 'radar: Exit in the layer menu restarts the knob into its own screens',
+  run: async (k) => {
+    const r = await radar(k);
+    if (r?.scope) {
+      await scope(k);                                         // nothing over the middle of the scope
+      await k('press 180 180 900');
+      check((await radar(k)).open === 'menu', 'a long press did not open the layer menu');
+      const t = await k.restart(`tap ${MENU_EXIT.join(' ')}`);
+      check(parse.screen(t) !== 'radar', 'Exit came back to the radar');
+    } else {
+      await k.restart('reboot');                              // still loading: no menu to exit from
+    }
+    check((await k('radar', { allowFail: true })) === null, 'the radar command still answers after Exit');
+  },
+};
+
 /**
  * Run the suite on the knob at `port`. Returns { passed, failed, skipped, results }.
  * `only`: a substring of test names to run.
  */
-export async function runSuite(port, { out = process.stdout, only = null, verbose = false, open } = {}) {
-  const c = await openConsole(port, { open });
+export async function runSuite(port, { out = process.stdout, only = null, verbose = false, open, restartMs = 45000, answerMs = 5000 } = {}) {
+  let c = await openConsole(port, { open });
   const results = [];
-  const startUp = parse.uptime((await c.run('info')).lines.join('\n'));
+  let baseUp = parse.uptime((await c.run('info')).lines.join('\n'));
+  const pick = (list) => list.filter((x) => !only || x.name.toLowerCase().includes(only.toLowerCase()));
+  const radarTests = pick(RADAR_TESTS);
+  const wantRadar = radarTests.length > 0 || pick([RADAR_ENTER, RADAR_EXIT]).length > 0;
+  const plan = [...pick(TESTS), ...(wantRadar ? [RADAR_ENTER, ...radarTests, RADAR_EXIT] : [])];
+
+  /* A restart asked for: run cmd, wait for the knob to come back (the port may go and return),
+   * and count the uptime from there. want: the screen it must show then. Returns its info. */
+  const restart = async (cmd, want = null) => {
+    const upBefore = parse.uptime((await c.run('info')).lines.join('\n'));
+    c.expectRestart = true;
+    await c.run(cmd, { timeoutMs: answerMs });           // it may restart before it answers
+    const t0 = Date.now();
+    while (Date.now() - t0 < restartMs) {
+      await new Promise((r) => setTimeout(r, 1000));
+      if (c.gone) {
+        c.close();
+        try { c = await openConsole(port, { open }); } catch { continue; }
+        c.expectRestart = true;
+      }
+      const r = await c.run('info', { timeoutMs: 3000 });
+      if (!r.ok) continue;
+      const t = r.lines.join('\n'), up = parse.uptime(t);
+      if (!(up < upBefore)) continue;                    // not restarted yet
+      c.expectRestart = false;
+      baseUp = up;
+      if (want && parse.screen(t) !== want) throw new Fail(`after "${cmd}" the knob shows ${parse.screen(t)}, want ${want}`);
+      return t;
+    }
+    c.expectRestart = false;
+    throw new Fail(`the knob did not come back in ${restartMs / 1000} s after "${cmd}"`);
+  };
+
   try {
-    for (const t of TESTS.filter((x) => !only || x.name.toLowerCase().includes(only.toLowerCase()))) {
+    let skipRest = null;
+    for (const t of plan) {
       const t0 = Date.now();
       const crashedBefore = c.crashed;
       const transcript = [];
@@ -213,13 +490,21 @@ export async function runSuite(port, { out = process.stdout, only = null, verbos
         if (!r.ok) { if (allowFail) return null; throw new Fail(`"${cmd}" failed: ${r.error}`); }
         return [...r.lines, ...(logs ? r.logs : [])].join('\n');
       };
+      k.restart = async (cmd, want) => {
+        transcript.push(`> ${cmd}  (restarts the knob)`);
+        const info = await restart(cmd, want);
+        transcript.push(...info.split('\n').map((l) => `  ${l}`));
+        return info;
+      };
       let status = 'pass', why = '';
       try {
+        if (skipRest && t !== RADAR_EXIT) throw new Skip(skipRest);
         await t.run(k);
       } catch (e) {
         status = e instanceof Skip ? 'skip' : 'fail';
         why = e.message;
         if (!(e instanceof Skip) && !(e instanceof Fail)) why = `${e.stack ?? e}`;
+        if (t === RADAR_ENTER) skipRest = 'the radar did not open';
       }
       const ms = Date.now() - t0;
       results.push({ name: t.name, status, why, ms, transcript });
@@ -228,9 +513,13 @@ export async function runSuite(port, { out = process.stdout, only = null, verbos
       if (status === 'fail' && verbose) out.write(transcript.map((l) => `      ${l}`).join('\n') + '\n');
       if (c.gone) break;
     }
-    // A reboot in the middle shows as the uptime going backwards.
+    // Left in the radar (a test failed before its Exit): back to the knob's screens.
+    if (parse.screen((await c.run('view')).lines.join('\n')) === 'radar') {
+      try { await restart('reboot'); } catch (e) { results.push({ name: 'back out of the radar', status: 'fail', why: e.message, ms: 0, transcript: [] }); }
+    }
+    // A reboot nobody asked for shows as the uptime going backwards.
     const endUp = parse.uptime((await c.run('info')).lines.join('\n'));
-    if (startUp > 0 && !(endUp > startUp)) results.push({ name: 'no reboot during the suite', status: 'fail', why: `uptime ${startUp} s -> ${endUp} s`, ms: 0, transcript: [] });
+    if (baseUp > 0 && !(endUp > baseUp)) results.push({ name: 'no reboot during the suite', status: 'fail', why: `uptime ${baseUp} s -> ${endUp} s`, ms: 0, transcript: [] });
     await c.run('open home');
   } finally {
     c.close();

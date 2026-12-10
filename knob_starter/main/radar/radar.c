@@ -39,6 +39,7 @@ bool radar_boot_requested(void)
 {
     bool r = s_boot == BOOT_RADAR;
     s_boot = 0;                       /* once: a crash in the radar comes back to normal */
+    s_on = r;                         /* from the start: the console never takes it for the knob's screens */
     return r;
 }
 
@@ -137,7 +138,6 @@ static const radar_net_cb_t s_net_cb = { .body = body_cb, .failed = failed_cb, .
 
 void radar_start(void)
 {
-    s_on = true;
     if (display_lock(-1)) {
         radar_ui_loading(&s_ui_cb);
         radar_ui_row(RADAR_ROW_MAP, RADAR_BUSY, "loading");
@@ -180,6 +180,27 @@ bool radar_knob(int delta)
         display_unlock();
     }
     return moved;
+}
+
+/* the console's "radar [ac|apt]": formatted under the display lock, printed after it */
+const char *radar_console(int argc, char **argv)
+{
+    if (!s_on) return "not in the radar (open radar)";
+    const char *w = argc > 1 ? argv[1] : "";
+    int what = !strcmp(w, "ac") ? RADAR_DESCRIBE_AIRCRAFT : !strcmp(w, "apt") ? RADAR_DESCRIBE_AIRPORTS : RADAR_DESCRIBE_STATE;
+    if (w[0] && what == RADAR_DESCRIBE_STATE) return "radar [ac|apt]";
+    const size_t n = 8192;
+    char *buf = RADAR_CALLOC(n, 1);
+    if (!buf) return "out of memory";
+    if (!display_lock(500)) {
+        RADAR_FREE(buf);
+        return "display busy";
+    }
+    radar_ui_describe(buf, n, what);
+    display_unlock();
+    fputs(buf, stdout);
+    RADAR_FREE(buf);
+    return NULL;
 }
 
 void radar_sleep(void) { radar_net_pause(true); }

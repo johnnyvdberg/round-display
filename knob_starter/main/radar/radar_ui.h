@@ -4,6 +4,7 @@
  * the display lock held. */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "radar_map.h"
 #include "radar_model.h"
@@ -25,5 +26,9 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
 void radar_ui_close(void);
 bool radar_ui_knob(int delta);              /* zoom, or the list of centres when it is open: moved */
 void radar_ui_polled(bool ok, const char *why);                  /* after a poll went into the model */
-float radar_ui_range(void);                                       /* NM, centre to edge */
+float radar_ui_range(void);
+/* for the serial console: the state (screen, zoom, centre, what is open, the loading rows), or
+ * the aircraft or airport names on the scope with where they are drawn; text into buf */
+enum { RADAR_DESCRIBE_STATE, RADAR_DESCRIBE_AIRCRAFT, RADAR_DESCRIBE_AIRPORTS };
+size_t radar_ui_describe(char *buf, size_t n, int what);                                       /* NM, centre to edge */
 int  radar_ui_zoom(void);

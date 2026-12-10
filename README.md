@@ -53,7 +53,7 @@ knob-flash build <idf-dir>     an ESP-IDF build (uses build/flasher_args.json)
 knob-flash monitor [--log f]   S3 serial output (optionally saved to a file)
 knob-flash console             type commands to knob_starter ("help" lists them)
 knob-flash run "<cmd>" ...     run console commands and exit (--script f: one per line)
-knob-flash test [name]         end-to-end tests of knob_starter on the knob (about 30 s)
+knob-flash test [name]         end-to-end tests of knob_starter on the knob (a few minutes)
 knob-flash coproc-sleep        park the ESP32 co-processor (deep sleep, ~µA instead of ~20-40 mA)
 knob-flash backup <s3|esp32>
 knob-flash verify <file|all>   check a backup (checksums of bootloader, partition table, apps),
@@ -73,6 +73,8 @@ publishes a GitHub Release with the firmware images, the flasher zips, the web p
 
 ```
 make -C tests/host                 # app logic, device list parser, line splitter (ASan + UBSan)
+make -C tests/host ui              # the radar screen with LVGL: taps, cards, redraw cost (needs
+                                   # an LVGL v9.6.0 checkout: preview/.lvgl, or LVGL_DIR=...)
 python3 tests/blueprint_test.py    # the blueprint's templates against a mock Home Assistant
 cd flasher && npm test             # the flasher against a simulated board
 ```
@@ -224,6 +226,10 @@ and nothing at all while the screen is off. A crash in the radar boots back into
   speed, airspeed and Mach, track, heading, the wind there (as reported, or from airspeed and
   heading against ground speed and track), squawk, range and bearing from you, how long ago.
   **Tap:** back. **Tap elsewhere:** the card goes.
+- **Tap an airport** (its dot or its name; an aircraft within reach wins): a card with its code,
+  name and distance from you, its runways, and the ones in use as seen from the traffic
+  ("Landing 24 · Taking off 24"). When the map was baked around it, **Centre here** moves the
+  scope there, as the list below does. **Tap the card:** it goes.
 - **Long press:** the layer menu round the edge: Airports (runways and names), Approaches (the
   runways in use, a 10 NM line out along the final approach), Paths (every aircraft's last
   8 minutes), Vectors (where each will be in a minute), Labels; Exit at the bottom. In the middle,
@@ -255,7 +261,7 @@ and nothing at all while the screen is off. A crash in the radar boots back into
   is a picture drawn by `radar_gfx.c` on a zoom, a layer change or an answer. Over it, one object
   draws the aircraft. A 50 ms timer moves them and invalidates only the small boxes of those that
   moved a whole pixel or turned to the next of 36 pre-rotated symbols, so a frame redraws a few
-  small areas, not the scope.
+  small areas, not the scope. See "Speed and memory" for what keeps that true in busy traffic.
 
 **The map** (`main/radar/radar_map.bin`, ~1.5 MB in flash) is made by `tools/make_radar_map.py`
 for home, Abbenbroek by default, and the airports in `--centres` (the list above): airports and
@@ -267,7 +273,9 @@ scale; the bake fetches about 500 tiles (kept for the next run) and takes a few 
 isn't drawn on the knob: for each centre, each of the 25 zoom levels is a picture baked by the
 tool in that centre's own projection, generalized for its scale (specks of water and land under 12
 pixels left out, strips of land and channels under a pixel wide closed or dropped, so the delta
-stays legible), with 4 shades of water and of coast, run-length coded (about 130 KB a centre). On
+stays legible), with 4 shades of water and of coast, run-length coded (about 130 KB a centre).
+Airport names longer than the map's 24 bytes lose "Airport", "International" and the like, then
+whole words from the end. On
 the knob a zoom or a new centre unpacks one into the background. For another home or other
 airports, run the tool with `--lat` and `--lon` and `--centres EHAM,EGLL=Heathrow,...`
 (`--preview DIR` writes every level as a PNG) and build again; a home away from the map's moves
@@ -316,7 +324,12 @@ knob_starter has a command line on its USB port (`main/console.c`, on unless `BO
 
 - **input:** `knob 5`, `knob -3 40` (detents, ms apart), `tap [x y]`, `press [x y] [ms]` (800 ms
   opens the menu), `hold` (the same without waiting), `swipe x1 y1 x2 y2 [ms]`, `wake`, `sleep`;
-- **screens:** `open home|menu|energy|covers|lights|device N|settings|wifi`, `view`;
+- **screens:** `open home|menu|energy|covers|lights|device N|settings|wifi|radar` (`radar`
+  restarts into it), `view`;
+- **radar:** `radar` (loading or scope, zoom, range, centre, aircraft, age of the last poll, what
+  is selected, what is open over the scope, the layers, where Centre here is, the loading rows),
+  `radar ac` and `radar apt` (the aircraft and the airport names on the scope, with where they
+  are drawn, so a script can tap them);
 - **state:** `info`, `settings`, `mem` (internal/DMA/PSRAM heap, LVGL stack left), `tasks`;
 - **profiling:** `top [ms]` (CPU % per task), `perf [ms]` (fps, pixels, LVGL/app/idle CPU),
   `stress on|off`, `refr [full] [n]` (time one redraw), `bench <n> <command>`, and `lvprof start|stop`
@@ -339,9 +352,14 @@ runs a file.
 `knob-flash test` runs `flasher/lib/e2e.mjs` on the knob: menu long press (nothing lit under a
 centred finger), the energy pages looping, settings and Wi-Fi screens, three Wi-Fi rounds (setup
 page server listening, port and RAM given back), the stress test's frame rate, sleep/wake,
-haptics, and settings surviving a flash. Any panic, assert or watchdog in the log fails the
-test that was running, and a reboot during the suite fails it too. Tests that need Home
-Assistant data are skipped without it. `--verbose` shows a failed test's commands and answers,
+haptics, and settings surviving a flash. Then the radar: the menu item restarts the knob into
+it (the suite waits for it to come back, the USB port may go away meanwhile) and checks the map
+and memory; Wi-Fi and polls; the knob's zoom and its ends; tapping an aircraft, its card and
+details; tapping an airport and Centre here, the centre saved, and back home through the list;
+the layer menu; redraw cost (`refr full`, `perf` with traffic moving close in); sleep and wake;
+and Exit, which restarts back. Any panic, assert or watchdog in the log fails the test that was
+running, and a reboot during the suite fails it too (the radar's own restarts excepted). Tests
+that need Home Assistant data are skipped without it, and the radar's without Wi-Fi or traffic. `--verbose` shows a failed test's commands and answers,
 `--json f` saves the results.
 
 ### Display profiling (`BOARD_PROFILE`)
@@ -453,6 +471,29 @@ The two draw buffers are `BOARD_LCD_BUF_LINES` (36) lines each, in internal DMA 
 the fps line print the internal RAM left (`int free/min`); keep the minimum above ~10 KB with the
 Wi-Fi setup page open (`knob-flash test wifi`) before raising it. Task stacks stay internal: the app,
 HTTP server and LVGL tasks all write NVS, which a PSRAM stack can't do.
+
+**The radar** follows LVGL's own advice on what costs: redraw only what changed, keep the number
+of dirty areas small, and draw nothing that can't be seen. `make -C tests/host ui` runs its screen
+with LVGL on the PC and counts what each frame hands the display, with traffic moving:
+
+| per frame, 3 s of traffic | before | now |
+|---|---|---|
+| 20 NM, 40 aircraft | 2.4 % of the screen | 2.4 % |
+| 2.5 NM, 80 aircraft (a busy airport close in) | 49 %, 25 of 60 frames the whole screen | 15 %, none |
+| 2.5 NM, 150 aircraft | 100 %, every frame | 25 %, none |
+| layer menu or details open | the boxes under it, every frame | nothing (1 frame a second: the age) |
+
+- **Dirty areas:** LVGL keeps 32 a frame and past that redraws the whole screen. Each moving
+  aircraft used to add two (where it was, where it is): 16 of them moving in one tick was enough.
+  Now each adds one (both boxes as one), and the tick hands LVGL at most 28: boxes merge when
+  that is no bigger (LVGL's own rule), and past 28 a box goes into the one it grows least.
+- **Nothing under an overlay:** while the details, the layer menu or the list of centres is open,
+  the scope stops moving aircraft; they move on from where they are when it closes.
+- **Opaque cards:** the aircraft and airport cards and the list of centres are fully opaque
+  (they were 94-95 %, which looked the same), so LVGL starts drawing at them and skips the scope
+  under them.
+- **No needless redraw:** a tap that changes no selection no longer redraws the background
+  picture; airport positions are worked out once a zoom or centre, not in every draw call.
 
 To compare render times, build with `BOARD_PROFILE 1` (a per-frame CSV on the SD card and a
 `profile:` log line with pixels, flushes, CPU and bus time per frame), or time one redraw with the

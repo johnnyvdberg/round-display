@@ -12,7 +12,7 @@ import { checkBackupFile } from '../lib/verify.mjs';
 import { appRegions } from '../lib/engine.mjs';
 import { parseIoreg } from '../lib/ports.mjs';
 import { commandTimeout, openConsole } from '../lib/console.mjs';
-import { parse } from '../lib/e2e.mjs';
+import { parse, runSuite } from '../lib/e2e.mjs';
 import { classifyChipName } from '../lib/targets.mjs';
 import { parsePyserial, parsePowershell } from '../lib/ports.mjs';
 import { inspectImage } from '../lib/image.mjs';
@@ -521,4 +521,111 @@ test('console session: output, interleaved logs, errors and crashes kept apart',
   await c.run('boom');
   assert.match(c.crashed, /Guru Meditation/);
   c.close();
+});
+
+test('radar console output parses', () => {
+  const st = parse.radar([
+    'radar scope  zoom 12  range 20.0  centre EHRD  aircraft 41  poll 2  sel 484000  airport EHAM  open airport  pick 1  layers 11001',
+    'centre_here 179 306', 'row wifi ok MyNet', 'row map ok 399 airports', 'row traffic ok 41 aircraft'].join('\n'));
+  assert.deepEqual({ ...st, rows: undefined }, {
+    scope: true, zoom: 12, range: 20, aircraft: 41, poll: 2, pick: 1, centre: 'EHRD', sel: '484000', airport: 'EHAM',
+    open: 'airport', layers: '11001', centreHere: [179, 306], rows: undefined });
+  assert.deepEqual(st.rows.map, { state: 'ok', text: '399 airports' });
+  assert.equal(parse.radar('radar loading\nrow wifi busy joining\nrow map ok 399 airports\nrow traffic wait \n').scope, false);
+  assert.equal(parse.radar('screen home'), null);
+  assert.deepEqual(parse.aircraft('ac 484000 200 150 KLM100 labelled\nac 3C6444 -5 20 DLH4\n'),
+    [{ hex: '484000', x: 200, y: 150, cs: 'KLM100' }, { hex: '3C6444', x: -5, y: 20, cs: 'DLH4' }]);
+  assert.deepEqual(parse.airports('apt EHRD 244 122 centre\napt EHLE 10 300\n'),
+    [{ ident: 'EHRD', x: 244, y: 122, centre: true }, { ident: 'EHLE', x: 10, y: 300, centre: false }]);
+  assert.equal(parse.radarCentre('name "Knob"  haptics 1  onboarded 1  radar_centre ""'), '');
+  assert.equal(parse.psram('psram     free 5123456  min 5000000  largest 4000000'), 5123456);
+  assert.deepEqual(parse.refr('refr full 5 x  avg 21.40 ms  max 23.10 ms  screen radar'), { avg: 21.4, max: 23.1 });
+});
+
+test('console session: a restart it asked for is no crash; one it did not is', async () => {
+  const c = await openConsole('fake', { open: fakeConsole({
+    soft: 'ESP-ROM:esp32s3-20210327\nrst:0x3 (RTC_SW_SYS_RST),boot:0x8 (SPI_FAST_FLASH_BOOT)\n@ok soft 0\n',
+  }) });
+  c.expectRestart = true;
+  await c.run('soft');
+  assert.equal(c.crashed, null);
+  c.expectRestart = false;
+  await c.run('soft');
+  assert.match(c.crashed, /RTC_SW_SYS_RST/);
+  c.close();
+});
+
+/* A knob that restarts into the radar and out of it, keeping its state across connections. With
+ * drop, the port goes away at each restart and comes back, as USB may. */
+function restartingKnob({ drop = false } = {}) {
+  const st = { mode: 'home', up: 100, open: '-', opens: 0 };
+  return (port, onData) => {
+    st.opens++;
+    let close;
+    const closed = new Promise((r) => { close = r; });
+    let alive = true;
+    const say = (t) => setTimeout(() => alive && onData(Buffer.from(t)), 1);
+    const restart = (mode) => {
+      say('ESP-ROM:esp32s3-20210327\nrst:0x3 (RTC_SW_SYS_RST),boot:0x8 (SPI_FAST_FLASH_BOOT)\n');
+      st.mode = mode; st.up = 1; st.open = '-';
+      if (drop) setTimeout(() => { alive = false; close(); }, 5);
+    };
+    const answer = (line) => {
+      const [name, ...a] = line.split(' ');
+      st.up += 1;
+      switch (name) {
+        case 'info': return `knob_starter 1.0\nup ${st.up}.0 s  reset reason 3  screen ${st.mode === 'radar' ? 'radar' : 'home'}\n@ok info 1\n`;
+        case 'view': return `screen ${st.mode === 'radar' ? 'radar' : 'home'}\n@ok view 0\n`;
+        case 'open':
+          if (a[0] === 'radar' && st.mode === 'home') { restart('radar'); return ''; }
+          return `screen ${st.mode}\n@ok open 1\n`;
+        case 'reboot': restart('home'); return '@ok reboot 0\n';
+        case 'wake': case 'wait': return `@ok ${name} 0\n`;
+        case 'mem': return 'internal  free   91543  min    9783  largest   47408\ndma       free   61543  min    9783  largest   17408\n'
+          + 'psram     free 6123456  min 6000000  largest 5000000\nlvgl stack left 6568\n@ok mem 1\n';
+        case 'radar':
+          if (st.mode !== 'radar') return '@err radar: not in the radar (open radar)\n';
+          return `radar scope  zoom 12  range 20.0  centre HOME  aircraft 3  poll 1  sel 000000  airport -  open ${st.open}  pick 0  layers 11001\n`
+            + 'row wifi ok Net\nrow map ok 399 airports\nrow traffic ok 3 aircraft\n@ok radar 2\n';
+        case 'press': st.open = 'menu'; return '@ok press 900\n';
+        case 'tap':
+          if (st.mode === 'radar' && st.open === 'menu' && a[0] === '180' && a[1] === '321') { restart('home'); return ''; }
+          if (st.open === 'menu') st.open = '-';
+          return '@ok tap 140\n';
+        default: return `@err ${name}: unknown command (try help)\n`;
+      }
+    };
+    return {
+      send: (text) => { for (const line of text.split('\n').filter(Boolean)) say(answer(line)); },
+      close: () => { alive = false; close(); }, closed, st,
+    };
+  };
+}
+
+for (const drop of [false, true]) {
+  test(`e2e suite: into the radar and out again${drop ? ', the port going away each time' : ''}`, async () => {
+    const open = restartingKnob({ drop });
+    let text = '';
+    const out = { write: (s) => { text += s; } };
+    const r = await runSuite('fake', { open, out, only: 'radar: the menu item', answerMs: 200, restartMs: 8000 });
+    assert.equal(r.failed, 0, text);
+    assert.equal(r.passed, 2, text);
+    assert.equal(r.crashed, null);
+    assert.deepEqual(r.results.map((x) => x.name), [
+      'radar: the menu item restarts the knob into the radar; its map loads',
+      'radar: Exit in the layer menu restarts the knob into its own screens']);
+  });
+}
+
+test('e2e suite: a reboot nobody asked for still fails it', async () => {
+  const knob = restartingKnob();
+  const open = (port, onData) => {
+    const s = knob(port, onData);
+    const send = s.send;
+    s.send = (text) => { if (text.trim() === 'mem') s.st.up = 0; send(text); };   // quietly back to 0 s
+    return s;
+  };
+  const r = await runSuite('fake', { open, out: { write() {} }, only: 'home screen with RAM' });
+  assert.ok(r.results.some((x) => x.name === 'no reboot during the suite' && x.status === 'fail'),
+    JSON.stringify(r.results.map((x) => [x.name, x.status, x.why])));
 });

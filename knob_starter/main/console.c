@@ -517,8 +517,8 @@ static const char *cmd_info(int argc, char **argv)
 static const char *cmd_settings(int argc, char **argv)
 {
     settings_t st = settings_get();
-    printf("name \"%s\"  haptics %d  sleep_s %u  deep_h %u  onboarded %d\n", st.name, st.haptics,
-           (unsigned)st.sleep_s, (unsigned)st.deep_h, st.onboarded);
+    printf("name \"%s\"  haptics %d  sleep_s %u  deep_h %u  onboarded %d  radar_centre \"%s\"\n", st.name,
+           st.haptics, (unsigned)st.sleep_s, (unsigned)st.deep_h, st.onboarded, st.radar_centre);
     return NULL;
 }
 
@@ -807,6 +807,7 @@ static const cmd_t CMDS[] = {
 #endif
     { "refr",   "[full] [n]",          "time drawing the screen now (full: all of it), n times", cmd_refr },
     { "view",   "",                    "what is on screen",                                 cmd_view },
+    { "radar",  "[ac|apt]",            "in the radar: its state; the aircraft or airports on it, where", radar_console },
     { "knob",   "<n> [ms]",            "turn n detents (- = counter-clockwise), 80 ms apart", cmd_knob },
     { "tap",    "[x y]",               "tap (centre: 180 180)",                             cmd_tap },
     { "press",  "[x y] [ms]",          "press and hold (800 ms: opens the menu)",           cmd_press },

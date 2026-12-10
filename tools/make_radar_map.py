@@ -240,6 +240,23 @@ def e6(v):
     return int(round(v * 1e6))
 
 
+def short(name, n):
+    """a name that fits n bytes: as it is, else without "Airport" and the like, else cut at a word"""
+    for w in ("", " International", " Airport", " Airfield", " Air Base", " Regional"):
+        name = name.replace(w, "") if w else name
+        if len(name.encode("utf-8")) <= n:
+            return name
+    for w in ("Aérodrome de ", "Aérodrome d'", "Aéroport de ", "Flugplatz ", "Vliegveld ", "Aeroporto di "):
+        if name.startswith(w) and len(name) > len(w):
+            name = name[len(w):]
+    words = name.split(" ")
+    while len(words) > 1 and len(" ".join(words).encode("utf-8")) > n:
+        words.pop()
+    while len(words) > 1 and words[-1].lower() in ("de", "d'", "of", "the", "la", "le", "du", "van", "-", "/"):
+        words.pop()
+    return " ".join(words)
+
+
 def text(s, n):
     """at most n bytes of UTF-8, not cutting a character, zero padded"""
     b = s.encode("utf-8", "ignore")
@@ -576,7 +593,7 @@ def main():
     first = 0
     for x in apts:
         b += struct.pack("<iihHBB4s3sx24sxx", e6(x["lat"]), e6(x["lon"]), x["elev"], first, len(x["rw"]), x["kind"],
-                         text(x["ident"], 4), text(x["iata"], 3), text(x["name"], 24))
+                         text(x["ident"], 4), text(x["iata"], 3), text(short(x["name"], 24), 24))
         first += len(x["rw"])
     for x in apts:
         for le, he, elev, length, lid, hid, hard, width in x["rw"]:

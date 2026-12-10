@@ -13,6 +13,8 @@ const LOG_LINE = /^[IWEDV] \(\d+\) /;
 const DONE = /^@(ok|err) ([^\s:]+):? ?(.*)$/;
 /* the firmware fell over: a panic, an assert or a watchdog */
 export const CRASH = /Guru Meditation|abort\(\) was called|assert failed|stack overflow|Task watchdog got triggered|rst:0x[0-9a-f]+ \((?!POWERON)/i;
+/* the reset line of a restart the firmware asked for (esp_restart); a panic prints its own line first */
+export const SOFT_RESET = /rst:0x[0-9a-f]+ \((RTC_)?SW_(CPU|SYS)_RST/i;
 
 /** Commands from a script file: one per line, # comments and blank lines skipped. */
 export function readScript(file) {
@@ -43,10 +45,12 @@ export function commandTimeout(cmd, base = 15000) {
 export async function openConsole(port, { onLine = null, open = openSerial } = {}) {
   let buf = '';
   let waiter = null;            // { resolve, name, lines, logs }
-  const session = { logs: [], crashed: null, gone: false };
+  // expectRestart: set while a restart is asked for (the radar's way in and out), so its reset
+  // line is not taken for a crash
+  const session = { logs: [], crashed: null, gone: false, expectRestart: false };
   const take = (line) => {
     onLine?.(line);
-    if (CRASH.test(line) && !session.crashed) session.crashed = line;
+    if (CRASH.test(line) && !session.crashed && !(session.expectRestart && SOFT_RESET.test(line))) session.crashed = line;
     const m = DONE.exec(line);
     if (m && waiter && (m[2] === waiter.name || m[3].startsWith('unknown command'))) {
       const w = waiter;
