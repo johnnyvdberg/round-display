@@ -158,8 +158,8 @@ writing the other slot); `main/ota.c` adds what makes it hard to get wrong:
 **Publishing:** push a tag `vX.Y.Z`, or *Actions → build → Run workflow* on main with the version.
 With Run workflow, don't push changes to `.github/workflows/` to main while it builds: GitHub then
 refuses the workflow's own token the tag (the release job says so).
-CI builds with that version (`KNOB_VERSION`), refuses a tag that isn't one, and adds `knob_starter_app.bin` and `version.json` to the release. The repository
-must be public.
+CI builds with that version (`KNOB_VERSION`), refuses a tag that isn't one, and adds
+`knob_starter_app.bin` and `version.json` to the release. The repository must be public.
 
 **Over USB:** knob-flash writes the app and also resets `otadata`, so the knob boots what was
 flashed, whichever slot ran before. The console's `ota` shows both slots, their versions and
