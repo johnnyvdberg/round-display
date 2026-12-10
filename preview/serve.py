@@ -6,6 +6,7 @@ read them itself; this relays them from the same origin as the page: GET /feed?l
 (r in NM, at most 250) answers with the first feed that works, its name in X-Feed.
 
     ./serve.py                 # preview/web after ./build.sh (knob.wasm, radar_map.bin)
+    ./serve.py --dir DIR       # a folder with knob-preview.html (the one-file page) in it
     ./serve.py --port 8080
     AIRPLANES_LIVE_KEY=... ./serve.py   # airplanes.live too, last (it asks for a key now)
 
@@ -88,10 +89,12 @@ def main():
     ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--dir", default=os.path.join(HERE, "web"), help="what to serve (default: preview/web)")
     a = ap.parse_args()
-    if not os.path.exists(os.path.join(a.dir, "knob.wasm")) and not os.path.exists(os.path.join(a.dir, "index.html")):
-        sys.exit(f"nothing to serve in {a.dir}: run ./build.sh first")
+    page = next((f for f in ("index.html", "knob-preview.html") if os.path.exists(os.path.join(a.dir, f))), None)
+    if not page:
+        sys.exit(f"nothing to serve in {a.dir}: run ./build.sh first, or --dir where knob-preview.html is")
     srv = http.server.ThreadingHTTPServer((a.bind, a.port), functools.partial(Handler, directory=a.dir))
-    print(f"web preview on http://{a.bind}:{a.port}/  (radar traffic: /feed, from {', '.join(n for n, _ in FEEDS if n != 'airplanes.live' or KEY)})")
+    path = "" if page == "index.html" else page
+    print(f"web preview on http://{a.bind}:{a.port}/{path}  (radar traffic: /feed, from {', '.join(n for n, _ in FEEDS if n != 'airplanes.live' or KEY)})")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
