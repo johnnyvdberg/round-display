@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "display.c" "touch.c" "haptic.c" "knob.c" "ui.c" "audio.c" "battery.c" "batlearn.c" "sdcard.c" "usbdisk.c" "profile.c"
+    SRCS "main.c" "display.c" "touch.c" "haptic.c" "knob.c" "ui.c" "audio.c" "battery.c" "batt_est.c" "batlearn.c" "sdcard.c" "usbdisk.c" "profile.c"
          "app.c" "group.c" "lines.c" "targets.c" "link.c" "netcfg.c" "settings.c" "power.c" "console.c"
          "radar/radar.c" "radar/radar_ui.c" "radar/radar_net.c" "radar/radar_map.c" "radar/radar_model.c"
          "radar/radar_json.c" "radar/radar_gfx.c"

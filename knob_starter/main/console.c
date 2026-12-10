@@ -506,11 +506,10 @@ static const char *cmd_wifi(int argc, char **argv)
 static const char *cmd_info(int argc, char **argv)
 {
     const esp_app_desc_t *d = esp_app_get_description();
-    battery_t b = battery_get();
     printf("%s %s  built %s %s  IDF %s\n", d->project_name, d->version, d->date, d->time, d->idf_ver);
     printf("up %.1f s  reset reason %d  screen %s%s\n", esp_timer_get_time() / 1e6, (int)esp_reset_reason(),
            view_name(), display_is_asleep() ? " (asleep)" : "");
-    printf("battery %d%%  %d mV  usb %d  charging %d\n", b.soc, b.mv, b.usb, b.charging);
+    battery_print();
     return NULL;
 }
 

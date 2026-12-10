@@ -16,9 +16,17 @@ UI       := radar_ui_tests.c $(MAIN)/radar/radar_ui.c $(MAIN)/radar/radar_json.c
             $(MAIN)/radar/radar_map.c $(MAIN)/radar/radar_gfx.c
 LV_FLAGS := -DLV_CONF_INCLUDE_SIMPLE -Iui -I$(LVGL_DIR)
 
-test: build/tests build/radar_tests
+test: build/tests build/radar_tests build/battsim
 	./build/tests
 	./build/radar_tests
+	./build/battsim
+
+sim: build/battsim
+	./build/battsim -v
+
+build/battsim: battsim.c $(MAIN)/batt_est.c $(MAIN)/batt_est.h $(MAIN)/battery_curve.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) battsim.c $(MAIN)/batt_est.c -lm -o $@
 
 build/tests: $(SRCS) $(wildcard *.h $(MAIN)/*.h)
 	@mkdir -p build
@@ -51,4 +59,4 @@ build/radar_ui_tests: $(LVGL_DIR)/lvgl.h $(UI) $(LV_OBJS) $(FONT_OBJS) $(wildcar
 clean:
 	rm -rf build
 
-.PHONY: test ui clean
+.PHONY: test ui sim clean

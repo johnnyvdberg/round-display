@@ -483,6 +483,103 @@ static void test_wake_keeps_screen(void)
     fake_finger = false;
 }
 
+/* ---------------------------------------------------------------- haptics ---- */
+static int felt(void) { int h = fake_haptic; fake_haptic = -1; return h; }
+
+static void test_haptics(void)
+{
+    connect(LIVING);
+    /* through the rooms: a light browsing tick */
+    app_knob(1, 200);
+    tick(10);
+    CHECK(felt() == PLAT_NAV);
+    app_knob(-1, 200);
+    tick(10);
+
+    /* the long press is felt at once, before the app task builds the menu */
+    fake_finger = true;
+    app_on_menu();
+    CHECK(felt() == PLAT_MENU);
+    tick(10);
+    CHECK(felt() == -1);                     /* not twice */
+    app_on_menu_hover(0);
+    CHECK(felt() == PLAT_NAV);
+    fake_finger = false;
+
+    /* a long press where no menu opens: nothing felt */
+    fake_view = UI_VIEW_MENU;
+    app_on_menu();
+    CHECK(felt() == -1);
+    tick(10);
+
+    /* the speaker (20 %): ticks get lighter with speed, 50 % is a landmark */
+    fake_view = UI_VIEW_HOME;
+    app_on_menu_pick(6);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    app_knob(1, 200);                        /* 21 */
+    CHECK(felt() == PLAT_TICK);
+    app_knob(1, 45);                         /* 22 */
+    CHECK(felt() == PLAT_TICK_MED);
+    app_knob(1, 20);                         /* 24 (x2) */
+    CHECK(felt() == PLAT_TICK_FAST);
+    for (int i = 0; i < 25; i++) app_knob(1, 200);   /* 49 */
+    felt();
+    app_knob(1, 200);                        /* 50 */
+    CHECK(felt() == PLAT_MARK);
+    app_knob(1, 200);                        /* 51 */
+    CHECK(felt() == PLAT_TICK);
+    app_knob(-1, 10);                        /* 47 (x4): across 50 going down */
+    CHECK(felt() == PLAT_MARK);
+    app_knob(-1, 200);                       /* 46: leaving isn't crossing */
+    CHECK(felt() == PLAT_TICK);
+
+    /* the end: the end-stop once, then a soft bump for every turn further */
+    for (int i = 0; i < 60; i++) app_knob(-1, 200);
+    felt();
+    app_knob(-1, 200);
+    CHECK(felt() == PLAT_LIMIT_AGAIN);
+    app_knob(1, 200);
+    app_knob(-1, 200);
+    CHECK(felt() == PLAT_TICK);
+    app_knob(-1, 200);
+    CHECK(felt() == PLAT_LIMIT);
+    app_knob(-1, 200);
+    CHECK(felt() == PLAT_LIMIT_AGAIN);
+    app_flush_send();
+
+    /* curtains: choosing a preset is an action */
+    app_on_menu_pick(APP_MENU_COVERS);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_COVERS);
+    felt();
+    app_knob(-1, 200);
+    CHECK(felt() == PLAT_ACTION);
+
+    /* a thermostat with half degrees: every whole degree is a landmark */
+    connect("V 2\nL 1\nD 0 15 30 0.5 \xC2\xB0" "C Thermostat\nR 0 climate Hall\nS 0 17\nX 0 idle\n");
+    app_on_menu_pick(0);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    app_knob(1, 200);                        /* 17.0 -> 17.5 */
+    CHECK(felt() == PLAT_TICK);
+    app_knob(1, 200);                        /* 18.0 */
+    CHECK(felt() == PLAT_MARK);
+    app_knob(-1, 200);                       /* 17.5 */
+    CHECK(felt() == PLAT_TICK);
+    app_knob(-1, 200);                       /* 17.0 */
+    CHECK(felt() == PLAT_MARK);
+    for (int i = 0; i < 25; i++) app_knob(1, 200);   /* 29.5 */
+    felt();
+    app_knob(1, 200);                        /* 30.0, the top: the end-stop's, not a landmark */
+    CHECK(felt() == PLAT_TICK);
+
+    /* one room only: nothing to turn through, a soft bump and no end-stop */
+    fake_view = UI_VIEW_HOME;
+    app_knob(1, 200);
+    CHECK(felt() == PLAT_LIMIT_AGAIN);
+}
+
 int main(void)
 {
     struct { const char *name; void (*fn)(void); } tests[] = {
@@ -505,6 +602,7 @@ int main(void)
         { "repeat waits for a turn", test_repeat_waits_for_turn },
         { "repeat per slot", test_repeat_overlap },
         { "menu closed on a new list", test_menu_closed_on_new_list },
+        { "haptics", test_haptics },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
         int before = s_failed;

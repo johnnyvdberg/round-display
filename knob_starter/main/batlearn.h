@@ -1,7 +1,7 @@
 /*
  * batlearn.h — learn this knob's battery behaviour from its own discharges, fully on-device.
  *
- * Every time the knob runs on battery (USB unplugged), a "session" is logged to the SD card:
+ * Every time the knob runs on battery (no USB, no charger), a "session" is logged to the SD card:
  *   /sdcard/battlog/sNNNN.csv    one line per minute: t_s,mv,mv_rest,screen(o/f),rest(0/1)
  *   /sdcard/battlog/sessions.csv one summary line per finished session:
  *                                id,full_start,end(u=USB/e=empty),t_on_s,t_off_s,first_mv,last_rest_mv

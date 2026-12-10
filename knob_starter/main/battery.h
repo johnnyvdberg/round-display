@@ -1,17 +1,11 @@
 /*
  * battery.h — state of charge from the battery voltage on GPIO1 (no fuel-gauge chip).
  *
- * Accuracy is limited by the hardware: a LiPo's voltage is nearly flat between ~20 and 80 %,
- * and load current pulls it down. This module gets as close as voltage allows:
- *   - trimmed-mean ADC readings with Espressif's factory calibration + BOARD_BATT_CAL
- *   - readings taken while the screen is asleep count as "rest" readings (trusted);
- *     readings under load are corrected for sag (I x R) and weighted much less
- *   - between readings the charge is tracked from a per-state current estimate and pulled
- *     towards the voltage-based value (hybrid)
- *   - "on USB" from the S3's USB link + rising rest voltage => charging; full when it levels
- *     off near 4.2 V
- * Expect a usable icon and a reliable low-battery warning, not phone-grade percentages.
- * With an SD card inserted, every discharge is logged and the estimate tunes itself (batlearn.h).
+ * The estimate itself is batt_est.h: a Kalman filter that learns this knob's real current draw
+ * (screen on and off) and the cell's resistance from how the voltage actually moves, keeps the
+ * relaxation after a charge apart from lost charge, and notices a charger without a USB host.
+ * What it learns is kept in NVS. The shown % doesn't jitter and on battery only goes down.
+ * With an SD card inserted, every discharge is also logged and the curve tunes itself (batlearn.h).
  */
 #pragma once
 #include <stdbool.h>
@@ -21,8 +15,9 @@ typedef struct {
     bool valid;        /* at least one reading taken                          */
     int  mv;           /* latest reading, sag-corrected                       */
     int  mv_rest;      /* filtered rest voltage (0 until the first rest read) */
-    int  soc;          /* 0..100 %                                            */
+    int  soc;          /* 0..100 %, -1 before the first reading               */
     bool usb;          /* USB data link to a host detected (S3 side)          */
+    bool ext;          /* external power: USB host, or a charger seen in the voltage */
     bool charging;     /* inferred                                            */
     bool low;          /* <= 10 %                                             */
     bool critical;     /* rest voltage < 3.40 V: shut things down             */
@@ -33,3 +28,4 @@ esp_err_t battery_init(void);
  * display has been asleep (0 when on), used to decide whether a reading is a rest reading. */
 void      battery_update(uint32_t screen_asleep_ms);
 battery_t battery_get(void);
+void      battery_print(void);    /* the estimate in detail (console "info") */

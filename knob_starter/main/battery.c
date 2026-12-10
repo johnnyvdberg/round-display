@@ -1,9 +1,13 @@
 #include "battery.h"
 #include "battery_curve.h"
 #include "batlearn.h"
+#include "batt_est.h"
 #include "board_config.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
+#include <string.h>
+#include "nvs.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -17,17 +21,19 @@ static const char *TAG = "battery";
 #define SAMPLE_MS_REST    (BOARD_BATT_REST_SAMPLE_S * 1000)   /* ... while asleep          */
 #define REST_AFTER_MS      5000      /* screen asleep this long => reading is "at rest" */
 #define CRITICAL_MV        3400
-#define FULL_MV            4150
+#define SAVE_EVERY_US      (30 * 60 * 1000000LL)   /* learned currents to NVS at most this often */
 
 static adc_oneshot_unit_handle_t s_adc;
 static adc_cali_handle_t s_cal;
 static bool s_have_cal;
 static battery_t s_b;
-static batt_model_t s_model;        /* learned (or default) currents + curve */
-static float s_soc = -1;             /* hybrid estimate, % */
-static int64_t s_last_sample_us, s_last_track_us;
-static int s_rest_ref_mv;            /* rest voltage at the start of the current trend window */
-static int64_t s_rest_ref_us;
+static batt_model_t s_model;        /* batlearn: learned (or default) currents + curve */
+static batt_gauge_t s_g;            /* the estimate: batt_est.h */
+static int64_t s_last_sample_us, s_saved_us;
+static float s_model_on, s_model_off;   /* batlearn's currents last time we looked */
+static uint16_t s_model_curve[BATT_CURVE_POINTS];   /* ... and its curve */
+
+typedef struct { float i_on, i_off, r0; } est_store_t;   /* NVS "batt"/"est": what the filter learned */
 
 static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 
@@ -48,35 +54,36 @@ static int read_pin_mv(void)
     return sum / (hi - lo);
 }
 
-static int soc_from_mv(int mv)
+/* the rest-voltage curve the filter uses: this cell's (batlearn), else the generic one */
+static void curve_into(batt_est_cfg_t *c)
 {
-    if (s_model.has_curve) {                         /* learned: 100, 95, ... 0 % */
-        const uint16_t *c = s_model.curve_mv;
-        if (mv >= c[0]) return 100;
-        if (mv <= c[BATT_CURVE_POINTS - 1]) return 0;
-        for (int i = 1; i < BATT_CURVE_POINTS; i++) {
-            if (mv >= c[i]) {
-                int dv = c[i - 1] - c[i];
-                int lo = 100 - 5 * i;
-                return dv > 0 ? lo + (mv - c[i]) * 5 / dv : lo;
-            }
-        }
-        return 0;
-    }
-    const int n = sizeof k_batt_curve / sizeof k_batt_curve[0];
-    if (mv >= k_batt_curve[0].mv) return 100;
-    if (mv <= k_batt_curve[n - 1].mv) return 0;
-    for (int i = 1; i < n; i++) {
-        if (mv >= k_batt_curve[i].mv) {
-            int dv = k_batt_curve[i - 1].mv - k_batt_curve[i].mv;
-            int ds = k_batt_curve[i - 1].soc - k_batt_curve[i].soc;
-            return k_batt_curve[i].soc + (mv - k_batt_curve[i].mv) * ds / dv;
-        }
-    }
-    return 0;
+    for (int i = 0; i < BATT_EST_OCV_POINTS; i++)
+        c->ocv_mv[i] = s_model.has_curve ? s_model.curve_mv[i] : (float)k_batt_curve_mv_at(100 - 5 * i);
+    c->curve_sd_mv = s_model.has_curve ? 6.0f : 10.0f;   /* a learned curve fits better */
 }
 
+static bool est_load(est_store_t *st)
+{
+    nvs_handle_t h;
+    size_t len = sizeof *st;
+    bool ok = false;
+    if (nvs_open("batt", NVS_READONLY, &h) == ESP_OK) {
+        ok = nvs_get_blob(h, "est", st, &len) == ESP_OK && len == sizeof *st &&
+             st->i_on > 1 && st->i_on < 1000 && st->i_off > 0 && st->i_off < 1000 && st->r0 > 10 && st->r0 < 2000;
+        nvs_close(h);
+    }
+    return ok;
+}
 
+static void est_save(void)
+{
+    est_store_t st = { s_g.ekf.x[BE_ION], s_g.ekf.x[BE_IOFF], s_g.ekf.x[BE_R0] };
+    nvs_handle_t h;
+    if (nvs_open("batt", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "est", &st, sizeof st);
+    nvs_commit(h);
+    nvs_close(h);
+}
 
 esp_err_t battery_init(void)
 {
@@ -92,6 +99,26 @@ esp_err_t battery_init(void)
     s_have_cal = adc_cali_create_scheme_curve_fitting(&cf, &s_cal) == ESP_OK;
     if (!s_have_cal) ESP_LOGW(TAG, "no ADC calibration in eFuse: readings less accurate");
     batlearn_init(&s_model);
+
+    batt_est_cfg_t c = {
+        .cap_mah = BOARD_BATT_MAH,
+        .r0_mohm = BOARD_BATT_RINT_MOHM,
+        .r1_mohm = BOARD_BATT_R1_MOHM,
+        .tau_s = BOARD_BATT_TAU_S,
+        .curve_len = 0.15f,
+    };
+    curve_into(&c);
+    est_store_t st;
+    if (est_load(&st)) {                      /* what the filter learned before */
+        c.r0_mohm = st.r0;
+        batt_gauge_init(&s_g, &c, st.i_on, st.i_off, 15);
+        ESP_LOGI(TAG, "learned: %.0f mA screen on, %.1f mA off, %.0f mOhm", st.i_on, st.i_off, st.r0);
+    } else {                                  /* the configured guesses, or batlearn's fit */
+        batt_gauge_init(&s_g, &c, s_model.ma_on, s_model.ma_off, s_model.sessions ? 15 : 40);
+    }
+    s_model_on = s_model.ma_on;
+    s_model_off = s_model.ma_off;
+    memcpy(s_model_curve, s_model.curve_mv, sizeof s_model_curve);
     return ESP_OK;
 }
 
@@ -99,63 +126,62 @@ void battery_update(uint32_t screen_asleep_ms)
 {
     int64_t now = esp_timer_get_time();
     bool at_rest = screen_asleep_ms >= REST_AFTER_MS;
+    bool screen_on = screen_asleep_ms == 0;
     int interval = at_rest ? SAMPLE_MS_REST : SAMPLE_MS_ACTIVE;
     s_b.usb = usb_serial_jtag_is_connected();
 
-    /* Track usage between readings (not while on USB). */
-    if (s_soc >= 0 && s_last_track_us && !s_b.usb) {
-        float ma = screen_asleep_ms ? s_model.ma_off : s_model.ma_on;
-        float hours = (now - s_last_track_us) / 3.6e9f;
-        s_soc -= ma * hours / BOARD_BATT_MAH * 100.0f;
-        if (s_soc < 0) s_soc = 0;
+    /* batlearn finished a full discharge and fitted new currents or a curve: use them */
+    if (s_model.ma_on != s_model_on || s_model.ma_off != s_model_off) {
+        batt_est_set_currents(&s_g.ekf, s_model.ma_on, s_model.ma_off, 10);
+        s_model_on = s_model.ma_on;
+        s_model_off = s_model.ma_off;
     }
-    s_last_track_us = now;
-
-    if (s_last_sample_us && now - s_last_sample_us < (int64_t)interval * 1000) goto out;
-    s_last_sample_us = now;
-
-    int pin = read_pin_mv();
-    if (pin < 0) goto out;
-    int mv = (int)(pin * BOARD_BATT_DIVIDER * BOARD_BATT_CAL + 0.5f);
-    if (!at_rest && !s_b.usb) {
-        mv += (int)(s_model.ma_on * BOARD_BATT_RINT_MOHM / 1000);      /* sag correction */
-    }
-    s_b.mv = mv;
-    s_b.valid = true;
-
-    if (at_rest) {
-        s_b.mv_rest = s_b.mv_rest ? (s_b.mv_rest * 7 + mv * 3) / 10 : mv;
-        /* Charging: on USB and the rest voltage keeps rising (>= 15 mV in 5 min). */
-        if (!s_rest_ref_us || now - s_rest_ref_us > 5 * 60 * 1000000LL) {
-            s_b.charging = s_b.usb && s_rest_ref_us && s_b.mv_rest - s_rest_ref_mv >= 15;
-            s_rest_ref_mv = s_b.mv_rest;
-            s_rest_ref_us = now;
-        }
-    }
-    if (!s_b.usb) s_b.charging = false;
-
-    int soc_v = soc_from_mv(at_rest ? s_b.mv_rest : mv);
-    if (s_soc < 0) {
-        s_soc = soc_v;                                   /* first reading */
-    } else if (s_b.usb) {
-        /* On USB the voltage reads the charger, not the cell: only accept "full". */
-        if (!s_b.charging && s_b.mv_rest >= FULL_MV) s_soc = 100;
-    } else {
-        /* Pull towards the voltage-based value with a time constant: ~2 min for rest readings
-         * (trusted), ~30 min for readings under load (sag and noise). */
-        float tau_s = at_rest ? 120.0f : 1800.0f;
-        float w = (interval / 1000.0f) / tau_s;
-        s_soc += w * (soc_v - s_soc);
+    if (memcmp(s_model_curve, s_model.curve_mv, sizeof s_model_curve)) {
+        memcpy(s_model_curve, s_model.curve_mv, sizeof s_model_curve);
+        curve_into(&s_g.ekf.c);
     }
 
-out:
-    if (s_soc >= 0) s_b.soc = (int)(s_soc + 0.5f);
-    s_b.low = s_b.valid && s_b.soc <= 10 && !s_b.usb;
-    s_b.critical = s_b.mv_rest && s_b.mv_rest < CRITICAL_MV && !s_b.usb;
+    float mv = -1;
+    if (!s_last_sample_us || now - s_last_sample_us >= (int64_t)interval * 1000) {
+        s_last_sample_us = now;
+        int pin = read_pin_mv();
+        if (pin >= 0) mv = pin * BOARD_BATT_DIVIDER * BOARD_BATT_CAL;
+    }
+    batt_gauge_step(&s_g, now / 1e6, screen_on, at_rest, s_b.usb, mv);
+
+    if (mv > 0) {
+        /* for batlearn's log: the reading with the sag put back, as before */
+        float i = s_g.ekf.x[screen_on ? BE_ION : BE_IOFF];
+        s_b.mv = (int)(mv + (s_g.ext ? 0 : s_g.ekf.x[BE_R0] * i / 1000.0f) + 0.5f);
+        s_b.valid = true;
+    }
+    s_b.mv_rest = (int)(s_g.rest_mv + 0.5f);
+    s_b.soc = s_g.shown;
+    s_b.ext = s_g.ext;
+    s_b.charging = s_g.charging;
+    s_b.low = s_b.valid && s_b.soc >= 0 && s_b.soc <= 10 && !s_b.ext;
+    s_b.critical = s_b.mv_rest && s_b.mv_rest < CRITICAL_MV && !s_b.ext;
+
+    if (now - s_saved_us > SAVE_EVERY_US && s_g.started) {
+        s_saved_us = now;
+        est_save();
+    }
 
 #if BOARD_BATT_LEARN
-    batlearn_tick(now, &s_b, screen_asleep_ms == 0, at_rest);
+    batlearn_tick(now, &s_b, screen_on, at_rest);
 #endif
 }
 
 battery_t battery_get(void) { return s_b; }
+
+void battery_print(void)
+{
+    const batt_est_t *e = &s_g.ekf;
+    printf("battery %d%% shown, %.1f%% +- %.1f estimated  %d mV (rest %d)  usb %d  ext %d  charging %d  full %d\n",
+           s_b.soc, e->x[BE_Z] * 100, batt_est_soc_sd(e) * 100, s_b.mv, s_b.mv_rest, s_b.usb, s_b.ext,
+           s_b.charging, s_g.full);
+    printf("  learned: %.0f +- %.0f mA screen on, %.1f +- %.1f mA off, %.0f mOhm; curve %s, off by %.0f mV here, "
+           "relaxing %.0f mV; last reading %+.0f mV from the model (+- %.0f)\n",
+           e->x[BE_ION], sqrtf(e->P[BE_ION][BE_ION]), e->x[BE_IOFF], sqrtf(e->P[BE_IOFF][BE_IOFF]), e->x[BE_R0],
+           s_model.has_curve ? "learned" : "generic", e->x[BE_B], e->x[BE_VP], e->innov_mv, e->sigma_mv);
+}

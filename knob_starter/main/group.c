@@ -387,7 +387,7 @@ static void covers_step(int delta, uint32_t dt_ms)
         int pos = target_preset_pos(targets_get(s_cov[c]), s_order[next]);
         if (pos >= 0) goal_set(s_cov[c], pos);
     }
-    plat_haptic(PLAT_SELECT);
+    plat_haptic(PLAT_ACTION);
     refresh();
 }
 
@@ -481,7 +481,7 @@ static void lights_step(int delta, uint32_t dt_ms)
             for (int c = 0; c < s_lit_n; c++) goal_clear(s_lit[c]);
             goal_set(s_scn[next], 100);      /* "set <scene> 1" */
         }
-        plat_haptic(PLAT_SELECT);
+        plat_haptic(PLAT_ACTION);
         refresh();
         return;
     }
@@ -493,12 +493,12 @@ static void lights_step(int delta, uint32_t dt_ms)
         return;
     }
     app_at_limit = false;
+    plat_haptic(app_passes(s_lcmd, next, 50) ? PLAT_MARK : app_tick_feel(dt_ms));
     s_lcmd = next;
     app_last_turn_ms = now;
     s_scene = SCENE_NONE;                    /* not the scene any more */
     for (int k = 0; k < s_scn_n; k++) goal_clear(s_scn[k]);
     lights_to(next);
-    plat_haptic(dt_ms < 30 ? PLAT_TICK_FAST : PLAT_TICK);
     refresh();
 }
 

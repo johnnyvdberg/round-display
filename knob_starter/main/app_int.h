@@ -38,6 +38,8 @@ typedef struct { uint8_t icon; const char *group, *on; } app_kind_t;
 extern const app_kind_t APP_KIND[DOM_COUNT];
 
 void        app_hit_limit(void);
+plat_haptic_t app_tick_feel(uint32_t dt_ms);          /* PLAT_TICK, _MED or _FAST by speed */
+bool        app_passes(int from, int to, int mark);   /* moving from -> to reaches or crosses mark */
 int         app_accel(uint32_t dt_ms, int steps);
 bool        app_dial_step(int delta, uint32_t dt_ms);   /* app_cmd one detent; false at an end */
 void        app_flush_send(void);    /* a turn not sent yet goes out now */

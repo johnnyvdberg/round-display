@@ -28,6 +28,7 @@ void fake_reset(void)
     fake_connected = fake_lost = fake_finger = false;
     fake_status[0] = 0;
     fake_menu_count = -1;
+    fake_haptic = -1;
     s_in_r = s_in_w = s_out_r = s_out_w = 0;
 }
 
@@ -55,7 +56,8 @@ static int s_depth;                        /* the display lock, recursive like t
 bool plat_lock(void) { if (!fake_lock_ok) return false; s_depth++; return true; }
 void plat_unlock(void) { s_depth--; }
 #define LOCKED() do { if (s_depth <= 0) fake_unlocked++; } while (0)
-void plat_haptic(plat_haptic_t h) { (void)h; }
+int fake_haptic = -1;
+void plat_haptic(plat_haptic_t h) { fake_haptic = (int)h; }
 void plat_poke(void) {}
 double fake_home_lat, fake_home_lon;
 int fake_radar;

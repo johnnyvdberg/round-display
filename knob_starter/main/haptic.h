@@ -24,13 +24,15 @@
 
 /* Named effects from the DRV2605 ROM (datasheet table "Waveform Library Effects List"). */
 typedef enum {
-    HAPTIC_STRONG_CLICK      = 1,
-    HAPTIC_SHARP_CLICK       = 4,
-    HAPTIC_SOFT_BUMP         = 7,
+    HAPTIC_STRONG_CLICK      = 1,    /* an action was sent */
+    HAPTIC_STRONG_CLICK_60   = 2,    /* the menu's long press */
+    HAPTIC_SHARP_CLICK       = 4,    /* a landmark on the dial */
+    HAPTIC_SOFT_BUMP         = 7,    /* focus moved */
+    HAPTIC_SOFT_BUMP_60      = 8,    /* turning further into an end */
     HAPTIC_DOUBLE_CLICK      = 10,
     HAPTIC_SHARP_TICK        = 24,   /* default detent */
-    HAPTIC_SHARP_TICK_80     = 25,
-    HAPTIC_SHARP_TICK_60     = 26,   /* used for fast spins */
+    HAPTIC_SHARP_TICK_80     = 25,   /* medium-speed turns */
+    HAPTIC_SHARP_TICK_60     = 26,   /* fast spins, browsing, waking up */
     HAPTIC_SHORT_DOUBLE      = 27,   /* default end-stop */
     HAPTIC_BUZZ              = 47,
 } haptic_effect_t;

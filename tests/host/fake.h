@@ -13,6 +13,7 @@ extern bool fake_finger;                  /* a long press still down: ui_menu_sh
 extern char fake_status[64];
 extern int fake_menu_count;               /* items of the last menu shown, -1 = none */
 extern ui_menu_item_t fake_menu[UI_MENU_LIMIT];
+extern int fake_haptic;                   /* the last plat_haptic_t felt, -1 = none */
 
 extern double fake_home_lat, fake_home_lon;   /* plat_home() */
 extern int fake_radar;                    /* plat_radar() calls */
