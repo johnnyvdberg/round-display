@@ -200,7 +200,9 @@ jobs:
           path: dist/*.zip
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
+    # !cancelled(): the jobs before it may have skipped "reuse" (nothing to carry over), and a
+    # skipped job upstream skips this one unless the condition says otherwise
+    if: ${{ !cancelled() && needs.binaries.result == 'success' && needs.preview.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.release != '') }}
     needs: [binaries, preview]
     runs-on: ubuntu-latest
     steps:
