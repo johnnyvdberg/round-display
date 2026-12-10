@@ -15,6 +15,7 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "board_config.h"
+#include "flash_safe.h"
 #include "knob.h"
 #include "lines.h"
 
@@ -103,9 +104,11 @@ static const struct ble_gatt_svc_def s_svcs[] = {
  * The proxies the knob accepts, kept in NVS. While the list is empty the first proxy that
  * connects is added; the setup page adds and removes them by address. */
 /* Saves from the host task and the setup page's take turns, and each takes its snapshot (list
- * and pin together) once it has the turn: the last save writes the latest state. */
-static void trust_save(void)
+ * and pin together) once it has the turn: the last save writes the latest state. The setup
+ * page's task has its stack in PSRAM: trust_save() goes through flash_safe_run(). */
+static void save_job(void *arg)
 {
+    bool *ok = arg;
     ble_addr_t a[LINK_TRUST_MAX];
     if (s_save_lock) xSemaphoreTake(s_save_lock, portMAX_DELAY);
     taskENTER_CRITICAL(&s_trust_lock);
@@ -114,15 +117,25 @@ static void trust_save(void)
     memcpy(a, s_trust, sizeof a);
     taskEXIT_CRITICAL(&s_trust_lock);
     nvs_handle_t h;
-    if (nvs_open("link", NVS_READWRITE, &h) == ESP_OK) {
-        if (n) nvs_set_blob(h, "trust", a, (size_t)n * sizeof a[0]);
-        else nvs_erase_key(h, "trust");
-        nvs_set_u8(h, "pinned", pinned);
-        nvs_erase_key(h, "peer");                /* the one proxy of older firmware */
-        nvs_commit(h);
+    esp_err_t e = nvs_open("link", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = n ? nvs_set_blob(h, "trust", a, (size_t)n * sizeof a[0]) : nvs_erase_key(h, "trust");
+        if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;              /* nothing to erase */
+        if (e == ESP_OK) e = nvs_set_u8(h, "pinned", pinned);
+        esp_err_t pe = nvs_erase_key(h, "peer");                 /* the one proxy of older firmware */
+        if (e == ESP_OK && pe != ESP_ERR_NVS_NOT_FOUND) e = pe;
+        if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }
     if (s_save_lock) xSemaphoreGive(s_save_lock);
+    if (e != ESP_OK) ESP_LOGE(TAG, "trusted proxies not saved: %s", esp_err_to_name(e));
+    *ok = e == ESP_OK;
+}
+
+static bool trust_save(void)
+{
+    bool ok = false;
+    return flash_safe_run(save_job, &ok) && ok;
 }
 
 static void trust_load(void)
@@ -159,6 +172,8 @@ static int trust_find(const uint8_t val[6])
     return -1;
 }
 
+#define SAVE_FAILED "Changed, but not saved: it is undone when the knob restarts"
+
 /* NULL if added, else why not */
 static const char *trust_add(const ble_addr_t *a)
 {
@@ -168,7 +183,7 @@ static const char *trust_add(const ble_addr_t *a)
     else if (s_trust_n >= LINK_TRUST_MAX) err = "The list is full: remove a proxy first";
     else { s_trust[s_trust_n++] = *a; s_pinned = true; }
     taskEXIT_CRITICAL(&s_trust_lock);
-    if (!err) trust_save();
+    if (!err && !trust_save()) err = SAVE_FAILED;
     return err;
 }
 
@@ -203,10 +218,10 @@ static void drop_if(const uint8_t val[6])
     if (match) ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
 }
 
-bool link_trust_remove(const char *addr)
+const char *link_trust_remove(const char *addr)
 {
     uint8_t val[6];
-    if (!parse_addr(addr, val)) return false;
+    if (!parse_addr(addr, val)) return "Write the address as AA:BB:CC:DD:EE:FF";
     bool removed = false;
     taskENTER_CRITICAL(&s_trust_lock);
     int i = trust_find(val);
@@ -215,9 +230,10 @@ bool link_trust_remove(const char *addr)
         removed = true;
     }
     taskEXIT_CRITICAL(&s_trust_lock);
-    if (removed) trust_save();
-    if (removed) drop_if(val);
-    return removed;
+    if (!removed) return "That proxy is not in the list";
+    bool saved = trust_save();
+    drop_if(val);
+    return saved ? NULL : SAVE_FAILED;
 }
 
 int link_trusted(char out[][18], int max)

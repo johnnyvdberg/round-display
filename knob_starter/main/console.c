@@ -491,8 +491,10 @@ static const char *cmd_wifi(int argc, char **argv)
         if (d->done && ok) vSemaphoreDelete(d->done);   /* not ok: the callback may still give it */
         if (ok) free(d);
         return ok ? NULL : "lwIP did not answer";
+    } else if (!strcmp(what, "selftest")) {
+        return netcfg_selftest();
     } else if (strcmp(what, "status")) {
-        return "wifi <status|setup|on|off|tcp>";
+        return "wifi <status|setup|on|off|tcp|selftest>";
     }
     static const char *const st[] = { "off", "setup", "setup-joined", "connecting", "ready", "failed" };
     net_info_t ni;

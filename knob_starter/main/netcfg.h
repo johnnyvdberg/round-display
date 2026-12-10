@@ -47,3 +47,7 @@ bool      netcfg_saved(char ssid[33], char pass[65]);   /* it, for the radar's o
 
 /* The network stack has been started at least once (lwIP exists): for the console. */
 bool netcfg_started(void);
+
+/* The setup page's requests sent to itself, with where the web server's stack is: for the
+ * console's `wifi selftest`. NULL if all went well, else what failed. Wi-Fi must be on. */
+const char *netcfg_selftest(void);

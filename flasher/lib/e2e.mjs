@@ -31,6 +31,16 @@ export const parse = {
   uptime: (t) => num(/up ([\d.]+) s/, t),
   wifi: (t) => (/wifi (\S+)/.exec(t)?.[1] ?? '?'),
   listens80: (t) => /listen\s+local\s+80\b/.test(t),
+  /* "wifi selftest": the setup page's requests sent by the knob to itself */
+  selftest: (t) => {
+    const m = /^selftest (.*)$/m.exec(t);
+    if (!m) return null;
+    const f = Object.fromEntries([...m[1].matchAll(/(\w+)=(\S+)/g)].map((x) => [x[1], x[2]]));
+    // "left" appears twice (httpd's, then dns's): matchAll keeps the last; read both in order
+    const left = [...m[1].matchAll(/left=(\d+)/g)].map((x) => +x[1]);
+    return { httpd: f.httpd, dns: f.dns, httpdLeft: left[0], dnsLeft: left[1], handedOff: +f.handed_off,
+      failed: +f.failed, helperLeft: +f.helper_left, internal: +f.internal_free };
+  },
   psram: (t) => num(/psram\s+free\s+(\d+)/, t),
   refr: (t) => ({ avg: num(/avg ([\d.]+) ms/, t), max: num(/max ([\d.]+) ms/, t) }),
   /* "radar": the scope's state (null outside the radar) */
@@ -139,18 +149,31 @@ export const TESTS = [
       await k('wifi setup');
       await k('wifi off');
       const before = parse.mem(await k('mem'));
+      const psramBefore = parse.psram(await k('mem'));
       for (let i = 1; i <= 3; i++) {
         await k('wifi setup');
         check(['setup', 'setup-joined'].includes(parse.wifi(await k('wifi status'))), `round ${i}: not in setup`);
         check(parse.listens80(await k('wifi tcp')), `round ${i}: the setup page server is not listening on port 80`);
         const on = parse.mem(await k('mem'));
         check(on.internal > 6000, `round ${i}: only ${on.internal} B internal RAM with Wi-Fi on`);
+        // The page's own requests: its handlers run on a PSRAM stack and hand NVS work off
+        // (flash_safe.c). One that touched flash itself would restart the knob right here.
+        const st = parse.selftest(await k('wifi selftest'));
+        check(st, `round ${i}: no selftest line`);
+        check(st.httpd === 'psram', `round ${i}: the web server's stack is in ${st.httpd} RAM, not PSRAM`);
+        check(st.dns === 'psram', `round ${i}: the DNS server's stack is in ${st.dns} RAM, not PSRAM`);
+        check(st.handedOff >= 2 && st.failed === 0, `round ${i}: flash work handed off ${st.handedOff}, failed ${st.failed}`);
+        check(st.httpdLeft > 2048, `round ${i}: web server stack: ${st.httpdLeft} B left`);
+        check(st.helperLeft > 1024, `round ${i}: flash helper stack: ${st.helperLeft} B left`);
         await k('wifi off');
         check(!parse.listens80(await k('wifi tcp')), `round ${i}: port 80 still open after Wi-Fi off`);
       }
       const after = parse.mem(await k('mem'));
       check(after.internal > before.internal - 3000,
         `internal RAM ${before.internal} -> ${after.internal} B after 3 Wi-Fi rounds: not given back`);
+      // PSRAM stacks are freed by a clean-up task when their task ends (vTaskDeleteWithCaps)
+      check(parse.psram(await k('mem')) > psramBefore - 8192,
+        'PSRAM not given back after 3 Wi-Fi rounds');
     },
   },
   {

@@ -1,6 +1,7 @@
 /* settings.h — user settings in NVS ("knob" namespace), changed from the knob or the setup
  * page (netcfg.c, which runs in the HTTP server's task). The app task picks changes up with
- * settings_take_changes() and applies them. */
+ * settings_take_changes() and applies them. Safe from any task: settings_put() writes NVS
+ * through flash_safe_run() (flash_safe.h), so a task with its stack in PSRAM may call it. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -31,7 +32,8 @@ enum {
 
 void       settings_load(void);                  /* after nvs_flash_init() */
 settings_t settings_get(void);
-void       settings_put(const settings_t *s);    /* saves; flags what changed */
+bool       settings_put(const settings_t *s);    /* saves; flags what changed. false: not saved
+                                                    (kept in RAM until the next restart) */
 void       settings_request(uint32_t req);       /* SET_REQ_* */
 uint32_t   settings_take_changes(void);          /* and clears them */
 void       settings_ha_home(double lat, double lon);   /* saved when it moved (~10 m) */

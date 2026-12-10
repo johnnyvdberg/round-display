@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "main.c" "display.c" "touch.c" "haptic.c" "knob.c" "ui.c" "audio.c" "battery.c" "batt_est.c" "batlearn.c" "sdcard.c" "usbdisk.c" "profile.c"
-         "app.c" "group.c" "lines.c" "targets.c" "link.c" "netcfg.c" "settings.c" "power.c" "console.c"
+         "app.c" "group.c" "lines.c" "targets.c" "link.c" "netcfg.c" "settings.c" "power.c" "console.c" "flash_safe.c"
          "radar/radar.c" "radar/radar_ui.c" "radar/radar_net.c" "radar/radar_map.c" "radar/radar_model.c"
          "radar/radar_json.c" "radar/radar_gfx.c"
          "fonts/jost_12.c" "fonts/jost_14.c" "fonts/jost_16.c" "fonts/jost_20.c" "fonts/jost_medium_14.c"

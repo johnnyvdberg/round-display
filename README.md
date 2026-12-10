@@ -353,7 +353,8 @@ knob_starter has a command line on its USB port (`main/console.c`, on unless `BO
 - **profiling:** `top [ms]` (CPU % per task), `perf [ms]` (fps, pixels, LVGL/app/idle CPU),
   `stress on|off`, `refr [full] [n]` (time one redraw), `bench <n> <command>`, and `lvprof start|stop`
   (LVGL's built-in profiler, when built with `CONFIG_LV_USE_PROFILER_BUILTIN`; see "Speed and memory");
-- **Wi-Fi:** `wifi status|setup|on|off|tcp` (`tcp` lists the open sockets);
+- **Wi-Fi:** `wifi status|setup|on|off|tcp|selftest` (`tcp` lists the open sockets; `selftest`
+  sends the setup page's own requests to the knob itself and reports where its server's stack is);
 - **SD card:** `sd info`, `sd mount [1|4]` (retry, 1- or 4-bit bus), `sd pins` (each line's level),
   `sd probe` (start the card step by step at 400 kHz, printing each answer and the card state),
   `sd read [KB] [MB]` (raw read speed), `sd write [MB]` (writes, reads back and deletes a test
@@ -488,8 +489,18 @@ but the BT controller's IRAM interrupt calls into them while NVS writes have the
 
 The two draw buffers are `BOARD_LCD_BUF_LINES` (36) lines each, in internal DMA RAM. The boot log and
 the fps line print the internal RAM left (`int free/min`); keep the minimum above ~10 KB with the
-Wi-Fi setup page open (`knob-flash test wifi`) before raising it. Task stacks stay internal: the app,
-HTTP server and LVGL tasks all write NVS, which a PSRAM stack can't do.
+Wi-Fi setup page open (`knob-flash test wifi`) before raising it.
+
+**Stacks in PSRAM.** Any flash access, an NVS read included, turns the cache off, and a task whose
+stack is in PSRAM can't run then: ESP-IDF asserts. The app and LVGL tasks keep internal stacks.
+The setup page's web server (12 KB) and DNS server (4 KB) run on PSRAM stacks, which saves 12 KB of
+internal RAM while the page is open; so does the radar's fetch task. Code those tasks call that
+touches flash (`settings_put`, the saved network, the trusted proxies) goes through
+`flash_safe_run()` (`main/flash_safe.h`). On an internal stack it runs straight away; otherwise a
+short-lived helper task with an internal stack runs it. The functions that touch flash do this
+themselves, so a new caller can't get it wrong. `wifi selftest` (part of `knob-flash test`) sends
+the page's requests to the knob itself. It checks that both stacks are in PSRAM and that the NVS
+work was handed off. A handler that touched flash itself would restart the knob there.
 
 **The radar** follows LVGL's own advice on what costs: redraw only what changed, keep the number
 of dirty areas small, and draw nothing that can't be seen. `make -C tests/host ui` runs its screen

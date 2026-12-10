@@ -14,12 +14,16 @@
 #include "esp_random.h"
 #include "esp_mac.h"
 #include "esp_http_server.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_memory_utils.h"
 #include "nvs.h"
 #include "cJSON.h"
 #include "lwip/sockets.h"
 #include "settings.h"
 #include "link.h"
 #include "dns_server.h"
+#include "flash_safe.h"
 
 static const char *TAG = "netcfg";
 
@@ -27,6 +31,8 @@ static const char *TAG = "netcfg";
 #define IDLE_OFF_US    (10LL * 60 * 1000000)   /* Wi-Fi off after 10 min without a request */
 #define AP_LINGER_US   (120LL * 1000000)       /* setup: keep the AP 2 min after joining */
 #define CONNECT_TRIES  4
+#define HTTPD_STACK_PSRAM     12288            /* the web server's stack (http_start) */
+#define HTTPD_STACK_INTERNAL  8192
 
 extern const char config_html_start[] asm("_binary_config_html_start");
 extern const char config_html_end[]   asm("_binary_config_html_end");
@@ -66,16 +72,55 @@ void netcfg_get(net_info_t *out)
 
 static net_state_t state(void) { net_info_t i; netcfg_get(&i); return i.state; }
 
-/* the home network, saved in NVS once the knob joined it (pass may be NULL) */
+/* the home network, saved in NVS once the knob joined it (pass may be NULL). NVS is flash:
+ * through flash_safe_run(), as the setup page's handlers call this on a PSRAM stack. */
+typedef struct { char *ssid, *pass; bool ok; } wifi_job_t;
+
+static void load_job(void *arg)
+{
+    wifi_job_t *j = arg;
+    char ssid[33] = "", pass[65] = "";          /* on this (internal) stack: NVS reads into it */
+    nvs_handle_t h;
+    j->ok = false;
+    if (nvs_open("net", NVS_READONLY, &h) != ESP_OK) return;
+    size_t len = sizeof ssid;
+    j->ok = nvs_get_str(h, "ssid", ssid, &len) == ESP_OK && ssid[0];
+    len = sizeof pass;
+    if (j->pass && nvs_get_str(h, "pass", pass, &len) != ESP_OK) pass[0] = 0;
+    nvs_close(h);
+    memcpy(j->ssid, ssid, sizeof ssid);
+    if (j->pass) memcpy(j->pass, pass, sizeof pass);
+}
+
 static bool saved_wifi(char ssid[33], char pass[65])
 {
+    wifi_job_t j = { .ssid = ssid, .pass = pass };
+    ssid[0] = 0;
+    if (pass) pass[0] = 0;
+    return flash_safe_run(load_job, &j) && j.ok;
+}
+
+static void save_job(void *arg)                 /* the network just joined: remember it */
+{
+    wifi_job_t *j = arg;
+    wifi_config_t c;
     nvs_handle_t h;
-    if (nvs_open("net", NVS_READONLY, &h) != ESP_OK) return false;
-    size_t len = 33;
-    bool ok = nvs_get_str(h, "ssid", ssid, &len) == ESP_OK && ssid[0];
-    len = 65;
-    if (pass && nvs_get_str(h, "pass", pass, &len) != ESP_OK) pass[0] = 0;
+    j->ok = esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && nvs_open("net", NVS_READWRITE, &h) == ESP_OK;
+    if (!j->ok) return;
+    /* the driver's fields need not end in a NUL (a 32-byte name, a 64-digit hex key) */
+    char ssid[33] = "", pass[65] = "";
+    memcpy(ssid, c.sta.ssid, sizeof c.sta.ssid);
+    memcpy(pass, c.sta.password, sizeof c.sta.password);
+    j->ok = nvs_set_str(h, "ssid", ssid) == ESP_OK && nvs_set_str(h, "pass", pass) == ESP_OK &&
+            nvs_commit(h) == ESP_OK;
     nvs_close(h);
+}
+
+static bool save_wifi(void)
+{
+    wifi_job_t j = { 0 };
+    bool ok = flash_safe_run(save_job, &j) && j.ok;
+    if (!ok) ESP_LOGE(TAG, "the network was joined but could not be saved");
     return ok;
 }
 
@@ -94,11 +139,12 @@ static void random_text(char *out, size_t len)
 /* ------------------------------------------------------------ captive DNS ----
  * Every name resolves to the knob on the access point, so a phone's captive-portal check
  * opens the setup page by itself. dns_server is ESP-IDF's captive_portal example component
- * (components/dns_server, unchanged). */
+ * (components/dns_server), changed where it says knob_starter. */
 static void dns_start(void)
 {
     /* Runs while Wi-Fi is on; dns_stop() ends it with Wi-Fi. The component is changed so its
-     * task notices the stop and closes its own socket (it was deleted holding port 53). It
+     * task notices the stop and closes its own socket (it was deleted holding port 53), and
+     * so its stack is in PSRAM. It
      * listens on all interfaces: on the home network it would answer a DNS query sent to the
      * knob with the access point's address. Nothing on a normal network asks it. */
     if (s_dns) return;
@@ -267,8 +313,8 @@ static esp_err_t wifi_post(httpd_req_t *req)
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, bad);
     }
     wifi_config_t c = { 0 };
-    strlcpy((char *)c.sta.ssid, ssid, sizeof c.sta.ssid);
-    if (pass) strlcpy((char *)c.sta.password, pass, sizeof c.sta.password);
+    memcpy(c.sta.ssid, ssid, strlen(ssid));         /* up to 32 bytes: need not end in a NUL */
+    if (pass) memcpy(c.sta.password, pass, strlen(pass));
     portENTER_CRITICAL(&s_lock);
     strlcpy(s_info.ssid, ssid, sizeof s_info.ssid);
     portEXIT_CRITICAL(&s_lock);
@@ -323,7 +369,8 @@ static esp_err_t settings_post(httpd_req_t *req)
         }
     }
     cJSON_Delete(j);
-    settings_put(&s);
+    if (!settings_put(&s))                          /* in use until the next restart all the same */
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Applied, but not saved: try again");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
@@ -345,7 +392,7 @@ static esp_err_t trust_post(httpd_req_t *req)
     const char *add = cJSON_GetStringValue(cJSON_GetObjectItem(j, "add"));
     const char *rm = cJSON_GetStringValue(cJSON_GetObjectItem(j, "remove"));
     const char *err = add ? link_trust_add(add)
-                    : rm ? (link_trust_remove(rm) ? NULL : "That proxy is not in the list")
+                    : rm ? link_trust_remove(rm)
                     : "Expected \"add\" or \"remove\"";
     cJSON_Delete(j);
     if (err) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err);
@@ -377,9 +424,20 @@ static void http_start(void)
     c.max_uri_handlers = 16;
     c.uri_match_fn = httpd_uri_match_wildcard;
     c.lru_purge_enable = true;
-    c.stack_size = 8192;
+    /* The server's stack in PSRAM: 8 KB of internal RAM less while the setup page is open, and
+     * room to spare there costs nothing. Its handlers may then not touch flash themselves: what
+     * they call that does (settings_put, saved_wifi, link_trust_*) uses flash_safe_run().
+     * PSRAM is chosen before the start, not retried after: a failed httpd_start leaves its
+     * sockets open (ESP-IDF 5.4), so a second try couldn't have port 80. */
+    c.stack_size = HTTPD_STACK_PSRAM;
+    c.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < HTTPD_STACK_PSRAM + 4096) {
+        c.stack_size = HTTPD_STACK_INTERNAL;       /* no PSRAM to spare: as before */
+        c.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    }
     esp_err_t e = httpd_start(&s_http, &c);
-    ESP_LOGI(TAG, "web server start: %s", esp_err_to_name(e));
+    ESP_LOGI(TAG, "web server start: %s (stack in %s)", esp_err_to_name(e),
+             c.task_caps & MALLOC_CAP_SPIRAM ? "PSRAM" : "internal RAM");
     if (e != ESP_OK) { s_http = NULL; return; }
     const httpd_uri_t uris[] = {
         { .uri = "/",               .method = HTTP_GET,  .handler = page_get },
@@ -419,14 +477,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(url, sizeof url, "http://" IPSTR "/?t=%s", IP2STR(&e->ip_info.ip), s_token);
         net_info_t ni;
         netcfg_get(&ni);
-        wifi_config_t c;
-        nvs_handle_t h;
-        if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && nvs_open("net", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_str(h, "ssid", (char *)c.sta.ssid);     /* it worked: remember it */
-            nvs_set_str(h, "pass", (char *)c.sta.password);
-            nvs_commit(h);
-            nvs_close(h);
-        }
+        save_wifi();                                /* it worked: remember it */
         settings_t s = settings_get();
         if (!s.onboarded) { s.onboarded = true; settings_put(&s); }
         set_state(NET_READY, url);
@@ -543,8 +594,8 @@ esp_err_t netcfg_start(bool setup)
     bool have = saved_wifi(ssid, pass);
     if (have) {
         wifi_config_t c = { 0 };
-        strlcpy((char *)c.sta.ssid, ssid, sizeof c.sta.ssid);
-        strlcpy((char *)c.sta.password, pass, sizeof c.sta.password);
+        memcpy(c.sta.ssid, ssid, strnlen(ssid, sizeof c.sta.ssid));      /* need not end in a NUL */
+        memcpy(c.sta.password, pass, strnlen(pass, sizeof c.sta.password));
         esp_wifi_set_config(WIFI_IF_STA, &c);
     }
     portENTER_CRITICAL(&s_lock);
@@ -596,3 +647,72 @@ void netcfg_stop(void)
 }
 
 bool netcfg_started(void) { return s_inited; }
+
+/* ------------------------------------------------------------- self-test ----
+ * For the console (`wifi selftest`) and knob-flash's tests: the setup page's own requests, sent
+ * by the knob to itself (127.0.0.1, with the token), so its handlers run on the web server's
+ * PSRAM stack and their NVS reads and writes go through flash_safe_run(). A handler that
+ * touched flash itself would restart the knob here, where the tests see it. */
+static esp_err_t selftest_req(const char *path, const char *body, const char *token, int *status)
+{
+    char url[48];
+    snprintf(url, sizeof url, "http://127.0.0.1%s", path);
+    esp_http_client_config_t cfg = { .url = url, .timeout_ms = 5000,
+                                     .method = body ? HTTP_METHOD_POST : HTTP_METHOD_GET };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) return ESP_ERR_NO_MEM;
+    esp_http_client_set_header(c, "X-Token", token);
+    if (body) {
+        esp_http_client_set_header(c, "Content-Type", "application/json");
+        esp_http_client_set_post_field(c, body, (int)strlen(body));
+    }
+    esp_err_t e = esp_http_client_perform(c);
+    *status = esp_http_client_get_status_code(c);
+    esp_http_client_cleanup(c);
+    return e;
+}
+
+static const char *stack_where(const char *task, unsigned *left)
+{
+    TaskHandle_t t = xTaskGetHandle(task);
+    if (!t) return "none";
+    *left = (unsigned)uxTaskGetStackHighWaterMark(t);
+    return esp_ptr_external_ram(pxTaskGetStackStart(t)) ? "psram" : "internal";
+}
+
+const char *netcfg_selftest(void)
+{
+    char token[sizeof s_token];
+    if (!s_mux) return "the setup page is not running: wifi setup (or on) first";
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    bool up = s_http != NULL;
+    memcpy(token, s_token, sizeof token);
+    xSemaphoreGive(s_mux);
+    if (!up) return "the setup page is not running: wifi setup (or on) first";
+
+    flash_safe_stats_t before = flash_safe_stats();
+    static const struct { const char *path, *body; } reqs[] = {
+        { "/api/info", NULL },              /* reads the saved network from NVS */
+        { "/api/settings", "{}" },          /* writes the settings, unchanged */
+        { "/api/status", NULL },
+    };
+    for (size_t i = 0; i < sizeof reqs / sizeof reqs[0]; i++) {
+        int status = 0;
+        esp_err_t e = selftest_req(reqs[i].path, reqs[i].body, token, &status);
+        printf("  %-4s %-14s %s, HTTP %d\n", reqs[i].body ? "POST" : "GET", reqs[i].path, esp_err_to_name(e), status);
+        if (e != ESP_OK || status != 200) return "a setup page request failed";
+    }
+    flash_safe_stats_t after = flash_safe_stats();
+
+    unsigned http_left = 0, dns_left = 0;
+    const char *http_at = stack_where("httpd", &http_left);
+    const char *dns_at = stack_where("dns_server", &dns_left);
+    unsigned handed = after.handed_off - before.handed_off;
+    printf("selftest httpd=%s left=%u dns=%s left=%u handed_off=%u failed=%u helper_left=%u internal_free=%u\n",
+           http_at, http_left, dns_at, dns_left, handed, after.failed - before.failed, after.min_free,
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    if (after.failed != before.failed) return "flash work could not be handed off (no internal RAM)";
+    /* on a PSRAM stack the info and settings requests each hand their NVS work off */
+    if (!strcmp(http_at, "psram") && handed < 2) return "the handlers' flash work was not handed off";
+    return NULL;
+}

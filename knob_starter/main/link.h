@@ -46,6 +46,6 @@ void      link_forget(void);                   /* trust no proxy: the next one i
 bool      link_paired(void);                   /* a proxy is trusted, or the list was set */
 bool      link_pinned(void);                   /* the list was set: no proxy is added by itself */
 const char *link_trust_add(const char *addr);  /* "AA:BB:CC:DD:EE:FF"; NULL, or why not */
-bool      link_trust_remove(const char *addr);
+const char *link_trust_remove(const char *addr);   /* NULL, or why not */
 int       link_trusted(char out[][18], int max);   /* the trusted addresses */
 void      link_address(char out[18]);          /* "AA:BB:CC:DD:EE:FF", for the proxy YAML */

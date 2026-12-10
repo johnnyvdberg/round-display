@@ -15,6 +15,10 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "esp_netif.h"
 
 #include "lwip/err.h"
@@ -25,6 +29,7 @@
 
 #define DNS_PORT (53)
 #define DNS_MAX_LEN (256)
+#define DNS_STACK (4096)
 
 #define OPCODE_MASK (0x7800)
 #define QR_FLAG (1 << 7)
@@ -66,6 +71,7 @@ struct dns_server_handle {
     volatile bool started;
     volatile bool done;                 /* the task has closed its socket and is exiting */
     TaskHandle_t task;
+    bool psram_stack;                   /* knob_starter: created with its stack in PSRAM */
     int num_of_entries;
     dns_entry_pair_t entry[];
 };
@@ -282,8 +288,10 @@ void dns_server_task(void *pvParameters)
         }
         if (handle->started) vTaskDelay(pdMS_TO_TICKS(1000));   /* bind or receive failed: retry */
     }
+    bool psram = handle->psram_stack;           /* read first: stop_dns_server frees handle once done */
     handle->done = true;
-    vTaskDelete(NULL);
+    if (psram) vTaskDeleteWithCaps(NULL);       /* frees the PSRAM stack */
+    else vTaskDelete(NULL);
 }
 
 dns_server_handle_t start_dns_server(dns_server_config_t *config)
@@ -295,7 +303,15 @@ dns_server_handle_t start_dns_server(dns_server_config_t *config)
     handle->num_of_entries = config->num_of_entries;
     memcpy(handle->entry, config->item, config->num_of_entries * sizeof(dns_entry_pair_t));
 
-    if (xTaskCreate(dns_server_task, "dns_server", 4096, handle, 5, &handle->task) != pdPASS) {
+    /* knob_starter: the stack in PSRAM when there is some, 4 KB less internal RAM while the
+     * setup page is open. The task only answers DNS queries: it never touches flash, which a
+     * PSRAM stack must not (main/flash_safe.h). */
+    handle->psram_stack = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) >= DNS_STACK + 4096;
+    BaseType_t ok = handle->psram_stack
+        ? xTaskCreatePinnedToCoreWithCaps(dns_server_task, "dns_server", DNS_STACK, handle, 5, &handle->task,
+                                          tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+        : xTaskCreate(dns_server_task, "dns_server", DNS_STACK, handle, 5, &handle->task);
+    if (ok != pdPASS) {
         free(handle);
         return NULL;
     }

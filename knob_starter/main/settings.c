@@ -7,6 +7,7 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "board_config.h"
+#include "flash_safe.h"
 
 static settings_t s_set = { .name = "Knob", .haptics = true, .sleep_s = BOARD_DISPLAY_SLEEP_S };
 static uint32_t s_changes;
@@ -51,9 +52,12 @@ settings_t settings_get(void)
     return s;
 }
 
-void settings_put(const settings_t *in)
+typedef struct { const settings_t *in; bool ok; } put_job_t;
+
+static void put_job(void *arg)                 /* touches flash: via flash_safe_run() */
 {
-    settings_t s = *in;
+    put_job_t *j = arg;
+    settings_t s = *j->in;
     s.name[sizeof s.name - 1] = 0;
     if (!s.name[0]) strcpy(s.name, "Knob");
     xSemaphoreTake(s_mux, portMAX_DELAY);
@@ -63,25 +67,31 @@ void settings_put(const settings_t *in)
     if (s.deep_h != s_set.deep_h) s_changes |= SET_CHG_DEEP;
     s_set = s;
     nvs_handle_t h;
-    if (nvs_open("knob", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_str(h, "name", s.name);
-        nvs_set_u8(h, "haptics", s.haptics);
-        nvs_set_u16(h, "sleep_s", s.sleep_s);
-        nvs_set_u8(h, "onboarded", s.onboarded);
-        nvs_set_u8(h, "deep_h", s.deep_h);
-        nvs_set_u8(h, "home_set", s.home_set);
-        nvs_set_i32(h, "home_lat", s.home_lat);
-        nvs_set_i32(h, "home_lon", s.home_lon);
+    esp_err_t e = nvs_open("knob", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_str(h, "name", s.name);
+        if (e == ESP_OK) e = nvs_set_u8(h, "haptics", s.haptics);
+        if (e == ESP_OK) e = nvs_set_u16(h, "sleep_s", s.sleep_s);
+        if (e == ESP_OK) e = nvs_set_u8(h, "onboarded", s.onboarded);
+        if (e == ESP_OK) e = nvs_set_u8(h, "deep_h", s.deep_h);
+        if (e == ESP_OK) e = nvs_set_u8(h, "home_set", s.home_set);
+        if (e == ESP_OK) e = nvs_set_i32(h, "home_lat", s.home_lat);
+        if (e == ESP_OK) e = nvs_set_i32(h, "home_lon", s.home_lon);
         s.radar_centre[sizeof s.radar_centre - 1] = 0;
-        nvs_set_str(h, "rad_ctr", s.radar_centre);
-        if (s.ha_home) {
-            nvs_set_i32(h, "ha_lat", s.ha_lat);
-            nvs_set_i32(h, "ha_lon", s.ha_lon);
-        }
-        nvs_commit(h);
+        if (e == ESP_OK) e = nvs_set_str(h, "rad_ctr", s.radar_centre);
+        if (e == ESP_OK && s.ha_home) e = nvs_set_i32(h, "ha_lat", s.ha_lat);
+        if (e == ESP_OK && s.ha_home) e = nvs_set_i32(h, "ha_lon", s.ha_lon);
+        if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }
     xSemaphoreGive(s_mux);
+    j->ok = e == ESP_OK;
+}
+
+bool settings_put(const settings_t *in)
+{
+    put_job_t j = { .in = in, .ok = false };
+    return flash_safe_run(put_job, &j) && j.ok;
 }
 
 void settings_request(uint32_t req)
