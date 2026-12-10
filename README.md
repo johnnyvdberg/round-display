@@ -146,9 +146,10 @@ nor count down from guessed currents. It runs a small Kalman filter over a model
 - **See it working:** the console's `info` shows the estimate ± its uncertainty, the learned currents
   and resistance, and how far the last reading was from the model.
 - **Tested against a simulated cell** (`make -C tests/host sim`): other capacity, currents, resistance
-  and curve than assumed, surface charge, ADC noise and glitches. Across 15 cell/usage combinations the
-  shown % stays within 5 % of the truth (rms 0.5–2.4 %), where the previous method was off by up to
-  9 % and moved up and down hundreds of times.
+  and curve than assumed, surface charge, ADC noise and glitches, starting on battery, on USB or on a
+  wall charger. Across 21 cell/usage combinations the shown % stays within 6 % of the truth (rms
+  0.5–2.7 %) and never goes up on battery, where the previous method was off by 6–9 % (up to 31 %
+  after starting on USB) and moved up and down hundreds of times.
 
 **It learns your cell from an SD card** (`BOARD_BATT_LEARN 1`, the default). Insert a FAT32 microSD card:
 - Every discharge (unplug → plug in, or empty) is logged once a minute to `/battlog/sNNNN.csv`; `sessions.csv` lists them.

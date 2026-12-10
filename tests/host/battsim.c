@@ -125,7 +125,8 @@ typedef struct {
     const char *name;
     double cap, i_on, i_off, top, wiggle;    /* the cell */
     double start_z;
-    bool start_charged;                      /* starts plugged in, charging to full */
+    bool start_charged;                      /* starts plugged into USB, charging */
+    double unplug_h;                         /* ... unplugged then, -1: 10 min after full */
     double hours;
     int  pattern;                            /* 0: screen on the first 30 min, then a day's use */
     double wall_at_h, wall_for_h;            /* a charger without USB data, -1: none */
@@ -160,6 +161,7 @@ static void run(const scenario_t *s, result_t *r_old, result_t *r_new, bool verb
     for (; t < end; t += 1) {
         bool on = screen_at(s->pattern, t - unplug_t);
         if (c.plugged && c.charged && usb && plug_until < 0) plug_until = t + 600;   /* 10 min more */
+        if (usb && s->unplug_h >= 0 && plug_until < 0) plug_until = s->unplug_h * 3600;
         if (plug_until > 0 && t >= plug_until) { c.plugged = usb = false; plug_until = -1; unplug_t = settle_t = t; }
         if (s->wall_at_h >= 0 && fabs(t - s->wall_at_h * 3600) < 0.5) { c.plugged = true; c.charged = false; c.cv_t = -1; }
         if (s->wall_at_h >= 0 && fabs(t - (s->wall_at_h + s->wall_for_h) * 3600) < 0.5) { c.plugged = false; settle_t = t; }
@@ -186,7 +188,7 @@ static void run(const scenario_t *s, result_t *r_old, result_t *r_new, bool verb
         if (prev_new >= 0 && g.shown > prev_new && t - settle_t > SETTLE_GRACE_S) r_new->rises++;
         if (prev_old >= 0 && shown_old > prev_old && t - settle_t > SETTLE_GRACE_S) r_old->rises++;
         prev_new = g.shown; prev_old = shown_old;
-        if (fabs(t - unplug_t - 1800) < 0.5) {
+        if (fabs(t - settle_t - 1800) < 0.5) {
             r_old->shown30 = shown_old; r_new->shown30 = g.shown;
             r_old->true30 = r_new->true30 = (int)lround(truth);
         }
@@ -216,12 +218,15 @@ int main(int argc, char **argv)
 
     const scenario_t sc[] = {
         /* worn cell (720 mAh) drawing less than the guess, resting 30 mV under the curve */
-        { "full charge, 30 min screen on, then a day's use", 720, 65, 9, -30, 8, 0.30, true, 60, 0, -1, 0 },
-        { "start at 60 % (reboot)",                           720, 65, 9, -30, 8, 0.60, false, 60, 1, -1, 0 },
-        { "wall charger (no USB data) at 4 h for 1 h",        720, 65, 9, -30, 8, 0.70, false, 60, 1, 4, 1 },
+        { "full charge, 30 min screen on, then a day's use", 720, 65, 9, -30, 8, 0.30, true, -1, 60, 0, -1, 0 },
+        { "start at 60 % (reboot)",                           720, 65, 9, -30, 8, 0.60, false, -1, 60, 1, -1, 0 },
+        { "wall charger (no USB data) at 4 h for 1 h",        720, 65, 9, -30, 8, 0.70, false, -1, 60, 1, 4, 1 },
         /* new cell drawing more than the guess, resting above the curve */
-        { "heavy use, new cell above the curve",              800, 130, 30, 15, -10, 0.30, true, 60, 3, -1, 0 },
-        { "light use, start at 85 %",                         800, 70, 6, 0, 12, 0.85, false, 120, 2, -1, 0 },
+        { "heavy use, new cell above the curve",              800, 130, 30, 15, -10, 0.30, true, -1, 60, 3, -1, 0 },
+        /* starting on a charger: on USB, unplugged half way; on a wall charger, nearly full */
+        { "boots on USB at 30 %, unplugged at 50 min",        720, 65, 9, -30, 8, 0.30, true, 0.83, 60, 1, -1, 0 },
+        { "boots on a wall charger at 80 %, off after 40 min", 720, 65, 9, -30, 8, 0.80, false, -1, 60, 1, 0, 0.67 },
+        { "light use, start at 85 %",                         800, 70, 6, 0, 12, 0.85, false, -1, 120, 2, -1, 0 },
     };
     /* the cell's resistance and relaxation, which the firmware only guesses (150 mOhm, 80 / 90 s) */
     const struct { double r0, r1, tau; } res[] = { { 0.180, 0.080, 90 }, { 0.250, 0.120, 40 }, { 0.120, 0.050, 200 } };

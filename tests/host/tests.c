@@ -464,6 +464,12 @@ static void test_haptics(void)
     CHECK(felt() == PLAT_NAV);
     fake_finger = false;
 
+    /* a long press where no menu opens: nothing felt */
+    fake_view = UI_VIEW_MENU;
+    app_on_menu();
+    CHECK(felt() == -1);
+    tick(10);
+
     /* the speaker (20 %): ticks get lighter with speed, 50 % is a landmark */
     fake_view = UI_VIEW_HOME;
     app_on_menu_pick(6);
@@ -521,6 +527,10 @@ static void test_haptics(void)
     CHECK(felt() == PLAT_TICK);
     app_knob(-1, 200);                       /* 17.0 */
     CHECK(felt() == PLAT_MARK);
+    for (int i = 0; i < 25; i++) app_knob(1, 200);   /* 29.5 */
+    felt();
+    app_knob(1, 200);                        /* 30.0, the top: the end-stop's, not a landmark */
+    CHECK(felt() == PLAT_TICK);
 
     /* one room only: nothing to turn through, a soft bump and no end-stop */
     fake_view = UI_VIEW_HOME;

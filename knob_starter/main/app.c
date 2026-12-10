@@ -105,6 +105,7 @@ static bool crosses_mark(const target_t *t, int from_idx, int to_idx)
 {
     int a = target_value(t, from_idx), b = target_value(t, to_idx);
     if (t->max <= t->min || target_steps(t) < 4) return false;   /* every step is a landmark */
+    if (to_idx <= 0 || to_idx >= target_steps(t)) return false;  /* the ends have the end-stop */
     if (t->dom == DOM_CLIMATE)
         return t->step < 10 && (a < b ? floor_div(b, 10) > floor_div(a, 10)
                                       : floor_div(-a, 10) < floor_div(-b, 10));
@@ -600,7 +601,14 @@ void app_knob(int delta, uint32_t dt_ms)
 /* ------------------------------------------------------ ui callbacks ---- */
 void app_on_tap(void) { req_post(REQ_TAP); }
 void app_on_ring(int k) { req_post(REQ_RING + k); }
-void app_on_menu(void) { plat_haptic(PLAT_MENU); req_post(REQ_MENU); }   /* felt at the long press */
+static bool menu_view(ui_view_t v) { return v == UI_VIEW_HOME || v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY; }
+
+/* felt at the long press, not when the app task gets to it; only where a menu opens */
+void app_on_menu(void)
+{
+    if (menu_view(app_view())) plat_haptic(PLAT_MENU);
+    req_post(REQ_MENU);
+}
 void app_on_menu_pick(int id) { req_post(id); }
 void app_go_home(void) { req_post(REQ_HOME); }
 void app_on_menu_hover(int id) { (void)id; plat_haptic(PLAT_NAV); }
@@ -688,7 +696,7 @@ static void demo_follow(uint32_t now)
 static void handle_request(int req)
 {
     ui_view_t v = app_view();
-    if (req == REQ_MENU) { if (v == UI_VIEW_HOME || v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY) open_menu(); return; }
+    if (req == REQ_MENU) { if (menu_view(v)) open_menu(); return; }
     if (req == REQ_HOME) {
         if (v == UI_VIEW_OTHER) return;               /* a full screen: ui_close_screens() */
         if (v == UI_VIEW_MENU && plat_lock()) { ui_menu_cancel(); plat_unlock(); }
