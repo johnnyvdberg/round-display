@@ -24,8 +24,8 @@ static const char *TAG = "radar_net";
 #define STACK      (10 * 1024)        /* TLS: in PSRAM, the task never writes flash */
 
 static const struct { const char *name, *fmt; } FEEDS[] = {
-    { "airplanes.live", "https://api.airplanes.live/v2/point/%.4f/%.4f/%d" },
-    { "adsb.lol", "https://api.adsb.lol/v2/point/%.4f/%.4f/%d" },
+    { "adsb.lol", "https://api.adsb.lol/v2/point/%.4f/%.4f/%d" },              /* first: no key */
+    { "airplanes.live", "https://api.airplanes.live/v2/point/%.4f/%.4f/%d" },  /* asks for a key now */
 };
 #define N_FEEDS (int)(sizeof FEEDS / sizeof FEEDS[0])
 

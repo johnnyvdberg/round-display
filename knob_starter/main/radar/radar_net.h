@@ -1,5 +1,5 @@
 /* radar_net.h — the radar's own Wi-Fi (the saved home network, station only) and its polls of a
- * public ADS-B feed: airplanes.live, or adsb.lol when that fails. One task, its stack in PSRAM,
+ * public ADS-B feed: adsb.lol, or airplanes.live when that fails. One task, its stack in PSRAM,
  * asks every RADAR_POLL_MS over one kept-alive HTTPS connection; nothing runs in the background
  * outside the radar, and nothing at all while the screen is off (radar_net_pause). */
 #pragma once
@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RADAR_POLL_MS   3000      /* airplanes.live asks for at most one a second */
+#define RADAR_POLL_MS   3000      /* the feeds ask for at most one a second */
 #define RADAR_BODY_MAX  (1536 * 1024)
 
 typedef struct {

@@ -23,7 +23,7 @@ CFLAGS=(
 )
 
 RADAR=../knob_starter/main/radar
-SRCS=(port.c radar_web.c libc/libc.c libc/libm.c
+SRCS=(port.c radar_web.c radar_sim.c libc/libc.c libc/libm.c
       $RADAR/radar_ui.c $RADAR/radar_model.c $RADAR/radar_map.c $RADAR/radar_gfx.c $RADAR/radar_json.c
       ../knob_starter/main/ui.c ../knob_starter/main/app.c ../knob_starter/main/group.c ../knob_starter/main/lines.c ../knob_starter/main/targets.c)
 for f in ../knob_starter/main/fonts/*.c; do SRCS+=("$f"); done

@@ -223,9 +223,9 @@ Assistant (the radar doesn't use it), no Home Assistant screens. Its map, aircra
 allocated in PSRAM when it opens and are gone when it exits; it fetches nothing in the background,
 and nothing at all while the screen is off. A crash in the radar boots back into normal mode.
 
-Try it without a knob in the web preview (`preview/`): **Radar** opens the same screen on real
-traffic, through `preview/serve.py` (the feeds can't be read by a page directly) or with an
-airplanes.live API key.
+Try it without a knob in the web preview (`preview/`): **Radar** opens the same screen. Its
+**Traffic** select picks simulated traffic (the default), adsb.lol (through `preview/serve.py`: a
+page can't read the feed directly) or airplanes.live (with an API key).
 
 - **Scope:** centred on home or an airport, north up, at true range and bearing from the centre
   (azimuthal equidistant). Water is tinted, with the coast drawn along it; range rings and a
@@ -268,9 +268,9 @@ airplanes.live API key.
   runway stays in use for 10 minutes after its last one.
 - **Home:** Home Assistant's `zone.home`, which the blueprint sends with each sync (`H <lat>
   <lon>`; older knobs skip the line). The setup page (*Radar*) can set another place instead.
-- **Data:** traffic from [airplanes.live](https://airplanes.live/) (`/v2/point`, every 3 s, out
-  to a little past the edge), or [adsb.lol](https://adsb.lol/) when that fails twice; both public,
-  no key. The radar joins the saved Wi-Fi network itself (set it up on the setup screen first).
+- **Data:** traffic from [adsb.lol](https://adsb.lol/) (`/v2/point`, every 3 s, out to a little
+  past the edge, public, no key), or [airplanes.live](https://airplanes.live/) when that fails
+  twice (it now asks for an API key, which the knob doesn't have). The radar joins the saved Wi-Fi network itself (set it up on the setup screen first).
 - **Memory:** in PSRAM: the background picture (360 x 360 RGB565, 253 KB), up to 600 aircraft with
   their paths (~330 KB), the answer (up to 1.5 MB, usually 100-400 KB), the 144 pre-rotated
   symbols, the airport, runway and centre tables, the fetch task's stack and mbedTLS's buffers

@@ -16,7 +16,7 @@
  * screen in ui.c can be tried.
  *
  * The radar (Radar in the hold menu) runs the firmware's radar code on real ADS-B traffic that
- * the page fetches (radar_web.c). On the knob it is a mode booted into and left by restarting;
+ * the page fetches, or on made-up traffic (radar_web.c, radar_sim.c). On the knob it is a mode booted into and left by restarting;
  * here the page starts a new instance both ways: restart_wanted() says when, init_radar() starts
  * one in the radar, with radar_map.bin copied into map_buffer() first. Then feed_area() says what
  * to ask for, and each answer goes into feed_buffer() and feed_body(), or feed_failed().
@@ -518,11 +518,11 @@ static uint8_t *s_map;
 
 EXPORT(restart_wanted) int restart_wanted(void) { return s_restart; }
 EXPORT(map_buffer) uint8_t *map_buffer(uint32_t size) { return s_map = malloc(size); }
-EXPORT(init_radar) int init_radar(uint32_t now_ms, uint32_t map_size)
+EXPORT(init_radar) int init_radar(uint32_t now_ms, uint32_t map_size, int simulated)
 {
     display_setup(now_ms);
     s_radar = true;
-    return radar_web_start(s_map, map_size);
+    return radar_web_start(s_map, map_size, simulated != 0, s_tick_ms);
 }
 
 /* the feed, fetched by the page: where to ask (lat, lon, radius NM), the answer, or why not */
@@ -571,6 +571,7 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     s_cyc_n = 0;
     if (s_radar) {
         s_tick_ms += dt;
+        radar_web_frame(s_tick_ms);
         if (radar_web_exit()) s_restart = 2;
         lv_timer_handler();
         return s_cyc_n;

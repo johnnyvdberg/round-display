@@ -21,17 +21,22 @@ build (the wasm and the radar map are inlined).
   next to Settings).
 - **Wi-Fi setup:** the first-boot QR screens. *Phone: save Wi-Fi* does what the setup page does.
 - **Radar:** *Radar* in the hold menu (or the **Radar** button) opens the firmware's radar screen
-  (`radar_web.c` does `radar.c`'s part) with the real `radar_map.bin` and real ADS-B traffic around
-  Abbenbroek, asked for every 3 s for the area on the scope, like the knob. Turn to zoom, tap an
+  (`radar_web.c` does `radar.c`'s part) with the real `radar_map.bin`, around Abbenbroek. Turn to zoom, tap an
   aircraft or an airport's name, tap the card for more, hold for the layers, **Show** (centre on an
   airport) and **Exit**. As the knob restarts into the radar and out of it, the page starts a new
   instance both ways, and loads the map only then.
 
-  The public feeds (adsb.lol, adsb.fi) send no CORS headers, so a page can't read them itself. Either
-  run `./serve.py` and open http://127.0.0.1:8000/ (it serves `web/` and relays the feed from
-  `/feed`), or enter an airplanes.live API key under the knob (airplanes.live answers pages, but
-  asks for a key now; the key stays in the browser's local storage). Opened from disk with neither,
-  the radar says it has no traffic, and why.
+  The **Traffic** select under the knob picks where the aircraft come from (changing it opens the
+  radar again):
+  - **Simulated** (the default; `radar_sim.c`): around whatever the scope is centred on, arrivals on
+    a 3 degree final and departures on the runway most into a south-westerly wind at each large or
+    medium airport, so the runways in use show; airliners and heavies at cruise, light aircraft and
+    helicopters low down.
+  - **adsb.lol**: real traffic, asked for every 3 s for the area on the scope, like the knob. adsb.lol
+    sends no CORS headers, so a page can't read it itself: run `./serve.py` and open
+    http://127.0.0.1:8000/ (it serves `web/` and relays the feed from `/feed`).
+  - **airplanes.live**: real traffic straight from the page, with your API key (entered next to the
+    select, kept in the browser's local storage).
 - **Redrawn areas** flash pink: what LVGL invalidated and the device would send over QSPI.
 
 ## Same rendering as the device

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Serves the web preview on http://127.0.0.1:8000/ with real ADS-B traffic for its radar.
 
-The public ADS-B feeds the knob reads (adsb.lol, adsb.fi) send no CORS headers, so a page can't
-read them itself; this relays them from the same origin as the page: GET /feed?lat=..&lon=..&r=..
-(r in NM, at most 250) answers with the first feed that works, its name in X-Feed.
+adsb.lol, the feed the knob reads first, sends no CORS headers, so a page can't read it itself;
+this relays it from the same origin as the page: GET /feed?lat=..&lon=..&r=.. (r in NM, at most
+250). The page's Traffic select picks it ("adsb.lol"); airplanes.live, the other, answers a page
+directly with an API key, and "Simulated" needs nothing.
 
     ./serve.py                 # preview/web after ./build.sh (knob.wasm, radar_map.bin)
     ./serve.py --dir DIR       # a folder with knob-preview.html (the one-file page) in it
     ./serve.py --port 8080
-    AIRPLANES_LIVE_KEY=... ./serve.py   # airplanes.live too, last (it asks for a key now)
 
 Only numbers from the request go into the feed URLs, and it listens on 127.0.0.1 unless --bind says
 otherwise.
@@ -23,31 +23,19 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FEEDS = [
-    ("adsb.lol", "https://api.adsb.lol/v2/point/{lat:.4f}/{lon:.4f}/{r}"),
-    ("adsb.fi", "https://opendata.adsb.fi/api/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/{r}"),
-    ("airplanes.live", "https://api.airplanes.live/v2/point/{lat:.4f}/{lon:.4f}/{r}"),
-]
-KEY = os.environ.get("AIRPLANES_LIVE_KEY", "")
+FEED = "https://api.adsb.lol/v2/point/{lat:.4f}/{lon:.4f}/{r}"
 
 
 def fetch(lat, lon, r):
-    """(name, body) from the first feed that answers, else (None, why)"""
-    why = []
-    for name, fmt in FEEDS:
-        if name == "airplanes.live" and not KEY:
-            continue
-        req = urllib.request.Request(fmt.format(lat=lat, lon=lon, r=r), headers={"User-Agent": "knob-radar-preview/1.0"})
-        if name == "airplanes.live":
-            req.add_header("X-API-Key", KEY)
-        try:
-            with urllib.request.urlopen(req, timeout=8) as res:
-                return name, res.read()
-        except urllib.error.HTTPError as e:
-            why.append(f"{name}: HTTP {e.code}")
-        except Exception as e:  # timeouts, DNS, TLS
-            why.append(f"{name}: {type(e).__name__}")
-    return None, ", ".join(why) or "no feed"
+    """(True, body), else (False, why)"""
+    req = urllib.request.Request(FEED.format(lat=lat, lon=lon, r=r), headers={"User-Agent": "knob-radar-preview/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as res:
+            return True, res.read()
+    except urllib.error.HTTPError as e:
+        return False, f"adsb.lol: HTTP {e.code}"
+    except Exception as e:  # timeouts, DNS, TLS
+        return False, f"adsb.lol: {type(e).__name__}"
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -63,8 +51,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except (KeyError, ValueError, IndexError):
             self.send_error(400, "feed?lat=..&lon=..&r=..")
             return
-        name, body = fetch(lat, lon, r)
-        if not name:
+        ok, body = fetch(lat, lon, r)
+        if not ok:
             self.send_response(502)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
@@ -74,7 +62,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Feed", name)
         self.end_headers()
         self.wfile.write(body)
 
@@ -94,7 +81,7 @@ def main():
         sys.exit(f"nothing to serve in {a.dir}: run ./build.sh first, or --dir where knob-preview.html is")
     srv = http.server.ThreadingHTTPServer((a.bind, a.port), functools.partial(Handler, directory=a.dir))
     path = "" if page == "index.html" else page
-    print(f"web preview on http://{a.bind}:{a.port}/{path}  (radar traffic: /feed, from {', '.join(n for n, _ in FEEDS if n != 'airplanes.live' or KEY)})")
+    print(f"web preview on http://{a.bind}:{a.port}/{path}  (radar traffic from adsb.lol: /feed)")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

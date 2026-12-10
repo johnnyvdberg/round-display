@@ -1,7 +1,8 @@
 /*
  * radar_web.c — the radar (knob_starter/main/radar) in the web preview: the firmware's own
  * radar_ui.c, radar_model.c, radar_map.c and radar_json.c with the real radar_map.bin, fed with
- * real ADS-B traffic that the page fetches (web/index.html; the feed answers the knob reads).
+ * real ADS-B traffic that the page fetches (web/index.html; the feed answers the knob reads), or
+ * with made-up traffic (radar_sim.c), as the page's Traffic select says.
  *
  * This is radar.c's part: the loading screen, the map, the model around home; then each answer
  * the page hands over goes through rj_parse into the model, the nearest RM_MAX kept, as body_cb
@@ -20,7 +21,9 @@
 #include "radar/radar_map.h"
 #include "radar/radar_mem.h"
 #include "radar/radar_model.h"
+#include "radar/radar_net.h"
 #include "radar/radar_ui.h"
+#include "radar_sim.h"
 
 #define START_ZOOM   12               /* radar.c */
 #define BATCH        1200             /* radar.c: read from one answer, before the nearest are kept */
@@ -33,20 +36,23 @@ static int s_nb;
 static double s_lat, s_lon;          /* home */
 static double s_clat, s_clon;        /* the centre: home, or an airport */
 static float s_range = 20;
-static bool s_exit, s_ok;
+static bool s_exit, s_ok, s_sim;
+static uint32_t s_next_poll;          /* simulated: the next "answer" */
 
 static void exit_cb(void) { s_exit = true; }
-static void zoomed_cb(float range) { s_range = range; }
+static void zoomed_cb(float range) { s_range = range; if (s_sim) sim_range(range); }
 static void centred_cb(int k)
 {
     s_clat = k > 0 ? s_map.centre[k].lat / 1e6 : s_lat;
     s_clon = k > 0 ? s_map.centre[k].lon / 1e6 : s_lon;
     rm_centre(&s_m, &s_map, s_clat, s_clon);
+    if (s_sim) sim_recentre();
 }
 static const radar_ui_cb_t s_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb };
 
-bool radar_web_start(const uint8_t *map, size_t size)
+bool radar_web_start(const uint8_t *map, size_t size, bool simulated, uint32_t now_ms)
 {
+    s_sim = simulated;
     radar_ui_loading(&s_cb);
     radar_ui_row(RADAR_ROW_MAP, RADAR_BUSY, "loading");
     bool ok = map && rmap_load(&s_map, map, size);
@@ -59,10 +65,25 @@ bool radar_web_start(const uint8_t *map, size_t size)
     char row[32];
     snprintf(row, sizeof row, "%d airports", ok ? s_map.n_apt : 0);
     radar_ui_row(RADAR_ROW_MAP, ok ? RADAR_OK : RADAR_FAILED, ok ? row : "no map");
-    radar_ui_row(RADAR_ROW_WIFI, ok ? RADAR_OK : RADAR_WAIT, "this browser");
-    radar_ui_row(RADAR_ROW_TRAFFIC, ok ? RADAR_BUSY : RADAR_WAIT, "asking");
+    radar_ui_row(RADAR_ROW_WIFI, ok ? RADAR_OK : RADAR_WAIT, simulated ? "not needed" : "this browser");
+    radar_ui_row(RADAR_ROW_TRAFFIC, ok ? RADAR_BUSY : RADAR_WAIT, simulated ? "simulating" : "asking");
     if (ok) s_range = radar_ui_range();
+    if (ok && simulated) {
+        sim_start(&s_m, &s_map, s_range, now_ms);
+        s_next_poll = now_ms + 1200;                  /* the loading screen for a moment, as on the knob */
+    }
     return s_ok = ok;
+}
+
+/* simulated: an "answer" every RADAR_POLL_MS */
+void radar_web_frame(uint32_t now_ms)
+{
+    if (!s_ok || !s_sim || (int32_t)(now_ms - s_next_poll) < 0) return;
+    s_next_poll = now_ms + RADAR_POLL_MS;
+    char row[32];
+    snprintf(row, sizeof row, "%d simulated", sim_poll(now_ms));
+    radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_OK, row);
+    radar_ui_polled(true, NULL);
 }
 
 void radar_web_area(double *lat, double *lon, int *radius_nm)
