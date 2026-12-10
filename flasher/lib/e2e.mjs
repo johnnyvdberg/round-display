@@ -162,6 +162,22 @@ export const TESTS = [
     },
   },
   {
+    /* The panel once came back from a restart out of light sleep in its power-on state (white
+     * noise on screen). The firmware reads it back and sends the init table again. */
+    name: 'panel repairs itself on wake after losing its settings',
+    run: async (k) => {
+      const heals = (t) => Number((/re-initialised (\d+) times/.exec(t) || [])[1]);
+      const good = (t) => /0A RDDPM power mode\s+8C/.test(t) && /0E RDDSM signal mode\s+80/.test(t);
+      const n0 = heals(await k('lcd regs', { allowFail: true }) || '');
+      if (Number.isNaN(n0)) throw new Skip('firmware has no lcd command');
+      await k('sleep');
+      await k('lcd swreset');
+      await k('wake');
+      const t = await k('lcd regs');
+      check(heals(t) === n0 + 1 && good(t), `not repaired on wake:\n${t}`);
+    },
+  },
+  {
     name: 'haptics play',
     run: async (k) => {
       const r = await k('haptic 1', { allowFail: true });

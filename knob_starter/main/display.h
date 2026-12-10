@@ -21,6 +21,13 @@ void      display_dim(bool dim, uint8_t duty);
 void      display_sleep(void);
 void      display_wake(void);
 bool      display_is_asleep(void);
+/* Read n bytes of panel register cmd (e.g. 0x0A power mode, 0x0C pixel format). Diagnostics. */
+esp_err_t display_panel_reinit(bool hw);  /* hw: reset pin pulse first; then init table */
+/* Times the panel was found in its power-on state and re-initialised; boot_colmod gets the
+ * pixel format register as read right after start-up. */
+void      display_panel_swreset(void);     /* test: panel back to power-on defaults */
+uint32_t  display_panel_heals(uint8_t boot_colmod[2]);
+esp_err_t display_read_reg(uint8_t cmd, uint8_t *out, size_t n);
 
 /* Running totals since boot: refresh cycles flushed, pixels sent, TE sync active. */
 void      display_stats(uint32_t *frames, uint32_t *pixels, bool *te_synced);

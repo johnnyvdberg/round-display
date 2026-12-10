@@ -26,6 +26,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"
+#include "esp_sleep.h"
 #include "esp_app_desc.h"
 #include "lwip/tcpip.h"
 #include "lwip/priv/tcp_priv.h"
@@ -284,6 +285,56 @@ static const char *cmd_sleep(int argc, char **argv)
 {
     if (!display_is_asleep() && s_hooks && s_hooks->sleep) s_hooks->sleep();
     return NULL;
+}
+
+/* ---------------------------------------------------------------- lcd ---- */
+/* regs: the panel's read-back registers. After init: 0x0A has sleep out + display on
+ * (0x9C-ish), 0x0C pixel format 0x55 (RGB565); power-on defaults are 0x08 and 0x66.
+ * lightsleep: put the chip in light sleep for ms with the screen off, as auto light sleep
+ * does on battery (USB on a computer keeps it awake). The console drops for that time. */
+static const char *cmd_lcd(int argc, char **argv)
+{
+    const char *sub = argc > 1 ? argv[1] : "regs";
+    if (!strcmp(sub, "regs")) {
+        static const struct { uint8_t cmd; uint8_t n; const char *name; } R[] = {
+            { 0x04, 4, "RDDID" }, { 0x09, 5, "RDDST" }, { 0x0A, 2, "RDDPM power mode" },
+            { 0x0B, 2, "RDDMADCTL" }, { 0x0C, 2, "RDDCOLMOD pixel format" },
+            { 0x0D, 2, "RDDIM image mode" }, { 0x0E, 2, "RDDSM signal mode" }, { 0x0F, 2, "RDDSDR self-diag" },
+        };
+        display_lock(-1);
+        for (size_t i = 0; i < sizeof R / sizeof R[0]; i++) {
+            uint8_t b[8] = {0};
+            esp_err_t e = display_read_reg(R[i].cmd, b, R[i].n);
+            printf("  %02X %-24s", R[i].cmd, R[i].name);
+            if (e != ESP_OK) printf(" %s\n", esp_err_to_name(e));
+            else { for (int k = 0; k < R[i].n; k++) printf(" %02X", b[k]); printf("\n"); }
+        }
+        display_unlock();
+        uint8_t bc[2];
+        uint32_t heals = display_panel_heals(bc);
+        printf("  pixel format at start %02X %02X (33 33 = power-on defaults), re-initialised %lu times\n",
+               bc[0], bc[1], (unsigned long)heals);
+        return NULL;
+    }
+    if (!strcmp(sub, "lightsleep")) {
+        if (!display_is_asleep()) return "sleep the screen first";
+        int ms = argc > 2 ? atoi(argv[2]) : 3000;
+        if (ms < 10 || ms > 60000) return "ms: 10..60000";
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_sleep_enable_timer_wakeup((uint64_t)ms * 1000);
+        esp_err_t e = esp_light_sleep_start();
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+        vTaskDelay(pdMS_TO_TICKS(1500));              /* let the USB serial come back */
+        printf("  light sleep %d ms: %s, cause %d\n", ms, esp_err_to_name(e), (int)esp_sleep_get_wakeup_cause());
+        return NULL;
+    }
+    if (!strcmp(sub, "swreset")) { display_panel_swreset(); return NULL; }
+    if (!strcmp(sub, "reset") || !strcmp(sub, "init")) {
+        esp_err_t e = display_panel_reinit(!strcmp(sub, "reset"));
+        return e == ESP_OK ? NULL : esp_err_to_name(e);
+    }
+    return "usage: lcd [regs|reset|init|swreset|lightsleep ms]";
 }
 
 /* --------------------------------------------------------------- open ---- */
@@ -765,6 +816,7 @@ static const cmd_t CMDS[] = {
     { "stress", "[on|off]",            "the full-screen redraw test",                       cmd_stress },
     { "log",    "<tag|*> <level>",     "log level for a tag (app: the stats line)",         cmd_log },
     { "wait",   "[ms]",                "do nothing for a while (1000)",                     cmd_wait },
+    { "lcd",    "[regs|reset|init|swreset|lightsleep ms]", "panel registers; re-init; panel to defaults; light sleep", cmd_lcd },
     { "sd",     "<info|mount [1|4]|pins|probe|last|tail|read [KB] [MB]|write [MB]>", "SD card: info, raw read speed, file write check", cmd_sd },
     { "bench",  "<n> <command...>",    "run a command n times: min/avg/max ms",             cmd_bench },
     { "echo",   "<text>",              "print the text (marks a place in a log)",           cmd_echo },
