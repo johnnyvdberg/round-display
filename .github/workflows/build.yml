@@ -6,6 +6,8 @@
 #     alone) and version.json (its version, size and SHA-256). The tag is the version.
 #   - knob-flash for Windows / macOS / Linux with esptool and firmware/ bundled
 #   - knob-preview.html (the web preview, one file) and the Home Assistant blueprint
+# Or, without pushing a tag: Actions -> build -> Run workflow on main, with the version (v1.0.0)
+# under "release". The release then creates the tag on the commit it built.
 name: build
 
 on:
@@ -14,15 +16,35 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish a release with this version, vMAJOR.MINOR.PATCH (empty: only build)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
+
+env:
+  # The release being made: a pushed tag, or the version given to Run workflow; empty otherwise.
+  # Firmware builds carry it as their version (knob_starter/CMakeLists.txt): what the knob
+  # compares when it looks for updates.
+  KNOB_VERSION: ${{ inputs.release || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: "Release by hand: from main, a vX.Y.Z version, a tag that doesn't exist yet"
+        if: inputs.release != ''
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Run the release from main, not $GITHUB_REF"; exit 1; }
+          [[ "$KNOB_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$ ]] ||
+            { echo "::error::$KNOB_VERSION is not vMAJOR.MINOR.PATCH"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$KNOB_VERSION" >/dev/null; then
+            echo "::error::the tag $KNOB_VERSION exists already"; exit 1
+          fi
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: node --test test/flasher.test.mjs
@@ -50,9 +72,6 @@ jobs:
           - { project: rev_probe,    target: esp32s3 }
           - { project: knob_starter, target: esp32s3 }
           - { project: coproc_sleep, target: esp32 }
-    env:
-      # the version the knob compares for updates: the tag on a release, else git describe
-      KNOB_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Build ${{ matrix.project }}
@@ -79,7 +98,7 @@ jobs:
           tag = os.environ.get('KNOB_VERSION', '')
           # a release must carry exactly its tag, or every knob would keep offering it again
           if tag and v != tag: raise SystemExit(f'built as {v}, tagged {tag}')
-          if tag and not re.fullmatch(r'v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?', tag):
+          if tag and not re.fullmatch(r'v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.]+)?', tag):
               raise SystemExit(f'tag {tag} is not vMAJOR.MINOR.PATCH: the knob would not take it as a release')
           m = {'version': v, 'project': d['project_name'], 'chip': d['target'], 'app': 'knob_starter_app.bin',
                'size': len(app), 'sha256': hashlib.sha256(app).hexdigest()}
@@ -135,7 +154,7 @@ jobs:
           path: firmware
       - run: bun install
         working-directory: flasher
-      - run: node scripts/release.mjs --targets "${{ matrix.targets }}"
+      - run: node scripts/release.mjs --targets "${{ matrix.targets }}" ${KNOB_VERSION:+--version "$KNOB_VERSION"}
         working-directory: flasher
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -145,7 +164,7 @@ jobs:
           path: dist/*.zip
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
     needs: [binaries, preview]
     runs-on: ubuntu-latest
     steps:
@@ -172,6 +191,10 @@ jobs:
       - run: cp homeassistant/knob_blueprint.yaml homeassistant/knob_proxy.yaml dist/
       - uses: softprops/action-gh-release@v2
         with:
+          # a pushed tag, or the version given to Run workflow: then the tag is made here, on
+          # the commit that was built
+          tag_name: ${{ env.KNOB_VERSION }}
+          target_commitish: ${{ github.sha }}
           files: |
             dist/*.zip
             dist/*.bin
