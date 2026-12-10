@@ -25,6 +25,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 typedef enum {
@@ -44,3 +45,17 @@ void            usbdisk_finish(void);
 usbdisk_state_t usbdisk_state(void);
 bool            usbdisk_active(void);      /* any state but USBDISK_OFF */
 void            usbdisk_service(void);
+
+/* What the last USB drive session did, kept across the restart that ends it (RTC memory):
+ * the console prints it with "sd last". valid is false after a power-on. */
+typedef struct {
+    bool     valid;
+    uint32_t reads, read_sectors, read_errs, read_max_us;
+    uint64_t read_us;
+    uint32_t writes, write_sectors, write_errs, write_max_us;
+    uint64_t write_us;
+    uint32_t mounts, unready, last_err_lba;
+    int32_t  last_err_code;
+    uint32_t card_khz, card_width;
+} usbdisk_stats_t;
+usbdisk_stats_t usbdisk_last_stats(void);

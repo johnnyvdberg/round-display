@@ -241,6 +241,11 @@ knob_starter has a command line on its USB port (`main/console.c`, on unless `BO
   `stress on|off`, `refr [full] [n]` (time one redraw), `bench <n> <command>`, and `lvprof start|stop`
   (LVGL's built-in profiler, when built with `CONFIG_LV_USE_PROFILER_BUILTIN`; see "Speed and memory");
 - **Wi-Fi:** `wifi status|setup|on|off|tcp` (`tcp` lists the open sockets);
+- **SD card:** `sd info`, `sd mount [1|4]` (retry, 1- or 4-bit bus), `sd pins` (each line's level),
+  `sd probe` (start the card step by step at 400 kHz, printing each answer and the card state),
+  `sd read [KB] [MB]` (raw read speed), `sd write [MB]` (writes, reads back and deletes a test
+  file), `sd tail` (reads the last sectors), `sd last` (the last USB drive session: reads, writes,
+  errors and timings, kept through the restart);
 - **debugging:** `touchlog on` (every touch reading and menu hover change), `log <tag> <level>`.
 
 Every command ends with `@ok <command> <ms>` or `@err <command>: <reason>`, so scripts can wait

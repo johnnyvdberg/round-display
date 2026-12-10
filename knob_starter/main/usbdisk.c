@@ -15,6 +15,8 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_attr.h"
 #include "esp_private/usb_phy.h"
 #include "tusb.h"
 #include "sdcard.h"
@@ -28,6 +30,34 @@ static volatile bool s_finish_req;
 static sdmmc_card_t *s_card;
 static usb_phy_handle_t s_phy;
 static bool s_usb_up;
+
+#define STATS_MAGIC 0x55534244u
+static RTC_NOINIT_ATTR uint32_t s_stats_magic;
+static RTC_NOINIT_ATTR usbdisk_stats_t s_stats;
+
+usbdisk_stats_t usbdisk_last_stats(void)
+{
+    usbdisk_stats_t st = s_stats;
+    st.valid = s_stats_magic == STATS_MAGIC;
+    return st;
+}
+
+static void stat_io(bool write, uint32_t lba, uint32_t n, int64_t us, esp_err_t e)
+{
+    uint32_t u = (uint32_t)us;
+    if (write) {
+        s_stats.writes++; s_stats.write_sectors += n; s_stats.write_us += u;
+        if (u > s_stats.write_max_us) s_stats.write_max_us = u;
+    } else {
+        s_stats.reads++; s_stats.read_sectors += n; s_stats.read_us += u;
+        if (u > s_stats.read_max_us) s_stats.read_max_us = u;
+    }
+    if (e != ESP_OK) {
+        if (write) s_stats.write_errs++; else s_stats.read_errs++;
+        s_stats.last_err_lba = lba;
+        s_stats.last_err_code = e;
+    }
+}
 
 esp_err_t usbdisk_start(void)
 {
@@ -72,6 +102,12 @@ void usbdisk_service(void)
         esp_err_t err = sdcard_release();
         if (err == ESP_OK) {
             s_card = sdcard_open_raw();
+            memset(&s_stats, 0, sizeof s_stats);
+            s_stats_magic = STATS_MAGIC;
+            if (s_card) {
+                s_stats.card_khz = (uint32_t)s_card->real_freq_khz;
+                s_stats.card_width = 1u << s_card->log_bus_width;
+            }
             err = s_card ? usb_up() : ESP_FAIL;
         }
         if (err == ESP_OK) {
@@ -147,7 +183,7 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 }
 
 /* ------------------------------------------------------------ connection ---- */
-void tud_mount_cb(void)  { if (s_state == USBDISK_WAITING) s_state = USBDISK_CONNECTED; }
+void tud_mount_cb(void)  { s_stats.mounts++; if (s_state == USBDISK_WAITING) s_state = USBDISK_CONNECTED; }
 void tud_umount_cb(void) { if (s_state == USBDISK_CONNECTED) s_state = USBDISK_WAITING; }
 
 /* ------------------------------------------------------------------- MSC ---- */
@@ -167,6 +203,7 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16
 bool tud_msc_test_unit_ready_cb(uint8_t lun)
 {
     if (s_card && s_state == USBDISK_CONNECTED) return true;
+    s_stats.unready++;
     /* Ejected (or finishing): report "no medium", like a card reader with the card pulled. */
     tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3A, 0x00);
     return false;
@@ -195,7 +232,10 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buff
 {
     const uint32_t ss = s_card->csd.sector_size;
     if (offset % ss || bufsize % ss) return -1;
-    return sdmmc_read_sectors(s_card, buffer, lba + offset / ss, bufsize / ss) == ESP_OK ? (int32_t)bufsize : -1;
+    int64_t t = esp_timer_get_time();
+    esp_err_t e = sdmmc_read_sectors(s_card, buffer, lba + offset / ss, bufsize / ss);
+    stat_io(false, lba + offset / ss, bufsize / ss, esp_timer_get_time() - t, e);
+    return e == ESP_OK ? (int32_t)bufsize : -1;
 }
 
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize)
@@ -203,7 +243,10 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
     const uint32_t ss = s_card->csd.sector_size;
     if (offset % ss || bufsize % ss) return -1;
     /* Synchronous: when the computer gets "done", the sectors are on the card. */
-    return sdmmc_write_sectors(s_card, buffer, lba + offset / ss, bufsize / ss) == ESP_OK ? (int32_t)bufsize : -1;
+    int64_t t = esp_timer_get_time();
+    esp_err_t e = sdmmc_write_sectors(s_card, buffer, lba + offset / ss, bufsize / ss);
+    stat_io(true, lba + offset / ss, bufsize / ss, esp_timer_get_time() - t, e);
+    return e == ESP_OK ? (int32_t)bufsize : -1;
 }
 
 int32_t tud_msc_scsi_cb(uint8_t lun, const uint8_t scsi_cmd[16], void *buffer, uint16_t bufsize)
@@ -219,6 +262,7 @@ esp_err_t       usbdisk_start(void)   { return ESP_ERR_NOT_SUPPORTED; }
 void            usbdisk_finish(void)  {}
 usbdisk_state_t usbdisk_state(void)   { return USBDISK_OFF; }
 bool            usbdisk_active(void)  { return false; }
+usbdisk_stats_t usbdisk_last_stats(void) { return (usbdisk_stats_t){ 0 }; }
 void            usbdisk_service(void) {}
 
 #endif
