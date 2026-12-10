@@ -73,6 +73,11 @@ firmware build on every push. Binaries are not committed: a tag (`v1.2.0`) build
 publishes a GitHub Release with the firmware images, the flasher zips, the web preview
 (`knob-preview.html`) and the Home Assistant files.
 
+`knob_starter` builds every run. `rev_probe` and `coproc_sleep` build only when their folder (or
+the CI itself) changed since the push's previous commit, the pull request's base, or for a
+release the previous release (`.github/images.sh`). A release they didn't change in carries the
+previous release's image again; anything else that isn't built uses the copy in `firmware/`.
+
 **Tests** (no hardware needed):
 
 ```

@@ -8,6 +8,9 @@
 #   - knob-preview.html (the web preview, one file) and the Home Assistant blueprint
 # Or, without pushing a tag: Actions -> build -> Run workflow on main, with the version (v1.0.0)
 # under "release". The release then creates the tag on the commit it built.
+# knob_starter builds every time; rev_probe and coproc_sleep only when they changed
+# (.github/images.sh says against what). A release whose rev_probe or coproc_sleep didn't change
+# since the previous release carries that release's image again.
 name: build
 
 on:
@@ -62,16 +65,31 @@ jobs:
           python -m pip install pyyaml jinja2
           python tests/blueprint_test.py
 
+  images:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.pick.outputs.build }}
+      reuse: ${{ steps.pick.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: pick
+        run: .github/images.sh
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+
   firmware:
+    needs: images
     runs-on: ubuntu-latest
     container: espressif/idf:v5.4.1
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { project: rev_probe,    target: esp32s3 }
-          - { project: knob_starter, target: esp32s3 }
-          - { project: coproc_sleep, target: esp32 }
+        include: ${{ fromJSON(needs.images.outputs.build) }}
     steps:
       - uses: actions/checkout@v4
       - name: Build ${{ matrix.project }}
@@ -115,6 +133,24 @@ jobs:
           name: fw-${{ matrix.project }}
           path: ${{ matrix.project }}.bin
 
+  reuse:
+    # an image unchanged since the previous release: that release's copy, under the same
+    # artifact name a build would have used
+    needs: images
+    if: needs.images.outputs.reuse != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.images.outputs.reuse) }}
+    steps:
+      - run: gh release download "${{ matrix.tag }}" -R "$GITHUB_REPOSITORY" -p "${{ matrix.project }}.bin"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fw-${{ matrix.project }}
+          path: ${{ matrix.project }}.bin
+
   preview:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -128,9 +164,9 @@ jobs:
           path: preview/build/knob-preview.html
 
   binaries:
-    needs: [test, firmware]
+    needs: [test, firmware, reuse]
     # Release builds only. Firmware failures must not block the flasher itself (factory
-    # restore still works).
+    # restore still works). An image not built here: the committed copy in firmware/.
     if: ${{ !cancelled() && needs.test.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     strategy:
       fail-fast: false
