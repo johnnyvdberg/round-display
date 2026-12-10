@@ -717,7 +717,7 @@ void radar_ui_loading(const radar_ui_cb_t *cb)
         radar_ui_row(r, RADAR_WAIT, "");
     }
     lv_obj_t *credit = text(s_load, &jost_12, C_FAINT);
-    lv_label_set_text(credit, "Map \xC2\xA9 OpenStreetMap contributors\nOurAirports \xC2\xB7 airplanes.live \xC2\xB7 adsb.lol");
+    lv_label_set_text(credit, "\xC2\xA9 OpenMapTiles \xC2\xA9 OpenStreetMap contributors\nOurAirports \xC2\xB7 airplanes.live \xC2\xB7 adsb.lol");
     lv_obj_align(credit, LV_ALIGN_CENTER, 0, 96);
     lv_screen_load(s_scr);
 }

@@ -249,18 +249,22 @@ and nothing at all while the screen is off. A crash in the radar boots back into
   moved a whole pixel or turned to the next of 36 pre-rotated symbols, so a frame redraws a few
   small areas, not the scope.
 
-**The map** (`main/radar/radar_map.bin`, ~0.5 MB in flash) is made by `tools/make_radar_map.py`
+**The map** (`main/radar/radar_map.bin`, ~250 KB in flash) is made by `tools/make_radar_map.py`
 for one centre, Abbenbroek by default: airports and runways from OurAirports (public domain), and
-the water, built with shapely from the OpenStreetMap coastline, rivers, lakes and harbour basins
-(and Natural Earth's lakes further out). The water isn't drawn on the knob: each of the 25 zoom
-levels is a picture baked by the tool, generalized for its scale (strips of land and channels
-under a pixel wide closed or dropped, so the delta stays legible), with 4 shades of water and of
-coast, run-length coded. On the knob a zoom unpacks one into the background. For another home,
-run the tool with `--lat` and `--lon` (`--preview DIR` writes each level as a PNG) and build
+the water (sea, rivers, lakes, docks) from [OpenFreeMap](https://openfreemap.org/)'s vector tiles
+of OpenStreetMap. Each zoom level takes the tiles of the matching tile zoom, so its water is
+already simplified for its scale; the whole bake fetches about 90 tiles and takes under a minute.
+The water isn't drawn on the knob: each of the 25 zoom levels is a picture baked by the tool,
+generalized for its scale (specks of water and land under 12 pixels left out, strips of land and
+channels under a pixel wide closed or dropped, so the delta stays legible), with 4 shades of water
+and of coast, run-length coded. On the knob a zoom unpacks one into the background. For another
+home, run the tool with `--lat` and `--lon` (`--preview DIR` writes each level as a PNG) and build
 again; a centre away from the map's moves the water with it, and far away there is none.
 
-Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), shown on
-the radar's loading screen; airports from [OurAirports](https://ourairports.com/data/).
+Map data © [OpenMapTiles](https://openmaptiles.org/) ©
+[OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), served by
+OpenFreeMap, shown on the radar's loading screen; airports from
+[OurAirports](https://ourairports.com/data/).
 
 ### USB drive mode (SD card on your computer)
 

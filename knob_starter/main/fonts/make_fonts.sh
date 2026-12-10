@@ -25,7 +25,7 @@ for s in 14 16 20; do
   gen jost_$s $s --font "$J/jost-latin-400-normal.woff" -r $TEXT --font "$J/jost-latin-ext-400-normal.woff" -r 0x100-0x17F
 done
 # the radar's labels: arrows (climbing, descending) from Material Symbols, put at U+2191, U+2193
-gen jost_12 12 --font "$J/jost-latin-400-normal.woff" -r 0x20-0x7E,0xB0,0xB7 \
+gen jost_12 12 --font "$J/jost-latin-400-normal.woff" -r 0x20-0x7E,0xA9,0xB0,0xB7 \
   --font "$M/material-symbols-rounded-latin-500-normal.woff" -r 0xe5d8=\>0x2191,0xe5db=\>0x2193
 gen jost_medium_14 14 --font "$J/jost-latin-500-normal.woff" -r 0x20-0x7E,0xB0
 gen jost_light_26 26 --font "$J/jost-latin-300-normal.woff" -r 0x20-0x7E,0xA0-0xFF

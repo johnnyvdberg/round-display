@@ -8,14 +8,13 @@ The map is made for one centre, Abbenbroek by default: the scope is drawn around
 level's water is a picture baked here, so the device does no map geometry at all. For another home,
 run it again with --lat and --lon (and build the firmware again).
 
-Sources, downloaded into --src unless they are there already (again when the centre changes):
+Sources, downloaded into --src unless they are there already:
   OurAirports    airports.csv, runways.csv (public domain)       https://ourairports.com/data/
-  OpenStreetMap  natural=coastline ways in the circle, and within WATER_NM of the centre the rivers,
-                 lakes and harbour basins (natural=water), through the Overpass API
-                 (ODbL: (c) OpenStreetMap contributors)          https://www.openstreetmap.org/copyright
-  Natural Earth  ne_10m_lakes, the big lakes further out (public domain) https://www.naturalearthdata.com/
-The water is built with shapely (GEOS): the sea from the coastline, unioned with the inland water,
-then baked and generalized per zoom level (see the comment on ZOOMS).
+  OpenFreeMap    vector tiles of OpenStreetMap in the OpenMapTiles schema: their water layer
+                 (sea, rivers, lakes, docks) as polygons, already simplified for each tile zoom
+                 (ODbL: (c) OpenMapTiles (c) OpenStreetMap contributors)  https://openfreemap.org/
+Each zoom level takes the tiles whose zoom matches its scale (see tile_zoom), so the delta is as
+detailed as its pixels and no more; shapely (GEOS) joins them, and bake() smooths the picture.
 
 File layout, little-endian (radar_map.h reads it):
   header   'RMAP' u32 magic, u16 version 2, u16 n_apt, u16 n_rwy, u16 n_zoom, u16 size_px,
@@ -30,12 +29,13 @@ File layout, little-endian (radar_map.h reads it):
 """
 import argparse
 import csv
+import gzip
 import json
 import math
 import struct
 import sys
 import time
-import urllib.parse
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -44,15 +44,15 @@ OUT = ROOT / "knob_starter/main/radar/radar_map.bin"
 URLS = {
     "airports.csv": "https://davidmegginson.github.io/ourairports-data/airports.csv",
     "runways.csv": "https://davidmegginson.github.io/ourairports-data/runways.csv",
-    "lakes10.geojson": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_lakes.geojson",
 }
+TILEJSON = "https://tiles.openfreemap.org/planet"
+AGENT = {"User-Agent": "knob-radar-map/1.0 (one-off map bake)"}
+WATER_CLASSES = {b"ocean", b"lake", b"river", b"dock"}   # not ponds and swimming pools
+TILE_MAX = 14              # OpenFreeMap's closest tile zoom
 NM = 1852.0
 R_NM = 6371008.8 / NM
 KINDS = {"large_airport": 0, "medium_airport": 1, "small_airport": 2}
 HARD = ("ASP", "CON", "PEM", "BIT", "TAR", "ASPH", "CONC", "PAVED", "PAV", "MAC", "BITU")
-TILE_DEG = 1.0
-TILE_MIN = 0.25
-WATER_NM = 45              # inland water only this close: further out the zoom is too wide for it
 
 
 def dist_nm(lat1, lon1, lat2, lon2):
@@ -62,84 +62,164 @@ def dist_nm(lat1, lon1, lat2, lon2):
     return 2 * R_NM * math.asin(min(1.0, math.sqrt(a)))
 
 
-OVERPASS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter",
-            "https://overpass.kumi.systems/api/interpreter", "https://overpass.private.coffee/api/interpreter"]
+def get(url, attempts=5):
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=60) as r:
+                data = r.read()
+            return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+        except urllib.error.HTTPError as e:
+            if e.code in (204, 404):            # no tile there: nothing in it
+                return b""
+            err = e
+        except OSError as e:
+            err = e
+        print(f"  {url}: {err}, trying again")
+        time.sleep(2 * (attempt + 1))
+    sys.exit(f"{url} did not answer: try again later (what came is kept)")
 
 
-def fetch(src, lat0, lon0, radius):
+def fetch(src):
     src.mkdir(parents=True, exist_ok=True)
-    centre = json.dumps({"lat": float(lat0), "lon": float(lon0), "radius": float(radius), "water_nm": WATER_NM})
-    if (src / "centre.json").exists() and (src / "centre.json").read_text() != centre:
-        print("new centre: asking Overpass again")
-        for f in src.glob("osm_*.json"):
-            f.unlink()
-    (src / "centre.json").write_text(centre)
     for name, url in URLS.items():
         if not (src / name).exists():
             print("downloading", url)
-            urllib.request.urlretrieve(url, src / name)
-    water = '["natural"="water"]["water"~"^(river|lake|lagoon|reservoir|basin|harbour)$"]'
-    layers = {
-        "osm_coast.json": ('way["natural"="coastline"]({bb});', radius),
-        "osm_water.json": (f"(way{water}({{bb}});relation{water}({{bb}}););", WATER_NM),
-    }
-    for name, (q, r) in layers.items():
-        if not (src / name).exists():
-            overpass_tiles(src, name, q, lat0, lon0, r)
+            (src / name).write_bytes(get(url))
 
 
-def overpass_tiles(src, name, q, lat0, lon0, r_nm):
-    """q in TILE_DEG squares over the circle (one big ask is more than the public servers take),
-    each kept in src/tiles as it comes, then merged into src/name. A square a server won't
-    answer is asked again as four smaller ones."""
-    tiles = src / "tiles"
-    tiles.mkdir(exist_ok=True)
-    dlat, dlon = r_nm / 60, r_nm / 60 / math.cos(math.radians(lat0))
-    elements = {}
+class Tiles:
+    """OpenFreeMap's tiles, kept in src/omt/<release>/z/x/y.pbf as they come. The release is the
+    one the server names now; offline, the newest one already kept."""
 
-    def tile(la, lo, size):
-        near_lat, near_lon = min(max(lat0, la), la + size), min(max(lon0, lo), lo + size)
-        if dist_nm(lat0, lon0, near_lat, near_lon) > r_nm:
-            return
-        f = tiles / f"{name[:-5]}_{la:+.3f}_{lo:+.3f}_{size:g}.json"
-        if not f.exists():
-            bb = f"{la:.4f},{lo:.4f},{la + size:.4f},{lo + size:.4f}"
-            data = overpass(f"[out:json][timeout:300];{q.format(bb=bb)}out geom;", f.name, 6 if size > TILE_MIN else 16)
-            if data is None:
-                if size <= TILE_MIN:
-                    sys.exit("no Overpass server answered: try again later (what came is kept)")
-                for k in range(4):
-                    tile(la + (k // 2) * size / 2, lo + (k % 2) * size / 2, size / 2)
-                return
-            f.write_bytes(data)
-        for e in json.loads(f.read_text(encoding="utf-8"))["elements"]:
-            elements[(e["type"], e["id"])] = e
-
-    la = math.floor((lat0 - dlat) / TILE_DEG) * TILE_DEG
-    while la < lat0 + dlat:
-        lo = math.floor((lon0 - dlon) / TILE_DEG) * TILE_DEG
-        while lo < lon0 + dlon:
-            tile(la, lo, TILE_DEG)
-            lo += TILE_DEG
-        la += TILE_DEG
-    (src / name).write_text(json.dumps({"elements": list(elements.values())}), encoding="utf-8")
-
-
-def overpass(q, what, attempts):
-    for attempt in range(attempts):
-        url = OVERPASS[attempt % len(OVERPASS)]
+    def __init__(self, src):
+        self.root = src / "omt"
         try:
-            print("asking", url.split("/")[2], "for", what)
-            data = urllib.request.urlopen(urllib.request.Request(
-                url, data=urllib.parse.urlencode({"data": q}).encode()), timeout=400).read()
-            if b'"elements"' in data[:400]:
-                return data
-            print("  busy, trying again")
-        except OSError as e:
-            print("  failed:", e)
-        time.sleep(5)
-    return None
+            with urllib.request.urlopen(urllib.request.Request(TILEJSON, headers=AGENT), timeout=30) as r:
+                self.url = json.load(r)["tiles"][0]
+            release = self.url.rstrip("/").split("/")[-4]
+        except (OSError, ValueError, KeyError, IndexError) as e:
+            kept = sorted(p.name for p in self.root.glob("*") if p.is_dir())
+            if not kept:
+                sys.exit(f"{TILEJSON}: {e}, and no tiles kept in {self.root}")
+            release, self.url = kept[-1], None
+        self.dir = self.root / release
+        self.fetched = 0
 
+    def get(self, z, x, y):
+        f = self.dir / str(z) / str(x) / f"{y}.pbf"
+        if not f.exists():
+            if self.url is None:
+                sys.exit(f"tile {z}/{x}/{y} is not kept and the server cannot be reached")
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(get(self.url.format(z=z, x=x, y=y)))
+            self.fetched += 1
+        return f.read_bytes()
+
+
+def _varint(b, i):
+    v = s = 0
+    while True:
+        c = b[i]
+        i += 1
+        v |= (c & 0x7F) << s
+        s += 7
+        if c < 0x80:
+            return v, i
+
+
+def _fields(b):
+    """a protobuf message's (field, value): bytes for length-delimited, int for varints"""
+    i = 0
+    while i < len(b):
+        key, i = _varint(b, i)
+        wire = key & 7
+        if wire == 0:
+            v, i = _varint(b, i)
+        elif wire == 2:
+            n, i = _varint(b, i)
+            v, i = b[i:i + n], i + n
+        elif wire == 5:
+            v, i = b[i:i + 4], i + 4
+        elif wire == 1:
+            v, i = b[i:i + 8], i + 8
+        else:
+            raise ValueError(f"protobuf wire type {wire}")
+        yield key >> 3, v
+
+
+def _packed(b):
+    i, out = 0, []
+    while i < len(b):
+        v, i = _varint(b, i)
+        out.append(v)
+    return out
+
+
+def mvt_water(data):
+    """the water polygons of one Mapbox vector tile, as lists of rings in tile units (y down),
+    and the tile's extent"""
+    polys, extent = [], 4096
+    for f, layer in _fields(data):
+        if f != 3:
+            continue
+        name, keys, values, feats = None, [], [], []
+        for g, v in _fields(layer):
+            if g == 1:
+                name = v
+            elif g == 2:
+                feats.append(v)
+            elif g == 3:
+                keys.append(v)
+            elif g == 4:
+                values.append(next((w for h, w in _fields(v) if h == 1), None))   # string values
+            elif g == 5:
+                extent = v
+        if name != b"water":
+            continue
+        for feat in feats:
+            tags, kind, geom = [], 0, []
+            for g, v in _fields(feat):
+                if g == 2:
+                    tags = _packed(v)
+                elif g == 3:
+                    kind = v
+                elif g == 4:
+                    geom = _packed(v)
+            props = {keys[tags[k]]: values[tags[k + 1]] for k in range(0, len(tags) - 1, 2)}
+            if kind == 3 and props.get(b"class") in WATER_CLASSES:
+                polys += _polygons(geom)
+    return polys, extent
+
+
+def _polygons(geom):
+    """MVT polygon commands -> [[shell, hole, ...], ...]: a ring with positive area in tile units
+    (clockwise, y down) starts a polygon, the negative ones after it are its holes"""
+    rings, ring, x, y, i = [], [], 0, 0, 0
+    while i < len(geom):
+        cmd, count = geom[i] & 7, geom[i] >> 3
+        i += 1
+        if cmd == 7:
+            if len(ring) > 2:
+                rings.append(ring)
+            ring = []
+            continue
+        for _ in range(count):
+            dx, dy = geom[i], geom[i + 1]
+            i += 2
+            x += (dx >> 1) ^ -(dx & 1)
+            y += (dy >> 1) ^ -(dy & 1)
+            if cmd == 1:
+                ring = [(x, y)]
+            else:
+                ring.append((x, y))
+    out = []
+    for r in rings:
+        a = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(r, r[1:] + r[:1]))
+        if a > 0:
+            out.append([r])
+        elif a < 0 and out:
+            out[-1].append(r)
+    return out
 
 def num(v):
     try:
@@ -224,6 +304,7 @@ def airports(src, lat0, lon0, radius):
 # Prebaked: one picture of the water for each zoom level, made here once so the device only has to
 # unpack it into its background when the zoom changes. Each level is the zoom's 360 x 360 px view of
 # the centre, drawn at SS times the size and cleaned up the way map makers generalize a delta:
+#   specks   water and islands under MIN_AREA_PX px are left out: polder ponds, sandbanks
 #   closing  (grow, shrink)  fills strips of land under OPEN_PX px wide: groynes, dams, quays
 #   opening  (shrink, grow)  drops channels under OPEN_PX px wide: ditches, the narrowest arms
 # then scaled down into 4 steps of water cover and 4 of coast line (a 1 px stroke along the edge):
@@ -236,6 +317,7 @@ PER_DOUBLE = 4
 SIZE = 360
 SS = 4
 OPEN_PX = 1.0
+MIN_AREA_PX = 12          # water and islands smaller than this many pixels are left out: specks
 WATER_SHADES = 4
 COAST_SHADES = 4
 
@@ -272,92 +354,64 @@ class Aeqd:
         return np.degrees(lon), np.degrees(lat)
 
 
-def _xy(proj, pts):
+def tile_zoom(range_nm, lat0):
+    """the tile zoom whose 256 px tile is no coarser than the level's pixels"""
+    m_px = range_nm * NM / (SIZE / 2)
+    return max(0, min(TILE_MAX, math.ceil(math.log2(40075016.686 * math.cos(math.radians(lat0)) / (256 * m_px)))))
+
+
+def tile_xy(lon, lat, z):
+    n = 2 ** z
+    return (int((lon + 180) / 360 * n),
+            int((1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n))
+
+
+def water_at(tiles, proj, lat0, range_nm, cache):
+    """the water around one zoom level, in projected metres, from the tiles of its tile zoom"""
     import numpy as np
-    a = np.asarray(pts, dtype=float)
-    x, y = proj.fwd(a[:, 0], a[:, 1])
-    return np.column_stack([x, y])
+    import shapely
+    z = tile_zoom(range_nm, lat0)
+    half = (SIZE / 2 + 4) * range_nm * NM / (SIZE / 2)
+    t = np.linspace(-half, half, 33)            # the square's edge: its corners bulge out in lat/lon
+    ex = np.concatenate([t, t, np.full(33, -half), np.full(33, half)])
+    ey = np.concatenate([np.full(33, -half), np.full(33, half), t, t])
+    lon, lat = proj.inv(ex, ey)
+    x0, y1 = tile_xy(lon.min(), lat.min(), z)
+    x1, y0 = tile_xy(lon.max(), lat.max(), z)
+    parts = []
+    for x in range(x0, x1 + 1):
+        for y in range(y0, y1 + 1):
+            if (z, x, y) not in cache:
+                cache[(z, x, y)] = _tile_water(tiles, proj, z, x, y)
+            parts.append(cache[(z, x, y)])
+    return z, (x1 - x0 + 1) * (y1 - y0 + 1), shapely.union_all(parts)
 
 
-def sea(src, proj, clip_m):
-    """the sea inside the circle: the OSM coastline, cut to the circle and split into faces; a face
-    is sea when the coastline has it on its right (OSM draws coastlines with the land on the left)"""
+def _tile_water(tiles, proj, z, x, y):
     import numpy as np
     import shapely
-    from shapely.geometry import LineString, Point
-    osm = json.loads((src / "osm_coast.json").read_text(encoding="utf-8"))
-    disc = Point(0, 0).buffer(clip_m, quad_segs=64)
-    ways = [LineString(_xy(proj, [(p["lon"], p["lat"]) for p in w["geometry"]]))
-            for w in osm["elements"] if w.get("geometry") and len(w["geometry"]) > 1]
-    # noded together with the circle (not cut to it first: then the cut ends miss the circle by a
-    # rounding error and nothing splits); the faces outside the circle are dropped
-    faces = [f for f in shapely.get_parts(shapely.polygonize(
-        shapely.get_parts(shapely.union_all(ways + [disc.exterior]))))
-             if disc.contains(f.representative_point())]
-    tree = shapely.STRtree(faces)
-    votes = np.zeros(len(faces))
-    for w in ways:                              # a point just right (+) and left (-) of each segment
-        c = np.asarray(w.coords)
-        if len(c) < 2:
-            continue
-        a, b = c[:-1], c[1:]
-        d = b - a
-        ln = np.hypot(d[:, 0], d[:, 1])
-        ok = (ln > 2) & (np.hypot(*((a + b) / 2).T) < clip_m)
-        if not ok.any():
-            continue
-        mid, n = ((a + b) / 2)[ok], np.column_stack([d[ok, 1], -d[ok, 0]]) / ln[ok, None]
-        for sgn in (1, -1):
-            pts = shapely.points(mid + sgn * 0.5 * n)
-            idx = tree.query(pts, predicate="within")
-            np.add.at(votes, idx[1], sgn)
-    return shapely.union_all([f for f, v in zip(faces, votes) if v > 0])
-
-
-def _rings(members):
-    import shapely
-    from shapely.geometry import LineString
-    lines = [LineString(m) for m in members if len(m) > 1]
-    return shapely.polygonize(shapely.get_parts(shapely.union_all(lines))) if lines else None
-
-
-def inland(src, proj, lat0, clip_m):
-    """OSM rivers, lakes and harbour basins within WATER_NM, and Natural Earth's big lakes further out"""
-    import shapely
-    from shapely.geometry import Polygon
-    polys = []
-    for e in json.loads((src / "osm_water.json").read_text(encoding="utf-8"))["elements"]:
+    data = tiles.get(z, x, y)
+    if not data:
+        return shapely.Polygon()
+    polys, extent = mvt_water(data)
+    geoms, box = [], shapely.box(0, 0, extent, extent)
+    for p in polys:
         try:
-            if e["type"] == "way" and e.get("geometry") and len(e["geometry"]) > 3:
-                g = Polygon(_xy(proj, [(p["lon"], p["lat"]) for p in e["geometry"]]))
-            elif e["type"] == "relation":
-                ms = e.get("members", [])
-                outer = _rings([_xy(proj, [(p["lon"], p["lat"]) for p in m["geometry"]])
-                                for m in ms if m.get("geometry") and m.get("role") != "inner"])
-                inner = _rings([_xy(proj, [(p["lon"], p["lat"]) for p in m["geometry"]])
-                                for m in ms if m.get("geometry") and m.get("role") == "inner"])
-                if outer is None:
-                    continue
-                g = outer if inner is None else shapely.difference(outer, inner)
-            else:
-                continue
+            g = shapely.make_valid(shapely.Polygon(p[0], p[1:]))
         except (ValueError, shapely.errors.GEOSException):
             continue
-        g = shapely.make_valid(g)
+        g = shapely.intersection(g, box)                       # the tile, not its buffer
         if not g.is_empty:
-            polys.append(g)
-    for feat in json.loads((src / "lakes10.geojson").read_text(encoding="utf-8"))["features"]:
-        g = feat["geometry"]
-        if not g:
-            continue
-        for poly in [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"] if g["type"] == "MultiPolygon" else []:
-            if abs(poly[0][0][1] - lat0) > 4:
-                continue
-            shell = _xy(proj, poly[0])
-            if min(math.hypot(x, y) for x, y in shell) > clip_m:
-                continue
-            polys.append(shapely.make_valid(Polygon(shell, [_xy(proj, h) for h in poly[1:]])))
-    return shapely.union_all(polys)
+            geoms.append(g)
+    if not geoms:
+        return shapely.Polygon()
+    n = 2 ** z
+
+    def to_m(c):                                # tile units -> lon/lat -> projected metres
+        lon = (x + c[:, 0] / extent) / n * 360 - 180
+        lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (y + c[:, 1] / extent) / n))))
+        return np.column_stack(proj.fwd(lon, lat))
+    return shapely.transform(shapely.union_all(geoms), to_m)
 
 
 def bake(water, range_nm):
@@ -373,7 +427,9 @@ def bake(water, range_nm):
     dr = ImageDraw.Draw(img)
     to_px = lambda c: [(n / 2 + x / m_px, n / 2 - y / m_px) for x, y in c]
     # a part inside another's hole has the smaller shell: biggest shells first, each with its holes
-    parts = [g for g in shapely.get_parts(w) if g.geom_type == "Polygon"]
+    least = MIN_AREA_PX * (m_px * SS) ** 2
+    parts = [shapely.Polygon(g.exterior, [h for h in g.interiors if shapely.Polygon(h).area >= least])
+             for g in shapely.get_parts(w) if g.geom_type == "Polygon" and g.area >= least]
     for g in sorted(parts, key=lambda g: -shapely.area(shapely.Polygon(g.exterior))):
         dr.polygon(to_px(g.exterior.coords), fill=255)
         for h in g.interiors:
@@ -437,23 +493,23 @@ def preview(idx, path):
     Image.fromarray(np.rint(rgb).astype(np.uint8)).save(path)
 
 
-def water_levels(src, lat0, lon0, radius, previews=None):
+def water_levels(src, lat0, lon0, previews=None):
     """every zoom level's picture, coded"""
-    import shapely
     proj = Aeqd(lat0, lon0)
-    clip = min(radius, zoom_nm(ZOOMS - 1) + 5) * NM
-    print("water: building the sea and inland water")
-    water = shapely.union_all([sea(src, proj, clip), inland(src, proj, lat0, clip)])
-    out = []
+    tiles = Tiles(src)
+    print(f"water: OpenFreeMap tiles, release {tiles.dir.name}")
+    cache, out = {}, []
     for z in range(ZOOMS):
+        tz, n, water = water_at(tiles, proj, lat0, zoom_nm(z), cache)
         idx = bake(water, zoom_nm(z))
         data = rle(idx)
         assert (unrle(data) == idx).all()
         out.append(data)
-        print(f"  zoom {z:2} ({zoom_nm(z):6.1f} NM): {len(data) / 1024:5.1f} KB")
+        print(f"  zoom {z:2} ({zoom_nm(z):6.1f} NM): tiles z{tz} x{n:<2}  {len(data) / 1024:5.1f} KB")
         if previews:
             previews.mkdir(parents=True, exist_ok=True)
             preview(idx, previews / f"zoom{z:02}.png")
+    print(f"  {tiles.fetched} tiles downloaded, {len(cache) - tiles.fetched} kept from before")
     return out
 
 
@@ -466,9 +522,9 @@ def main():
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--preview", type=Path, help="also write each zoom level's water as a PNG here")
     a = ap.parse_args()
-    fetch(a.src, a.lat, a.lon, a.radius)
+    fetch(a.src)
     apts = airports(a.src, a.lat, a.lon, a.radius)
-    levels = water_levels(a.src, a.lat, a.lon, a.radius, a.preview)
+    levels = water_levels(a.src, a.lat, a.lon, a.preview)
     n_rwy = sum(len(x["rw"]) for x in apts)
     if len(apts) > 65535 or n_rwy > 65535:
         sys.exit("too much for the format: make --radius smaller")
