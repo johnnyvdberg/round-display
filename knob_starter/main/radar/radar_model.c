@@ -220,8 +220,9 @@ int rm_kind(const rj_ac_t *d)
     const char *c = d->cat;
     if (c[0] == 'A' && c[1] == '7') return GFX_HELI;
     if (c[0] == 'A' && c[1] == '5') return GFX_HEAVY;
-    if (c[0] == 'A' && (c[1] == '3' || c[1] == '4' || c[1] == '6')) return GFX_JET;
-    if ((c[0] == 'A' && (c[1] == '1' || c[1] == '2')) || c[0] == 'B') return GFX_LIGHT;
+    /* A2 (15,500 to 75,000 lb) is business jets and turboprop airliners: not light aircraft */
+    if (c[0] == 'A' && (c[1] == '2' || c[1] == '3' || c[1] == '4' || c[1] == '6')) return GFX_JET;
+    if ((c[0] == 'A' && c[1] == '1') || c[0] == 'B') return GFX_LIGHT;
     if (strstr(d->desc, "COPTER") || strstr(d->desc, "copter") || (d->type[0] && starts(d->type, HELI))) return GFX_HELI;
     if (d->type[0] && starts(d->type, HEAVY)) return GFX_HEAVY;
     return (d->have & RJ_GS) && d->gs < 180 && (!(d->have & RJ_ALT) || d->alt < 12000) ? GFX_LIGHT : GFX_JET;

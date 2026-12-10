@@ -295,6 +295,7 @@ static void test_gfx(void)
     strcpy(d.cat, "A7"); CHECK(rm_kind(&d) == GFX_HELI);
     strcpy(d.cat, "A5"); CHECK(rm_kind(&d) == GFX_HEAVY);
     strcpy(d.cat, "A3"); CHECK(rm_kind(&d) == GFX_JET);
+    strcpy(d.cat, "A2"); CHECK(rm_kind(&d) == GFX_JET);       /* a Citation, an ATR 72 */
     strcpy(d.cat, "A1"); CHECK(rm_kind(&d) == GFX_LIGHT);
     strcpy(d.cat, "B1"); CHECK(rm_kind(&d) == GFX_LIGHT);
     d.cat[0] = 0;
