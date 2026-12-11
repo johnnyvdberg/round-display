@@ -549,10 +549,10 @@ test('console session: output, interleaved logs, errors and crashes kept apart',
 
 test('radar console output parses', () => {
   const st = parse.radar([
-    'radar scope  zoom 12  range 20.0  centre EHRD  aircraft 41  poll 2  sel 484000  airport EHAM  open airport  pick 1  layers 11001',
+    'radar scope  zoom 12  range 20.0  centre EHRD  aircraft 41  poll 2  sel 484000  airport EHAM  open airport  hover -1  layers 11001',
     'centre_here 179 306', 'row wifi ok MyNet', 'row map ok 399 airports', 'row traffic ok 41 aircraft'].join('\n'));
   assert.deepEqual({ ...st, rows: undefined }, {
-    scope: true, zoom: 12, range: 20, aircraft: 41, poll: 2, pick: 1, centre: 'EHRD', sel: '484000', airport: 'EHAM',
+    scope: true, zoom: 12, range: 20, aircraft: 41, poll: 2, hover: -1, centre: 'EHRD', sel: '484000', airport: 'EHAM',
     open: 'airport', layers: '11001', centreHere: [179, 306], rows: undefined });
   assert.deepEqual(st.rows.map, { state: 'ok', text: '399 airports' });
   assert.equal(parse.radar('radar loading\nrow wifi busy joining\nrow map ok 399 airports\nrow traffic wait \n').scope, false);
@@ -609,12 +609,13 @@ function restartingKnob({ drop = false } = {}) {
           + 'psram     free 6123456  min 6000000  largest 5000000\nlvgl stack left 6568\n@ok mem 1\n';
         case 'radar':
           if (st.mode !== 'radar') return '@err radar: not in the radar (open radar)\n';
-          return `radar scope  zoom 12  range 20.0  centre HOME  aircraft 3  poll 1  sel 000000  airport -  open ${st.open}  pick 0  layers 11001\n`
+          return `radar scope  zoom 12  range 20.0  centre HOME  aircraft 3  poll 1  sel 000000  airport -  open ${st.open}  hover -1  layers 11001\n`
             + 'row wifi ok Net\nrow map ok 399 airports\nrow traffic ok 3 aircraft\n@ok radar 2\n';
-        case 'press': st.open = 'menu'; return '@ok press 900\n';
+        case 'press':                    // a long press opens the ring; lifted on Exit (the bottom): out
+          if (st.mode === 'radar' && Math.abs(+a[0] - 180) < 30 && +a[1] > 290 && +a[2] >= 500) { restart('home'); return ''; }
+          return '@ok press 900\n';
         case 'tap':
-          if (st.mode === 'radar' && st.open === 'menu' && a[0] === '180' && a[1] === '321') { restart('home'); return ''; }
-          if (st.open === 'menu') st.open = '-';
+          if (st.open !== '-') st.open = '-';
           return '@ok tap 140\n';
         default: return `@err ${name}: unknown command (try help)\n`;
       }
@@ -637,7 +638,7 @@ for (const drop of [false, true]) {
     assert.equal(r.crashed, null);
     assert.deepEqual(r.results.map((x) => x.name), [
       'radar: the menu item restarts the knob into the radar; its map loads',
-      'radar: Exit in the layer menu restarts the knob into its own screens']);
+      'radar: Exit in the ring menu restarts the knob into its own screens']);
   });
 }
 

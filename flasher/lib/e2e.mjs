@@ -529,7 +529,7 @@ export const RADAR_TESTS = [
 ];
 
 export const RADAR_EXIT = {
-  name: 'radar: Exit in the layer menu restarts the knob into its own screens',
+  name: 'radar: Exit in the ring menu restarts the knob into its own screens',
   run: async (k) => {
     const r = await radar(k);
     if (r?.scope) {
