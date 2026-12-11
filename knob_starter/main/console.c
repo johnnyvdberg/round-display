@@ -516,7 +516,7 @@ static const char *cmd_wifi(int argc, char **argv)
     } else if (strcmp(what, "status")) {
         return "wifi <status|setup|on|off|tcp|selftest>";
     }
-    static const char *const st[] = { "off", "setup", "setup-joined", "connecting", "ready", "failed" };
+    static const char *const st[] = { "off", "starting", "setup", "setup-joined", "connecting", "ready", "failed" };   /* net_state_t */
     net_info_t ni;
     netcfg_get(&ni);
     printf("wifi %s  ssid \"%s\"  url %s\n", (unsigned)ni.state < sizeof st / sizeof st[0] ? st[ni.state] : "?",

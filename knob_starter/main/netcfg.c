@@ -460,7 +460,13 @@ static void http_start(void)
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (state() == NET_CONNECTING) esp_wifi_connect();
+        if (state() == NET_CONNECTING) {
+            esp_err_t e = esp_wifi_connect();
+            if (e != ESP_OK) {                      /* no DISCONNECTED follows: say so, don't wait */
+                ESP_LOGE(TAG, "connect: %s", esp_err_to_name(e));
+                set_state(NET_FAILED, NULL);
+            }
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
         if (state() == NET_SETUP) set_state(NET_SETUP_JOINED, "http://" AP_IP "/");
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -592,12 +598,11 @@ esp_err_t netcfg_start(bool setup)
 
     char ssid[33] = "", pass[65] = "";
     bool have = saved_wifi(ssid, pass);
-    if (have) {
-        wifi_config_t c = { 0 };
-        memcpy(c.sta.ssid, ssid, strnlen(ssid, sizeof c.sta.ssid));      /* need not end in a NUL */
-        memcpy(c.sta.password, pass, strnlen(pass, sizeof c.sta.password));
-        esp_wifi_set_config(WIFI_IF_STA, &c);
-    }
+    /* the station's network is set after the mode: before it, the driver refuses it
+     * (ESP_ERR_WIFI_MODE) and the station starts with no network to join */
+    wifi_config_t sta = { 0 };
+    memcpy(sta.sta.ssid, ssid, strnlen(ssid, sizeof sta.sta.ssid));      /* need not end in a NUL */
+    memcpy(sta.sta.password, pass, strnlen(pass, sizeof sta.sta.password));
     portENTER_CRITICAL(&s_lock);
     strlcpy(s_info.ssid, ssid, sizeof s_info.ssid);
     portEXIT_CRITICAL(&s_lock);
@@ -605,7 +610,9 @@ esp_err_t netcfg_start(bool setup)
     if (!setup && have) {
         set_state(NET_CONNECTING, "");
         esp_wifi_set_mode(WIFI_MODE_STA);
-        e = esp_wifi_start();                       /* STA_START connects */
+        e = esp_wifi_set_config(WIFI_IF_STA, &sta);
+        if (e != ESP_OK) ESP_LOGE(TAG, "saved network \"%s\": %s", ssid, esp_err_to_name(e));
+        if (e == ESP_OK) e = esp_wifi_start();      /* STA_START connects */
     } else {
         uint8_t mac[6];
         esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
@@ -622,6 +629,7 @@ esp_err_t netcfg_start(bool setup)
         set_state(NET_SETUP, "http://" AP_IP "/");
         s_setup_flow = true;
         esp_wifi_set_mode(WIFI_MODE_APSTA);
+        if (have) esp_wifi_set_config(WIFI_IF_STA, &sta);
         esp_wifi_set_config(WIFI_IF_AP, &ap);
         e = esp_wifi_start();
         dns_start();

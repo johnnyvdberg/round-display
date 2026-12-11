@@ -243,6 +243,19 @@ export const TESTS = [
     },
   },
   {
+    name: 'Wi-Fi screen joins the saved network and shows the page address',
+    run: async (k) => {
+      check(parse.screen(await k('open wifi')) === 'wifi', 'open wifi');
+      let t = await k('wifi status');
+      if (/ssid ""/.test(t)) { await k('open home'); throw new Skip('no saved network'); }
+      for (let i = 0; i < 20 && parse.wifi(t) === 'connecting'; i++) { await k('wait 1000'); t = await k('wifi status'); }
+      const st = parse.wifi(t);
+      await k('open home');
+      check(st === 'ready', `still "${st}" after 20 s (${t.trim()})`);
+      check(/url http:\/\/\d+\.\d+\.\d+\.\d+\//.test(t), `no page address: ${t.trim()}`);
+    },
+  },
+  {
     name: 'Wi-Fi screen from the UI starts Wi-Fi; leaving it stops it',
     run: async (k) => {
       check(parse.screen(await k('open wifi')) === 'wifi', 'open wifi');
