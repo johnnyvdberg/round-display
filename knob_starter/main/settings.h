@@ -19,7 +19,12 @@ typedef struct {
     bool     ha_home;
     int32_t  ha_lat, ha_lon;
     char     radar_centre[5];  /* the airport the radar was last centred on ("" home) */
+    uint8_t  brightness;      /* backlight, percent (BRIGHTNESS_MIN..100) */
+    uint8_t  rotation;        /* screen turned clockwise by this many quarter turns, 0-3 */
 } settings_t;
+
+#define BRIGHTNESS_MIN  5
+#define BRIGHTNESS_STEP 5
 
 enum {
     SET_CHG_NAME    = 1 << 0,
@@ -28,6 +33,7 @@ enum {
     SET_REQ_FORGET  = 1 << 3,  /* forget the Bluetooth proxy */
     SET_REQ_REBOOT  = 1 << 4,
     SET_CHG_DEEP    = 1 << 5,
+    SET_CHG_DISPLAY = 1 << 6,  /* brightness or rotation */
 };
 
 void       settings_load(void);                  /* after nvs_flash_init() */

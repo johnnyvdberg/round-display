@@ -45,6 +45,7 @@
 #define BOARD_LCD_PIN_D3        18
 #define BOARD_LCD_PIN_RST       21
 #define BOARD_LCD_PIN_BL        47      /* backlight, LEDC PWM                                */
+#define BOARD_LCD_ROTATION      0       /* default quarter turns clockwise (Settings > Display) */
 #define BOARD_LCD_PIN_TE        48      /* panel's tearing-effect OUTPUT: we only read it.
                                            Deliberately not in BOARD_ASSERT_FREE (reserved
                                            against any output use). */

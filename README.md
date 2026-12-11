@@ -252,7 +252,7 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
   Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.
 - **Radar** (in the menu, last before Settings): local air traffic. See [Radar](#radar) below.
-- **Settings:** Wi-Fi & setup, USB drive, haptics, and the stress test.
+- **Settings:** Wi-Fi & setup, display (brightness and rotation: tap one, turn the knob), USB drive, haptics, update, and the stress test.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
   when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
   device list, the knob shows two demo rooms.

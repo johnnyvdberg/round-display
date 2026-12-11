@@ -188,11 +188,7 @@ static const sh8601_lcd_init_cmd_t s_lcd_init_cmds[] = {
     {0x21, (uint8_t[]){0x00}, 1, 0},
     {0x11, (uint8_t[]){0x00}, 1, 120},
     {0x29, (uint8_t[]){0x00}, 1, 0},
-#ifdef BOARD_LCD_ROTATE_90
-    {0x36, (uint8_t[]){0x60}, 1, 0},
-#else
-    {0x36, (uint8_t[]){0x00}, 1, 0},
-#endif
+    {0x36, (uint8_t[]){0x00}, 1, 0},   /* MADCTL; display.c sets the rotation after init */
     /* ---- additions, not in the vendor table (ST77916 datasheet V1.0) ---- */
     {0x3A, (uint8_t[]){0x55}, 1, 0},   /* COLMOD 16-bit RGB565; power-on default is 18-bit */
     {0x35, (uint8_t[]){0x00}, 1, 0},   /* TEON, V-blank only: pulses the TE pin (GPIO48)   */

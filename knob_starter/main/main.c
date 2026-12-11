@@ -90,6 +90,35 @@ static bool haptics_on(void) { return haptic_enabled(); }
 
 static void update_request(void) { ota_request(false); }   /* restarts */
 
+static uint8_t brightness_duty(int pct) { return (uint8_t)((pct * 255 + 50) / 100); }
+
+/* Display screen: the knob moves brightness or rotation by delta (0 = read). Applied here at
+ * once, saved for the next boot. */
+static int brightness(int delta)
+{
+    settings_t s = settings_get();
+    if (!delta) return s.brightness;
+    int v = s.brightness + delta * BRIGHTNESS_STEP;
+    if (v < BRIGHTNESS_MIN) v = BRIGHTNESS_MIN;
+    if (v > 100) v = 100;
+    if (v != s.brightness) {
+        s.brightness = (uint8_t)v;
+        settings_put(&s);
+        display_set_level(brightness_duty(v));
+    }
+    return v;
+}
+
+static int rotation(int delta)
+{
+    settings_t s = settings_get();
+    if (!delta) return s.rotation;
+    s.rotation = (uint8_t)((s.rotation + delta) & 3);
+    settings_put(&s);
+    display_set_rotation(s.rotation);
+    return s.rotation;
+}
+
 static void welcome_done(void)
 {
     settings_t s = settings_get();
@@ -104,6 +133,8 @@ static const ui_cb_t s_ui_cb = {
     .on_menu_pick = app_on_menu_pick,
     .toggle_haptics = toggle_haptics,
     .haptics_on = haptics_on,
+    .brightness = brightness,
+    .rotation = rotation,
     .on_welcome_done = welcome_done,
     .on_update = update_request,
 };
@@ -116,6 +147,10 @@ static void apply_settings(void)
     settings_t s = settings_get();
     if (c & SET_CHG_HAPTICS) haptic_set_enabled(s.haptics);
     if ((c & SET_CHG_NAME) && !S_MODE_OTHER) link_set_name(s.name);
+    if (c & SET_CHG_DISPLAY) {                 /* no-ops when the Display screen already did it */
+        display_set_level(brightness_duty(s.brightness));
+        display_set_rotation(s.rotation);
+    }
     if ((c & SET_REQ_FORGET) && !S_MODE_OTHER) link_forget();
     if (c & SET_REQ_REBOOT) {
         ESP_LOGI(TAG, "restart requested from the setup page");
@@ -291,7 +326,7 @@ static void app_task(void *arg)
 #if BOARD_DIM_AFTER_S
         /* Dim step before the screen goes off (only if that is later than the dim). */
         bool dim = idle > BOARD_DIM_AFTER_S * 1000u && (sleep_s == 0 || sleep_s > BOARD_DIM_AFTER_S);
-        display_dim(dim, BOARD_BACKLIGHT_DIM_DUTY);
+        display_dim(dim, BOARD_BACKLIGHT_DIM_DUTY);  /* never brighter than the user's level */
 #endif
         if (sleep_s && idle > sleep_s * 1000u) sleep_display();
     }
@@ -343,6 +378,7 @@ void app_main(void)
     settings_load();
     settings_t set = settings_get();
     haptic_set_enabled(set.haptics);
+    display_set_rotation(set.rotation);        /* before the first frame: the backlight is still off */
     if (!s_ota) ota_health_start();            /* a new version on trial: it has 30 s to prove itself */
     if (s_ota) {
         ESP_LOGI(TAG, "update mode");
@@ -360,6 +396,6 @@ void app_main(void)
         if (!set.onboarded) ui_open_network(true);   /* first boot: Wi-Fi setup QR code */
         display_unlock();
     }
-    display_show(BOARD_BACKLIGHT_DUTY);        /* no power-up noise flash */
+    display_show(brightness_duty(set.brightness));   /* no power-up noise flash */
     xTaskCreate(app_task, "app", 6144, NULL, 4, NULL);
 }

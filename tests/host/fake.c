@@ -86,6 +86,7 @@ bool link_lost(void) { bool l = fake_lost; fake_lost = false; return l; }
 /* ------------------------------------------------------------------- ui ---- */
 ui_view_t ui_view(void) { LOCKED(); return fake_view; }
 void ui_wake(void) { LOCKED(); if (fake_view == UI_VIEW_MENU) fake_view = s_under_menu; }
+ui_knob_t ui_knob(int delta) { LOCKED(); (void)delta; return UI_KNOB_NONE; }
 void ui_show_home(void) { LOCKED(); fake_view = UI_VIEW_HOME; }
 void ui_set_room(const ui_room_t *r) { LOCKED(); (void)r; }
 void ui_show_dial(void) { LOCKED(); fake_view = UI_VIEW_DIAL; }

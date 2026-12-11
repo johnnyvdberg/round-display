@@ -58,6 +58,7 @@ static const ui_cb_t *s_cb;
 static lv_obj_t *s_main_scr, *s_body, *s_home, *s_dialview, *s_enview;
 static bool s_stress;
 static lv_obj_t *s_set_scr;              /* settings screen, if open */
+static lv_obj_t *s_disp_scr;             /* display screen, if open */
 
 /* --------------------------------------------------------------- helpers ---- */
 static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int y)
@@ -1581,6 +1582,7 @@ static void set_close(void) { screen_close(&s_set_scr); }
 static void set_back_cb(lv_event_t *e) { set_close(); }
 static void set_net_cb(lv_event_t *e) { set_close(); ui_open_network(false); }
 static void set_usb_cb(lv_event_t *e) { set_close(); ui_open_usb_drive(); }
+static void set_disp_cb(lv_event_t *e) { set_close(); ui_open_display(); }
 static void set_stress_cb(lv_event_t *e) { set_close(); stress_toggle(); }
 static void set_update_cb(lv_event_t *e)
 {
@@ -1598,10 +1600,11 @@ void ui_open_settings(void)
 {
     if (s_set_scr) return;
     s_set_scr = screen_new();
-    lv_obj_t *title = caps_label(s_set_scr, -128, 200);
+    lv_obj_t *title = caps_label(s_set_scr, -158, 200);
     lv_label_set_text(title, "SETTINGS");
     static const struct { const char *text; lv_event_cb_t cb; bool outline; } items[] = {
         { "Wi-Fi & setup", set_net_cb,     false },
+        { "Display",       set_disp_cb,    false },
         { "USB drive",     set_usb_cb,     false },
         { "Haptics",       set_haptics_cb, false },
         { "Update",        set_update_cb,  false },
@@ -1609,18 +1612,86 @@ void ui_open_settings(void)
         { "Back",          set_back_cb,    true },
     };
     for (size_t i = 0; i < sizeof items / sizeof items[0]; i++) {
-        lv_obj_t *b = pill(s_set_scr, items[i].text, 200, items[i].outline ? lv_color_black() : COLOR_BUTTON, items[i].cb);
+        lv_obj_t *b = pill(s_set_scr, items[i].text, 180, items[i].outline ? lv_color_black() : COLOR_BUTTON, items[i].cb);
         if (items[i].outline) {
             lv_obj_set_style_border_color(b, COLOR_OFF, 0);
             lv_obj_set_style_border_width(b, 1, 0);
             lv_obj_set_style_text_color(lv_obj_get_child(b, 0), COLOR_MUTED, 0);
         }
-        lv_obj_align(b, LV_ALIGN_CENTER, 0, -96 + (int)i * 44);   /* the last still inside the circle */
+        lv_obj_align(b, LV_ALIGN_CENTER, 0, -118 + (int)i * 42);  /* 7 rows: the last ends at y 154, inside the circle */
         if (items[i].cb == set_haptics_cb) s_set_haptics = b;
     }
     bool on = s_cb && s_cb->haptics_on ? s_cb->haptics_on() : false;
     pill_set_text(s_set_haptics, on ? "Haptics on" : "Haptics off");
     lv_screen_load(s_set_scr);
+}
+
+/* ---------------------------------------------------------------- display ----
+ * One big value and two choices under it: the knob changes the lit one. Rotation takes
+ * effect at once (the whole screen turns), so the screen shows where "up" now is. */
+static lv_obj_t *s_disp_num, *s_disp_unit, *s_disp_what, *s_disp_pick[2];
+static int s_disp_sel;                       /* 0 = brightness, 1 = rotation */
+
+static void disp_update(void)
+{
+    int v = 0;
+    if (s_cb && s_cb->brightness && s_disp_sel == 0) v = s_cb->brightness(0);
+    if (s_cb && s_cb->rotation && s_disp_sel == 1) v = s_cb->rotation(0) * 90;
+    char num[8];
+    lv_snprintf(num, sizeof num, "%d", v);
+    set_text(s_disp_num, num);
+    set_text(s_disp_unit, s_disp_sel ? "\xC2\xB0" : "%");
+    set_text(s_disp_what, s_disp_sel ? "turn to rotate" : "turn to change");
+    for (int i = 0; i < 2; i++) {
+        bool on = i == s_disp_sel;
+        lv_obj_set_style_bg_color(s_disp_pick[i], on ? COLOR_ACCENT : COLOR_BUTTON, 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(s_disp_pick[i], 0), on ? COLOR_ON_ACC : COLOR_TEXT, 0);
+    }
+}
+
+static void disp_close(void) { screen_close(&s_disp_scr); }
+static void disp_done_cb(lv_event_t *e) { disp_close(); }
+static void disp_pick_cb(lv_event_t *e)
+{
+    s_disp_sel = lv_event_get_target_obj(e) == s_disp_pick[1];
+    disp_update();
+}
+
+void ui_open_display(void)
+{
+    if (s_disp_scr) return;
+    s_disp_scr = screen_new();
+    lv_obj_t *title = caps_label(s_disp_scr, -124, 200);
+    lv_label_set_text(title, "DISPLAY");
+    number_row(s_disp_scr, -40, &s_disp_num, &s_disp_unit);
+    s_disp_what = label(s_disp_scr, &jost_14, COLOR_MUTED, 18);
+    s_disp_pick[0] = pill(s_disp_scr, "Brightness", 120, COLOR_BUTTON, disp_pick_cb);
+    s_disp_pick[1] = pill(s_disp_scr, "Rotation", 120, COLOR_BUTTON, disp_pick_cb);
+    lv_obj_align(s_disp_pick[0], LV_ALIGN_CENTER, -64, 66);
+    lv_obj_align(s_disp_pick[1], LV_ALIGN_CENTER, 64, 66);
+    lv_obj_t *done = pill(s_disp_scr, "Done", 104, COLOR_BUTTON, disp_done_cb);
+    lv_obj_set_style_border_color(done, COLOR_OFF, 0);
+    lv_obj_set_style_border_width(done, 1, 0);
+    lv_obj_align(done, LV_ALIGN_CENTER, 0, 118);
+    s_disp_sel = 0;
+    disp_update();
+    lv_screen_load(s_disp_scr);
+}
+
+ui_knob_t ui_knob(int delta)
+{
+    if (!s_disp_scr || lv_screen_active() != s_disp_scr || !s_cb) return UI_KNOB_NONE;
+    int step = delta > 0 ? 1 : -1;
+    if (s_disp_sel == 1) {
+        if (!s_cb->rotation) return UI_KNOB_NONE;
+        s_cb->rotation(step);                    /* round and round */
+    } else {
+        if (!s_cb->brightness) return UI_KNOB_NONE;
+        int before = s_cb->brightness(0);
+        if (s_cb->brightness(step) == before) return UI_KNOB_LIMIT;
+    }
+    disp_update();
+    return UI_KNOB_MOVED;
 }
 
 /* ---------------------------------------------------------- Wi-Fi & setup ----
@@ -1886,6 +1957,7 @@ const char *ui_screen_name(void)
     if (s_upd_scr) return "update";
     if (s_usb_scr) return "usb";
     if (s_net_scr) return "wifi";
+    if (s_disp_scr) return "display";
     if (s_set_scr) return "settings";
     static const char *const names[] = { "home", "dial", "covers", "energy", "menu", "other" };
     return names[ui_view()];
@@ -1894,6 +1966,7 @@ const char *ui_screen_name(void)
 void ui_close_screens(void)
 {
     if (s_set_scr) set_close();
+    if (s_disp_scr) disp_close();
     if (s_net_scr) { netcfg_stop(); net_close(); }
 }
 

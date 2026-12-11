@@ -600,7 +600,14 @@ void app_knob(int delta, uint32_t dt_ms)
         return;
     }
     if (v == UI_VIEW_COVERS) { group_knob(delta, dt_ms); return; }
-    if (v != UI_VIEW_DIAL) return;           /* menu, settings, Wi-Fi or USB screen */
+    if (v == UI_VIEW_OTHER) {                /* a full screen: the Display screen takes turns */
+        ui_knob_t r = UI_KNOB_NONE;
+        if (plat_lock()) { r = ui_knob(delta); plat_unlock(); }
+        if (r == UI_KNOB_LIMIT) app_hit_limit();
+        if (r == UI_KNOB_MOVED) { app_at_limit = false; plat_haptic(PLAT_TICK); }
+        return;
+    }
+    if (v != UI_VIEW_DIAL) return;           /* menu */
     if (app_dial_step(delta, dt_ms) && plat_lock()) {
         show_value(targets_get(app_sel));
         plat_unlock();

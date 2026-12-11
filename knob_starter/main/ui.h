@@ -34,6 +34,8 @@ typedef struct {
     void (*on_menu_pick)(int id);     /* lifted on a device item */
     bool (*toggle_haptics)(void);     /* settings button; returns the new state */
     bool (*haptics_on)(void);
+    int  (*brightness)(int delta);    /* Display screen: knob detents (0 = read); returns percent */
+    int  (*rotation)(int delta);      /* likewise, quarter turns clockwise; returns 0-3 */
     void (*on_welcome_done)(void);    /* the first-boot setup screen was closed */
     void (*on_update)(void);          /* Settings -> Update: restart into the update screen */
 } ui_cb_t;
@@ -141,8 +143,13 @@ void ui_close_screens(void);
 /* Set by the console's touchlog: called whenever the menu's lit segment changes (-1 = none). */
 extern void (*ui_hover_trace)(int k, const char *label);
 
-/* Settings (the menu's Settings item): Wi-Fi & setup, USB drive, haptics, stress test. */
+/* Settings (the menu's Settings item): Wi-Fi & setup, display, USB drive, haptics, stress test. */
 void ui_open_settings(void);
+/* Display: brightness and rotation, set with the knob (tap one to choose which). */
+void ui_open_display(void);
+/* A knob turn for a full screen that takes it (Display). UI_KNOB_NONE: not for the UI. */
+typedef enum { UI_KNOB_NONE, UI_KNOB_MOVED, UI_KNOB_LIMIT } ui_knob_t;
+ui_knob_t ui_knob(int delta);
 
 /* Wi-Fi setup / configuration with QR codes (netcfg.h). welcome = first-boot wording. */
 void ui_open_network(bool welcome);
