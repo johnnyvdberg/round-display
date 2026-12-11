@@ -39,6 +39,7 @@ static char *s_body;                  /* PSRAM */
 static size_t s_len;
 static bool s_paused;
 static uint32_t s_retry_after_ms;     /* the feed's Retry-After, from this answer's headers */
+static uint32_t s_first_ms;           /* when this answer's headers came: it was made just before */
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -61,6 +62,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static esp_err_t on_http(esp_http_client_event_t *e)
 {
+    if (e->event_id == HTTP_EVENT_ON_HEADER && !s_first_ms) s_first_ms = now_ms();
     if (e->event_id == HTTP_EVENT_ON_HEADER && !strcasecmp(e->header_key, "Retry-After")) {
         long s = strtol(e->header_value, NULL, 10);   /* seconds; an HTTP date reads as 0: our own backoff */
         if (s > 0) s_retry_after_ms = (uint32_t)(s > 3600 ? 3600 : s) * 1000;
@@ -95,6 +97,7 @@ static bool poll_feed(esp_http_client_handle_t *c, int f, char *why, size_t n, i
     }
     s_len = 0;
     s_retry_after_ms = 0;
+    s_first_ms = 0;
     esp_err_t err = esp_http_client_perform(*c);
     int status = err == ESP_OK ? esp_http_client_get_status_code(*c) : 0;
     *status_out = status;
@@ -106,7 +109,7 @@ static bool poll_feed(esp_http_client_handle_t *c, int f, char *why, size_t n, i
         return false;
     }
     s_body[s_len] = 0;
-    s_cb->body(s_body, s_len, now_ms(), FEEDS[f].name);
+    s_cb->body(s_body, s_len, s_first_ms ? s_first_ms : now_ms(), FEEDS[f].name);
     return true;
 }
 

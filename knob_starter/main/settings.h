@@ -21,7 +21,13 @@ typedef struct {
     char     radar_centre[5];  /* the airport the radar was last centred on ("" home) */
     uint8_t  brightness;      /* backlight, percent (BRIGHTNESS_MIN..100) */
     uint8_t  rotation;        /* screen turned clockwise by this many quarter turns, 0-3 */
+    /* the radar's Layers and Settings rings (radar_prefs_t) */
+    uint8_t  radar_layers;    /* bit per layer */
+    uint8_t  radar_flags;     /* RADAR_SHOW_* */
+    uint8_t  radar_limit;     /* aircraft limit preset, 0..RADAR_LIMITS-1 */
 } settings_t;
+
+enum { RADAR_SHOW_STATUS = 1, RADAR_SHOW_FPS = 2, RADAR_SHOW_ZOOM = 4 };
 
 #define BRIGHTNESS_MIN  5
 #define BRIGHTNESS_STEP 5
@@ -45,3 +51,4 @@ uint32_t   settings_take_changes(void);          /* and clears them */
 void       settings_ha_home(double lat, double lon);   /* saved when it moved (~10 m) */
 bool       settings_radar_home(double *lat, double *lon);   /* false: no home known */
 void       settings_radar_centre(const char *ident);        /* saved when it changed; "" home */
+void       settings_radar_prefs(uint8_t layers, uint8_t flags, uint8_t limit);   /* saved when changed */

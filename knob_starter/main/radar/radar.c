@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_attr.h"
+#include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "display.h"
@@ -71,7 +72,14 @@ static void centred_cb(int k)
     ESP_LOGI(TAG, "centred on %s", k > 0 ? id : "home");
 }
 
-static const radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb };
+/* with the display lock held (the UI's): a layer or setting changed, kept for next time */
+static void prefs_cb(const radar_prefs_t *p)
+{
+    settings_radar_prefs(p->layers, (p->status ? RADAR_SHOW_STATUS : 0) | (p->fps ? RADAR_SHOW_FPS : 0) |
+                         (p->zoom ? RADAR_SHOW_ZOOM : 0), p->limit);
+}
+
+static const radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb, .prefs = prefs_cb };
 
 static void collect(const rj_ac_t *a, void *ctx)
 {
@@ -100,7 +108,7 @@ static void failed_cb(const char *why)
 }
 
 /* parsed with no lock held (it takes a while), then into the model at once */
-static void body_cb(const char *json, size_t len, uint32_t now, const char *source)
+static void body_cb(const char *json, size_t len, uint32_t first_ms, const char *source)
 {
     s_nb = 0;
     double t;
@@ -116,8 +124,8 @@ static void body_cb(const char *json, size_t len, uint32_t now, const char *sour
         s_nb = RM_MAX;
     }
     if (!display_lock(-1)) return;
-    for (int i = 0; i < s_nb; i++) rm_add(&s_m, &s_batch[i], now);
-    rm_poll_done(&s_m, now);
+    /* now, not when it came: parsing and the lock took a while, the ages count it */
+    rm_answer(&s_m, s_batch, s_nb, t, first_ms, (uint32_t)(esp_timer_get_time() / 1000));
     char row[32];
     snprintf(row, sizeof row, "%d aircraft", s_m.n);
     radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_OK, row);
@@ -157,7 +165,12 @@ void radar_start(void)
     ok = ok && rm_init(&s_m, &s_map, s_clat, s_clon);
     s_batch = ok ? RADAR_CALLOC(BATCH, sizeof *s_batch) : NULL;
     ok = ok && s_batch;
+    settings_t set = settings_get();
+    const radar_prefs_t prefs = { .layers = set.radar_layers, .status = set.radar_flags & RADAR_SHOW_STATUS,
+                                  .fps = set.radar_flags & RADAR_SHOW_FPS, .zoom = set.radar_flags & RADAR_SHOW_ZOOM,
+                                  .limit = set.radar_limit };
     if (display_lock(-1)) {
+        radar_ui_prefs(&prefs);
         ok = ok && radar_ui_open(&s_map, &s_m, START_ZOOM, centre, s_lat, s_lon);
         char row[32];
         snprintf(row, sizeof row, "%d airports", s_map.n_apt);
@@ -202,6 +215,9 @@ const char *radar_console(int argc, char **argv)
     RADAR_FREE(buf);
     return NULL;
 }
+
+bool radar_fps_wanted(void) { return s_on && radar_ui_fps_wanted(); }
+void radar_fps(const char *text) { radar_ui_fps(text); }
 
 void radar_sleep(void) { radar_net_pause(true); }
 void radar_wake(void) { radar_net_pause(false); }

@@ -55,7 +55,7 @@ export const parse = {
     const here = /centre_here (\d+) (\d+)/.exec(t);
     return {
       scope: m[1] === 'scope', zoom: num(/zoom (\d+)/, t), range: num(/range ([\d.]+)/, t),
-      aircraft: num(/aircraft (\d+)/, t), poll: num(/poll (-?\d+)/, t), pick: num(/pick (\d+)/, t),
+      aircraft: num(/aircraft (\d+)/, t), poll: num(/poll (-?\d+)/, t), hover: num(/hover (-?\d+)/, t),
       centre: word(/centre (\S+)/), sel: word(/sel (\S+)/), airport: word(/airport (\S+)/), open: word(/open (\S+)/),
       layers: word(/layers (\d+)/), centreHere: here ? [+here[1], +here[2]] : null,
       rows: Object.fromEntries([...t.matchAll(/^row (\S+) (\S+) ?(.*)$/gm)].map((r) => [r[1], { state: r[2], text: r[3] }])),
@@ -321,11 +321,6 @@ export const TESTS = [
 ];
 
 /* ---- the radar ---- */
-const SHOW = [180, 298];              // the list of centres: Show
-const MENU_CENTRE = [180, 176];       // the layer menu: the centre (opens the list)
-const MENU_PATHS = [180, 38];         // the layer menu: Paths
-const MENU_EMPTY = [180, 250];        // the layer menu: no button (closes it)
-const MENU_EXIT = [180, 321];
 const d2 = (a, x, y) => (a.x - x) ** 2 + (a.y - y) ** 2;
 
 async function radar(k) { return parse.radar(await k('radar')); }
@@ -336,8 +331,8 @@ async function scope(k) {
   check(r, 'the radar command answers nothing like a radar');
   if (!r.scope) throw new Skip(`the radar is still loading (Wi-Fi ${r.rows.wifi?.state} "${r.rows.wifi?.text}", traffic ${r.rows.traffic?.state} "${r.rows.traffic?.text}")`);
   for (let i = 0; i < 3 && r.open !== '-'; i++) {           // a card or the menu left open
-    if (r.open === 'menu') await k(`tap ${MENU_EMPTY.join(' ')}`);
-    else if (r.open === 'pick' || r.open === 'details') await k('tap 180 30');
+    if (['menu', 'layers', 'position', 'settings'].includes(r.open)) await k('tap 180 180');   // a ring: its middle
+    else if (r.open === 'details') await k('tap 180 30');
     else await k(`tap ${(await emptySpot(k)).join(' ')}`);
     r = await radar(k);
   }
@@ -356,14 +351,23 @@ async function emptySpot(k) {
   throw new Skip('the scope is too busy to find an empty spot');
 }
 
-async function pickCentre(k, steps) {
-  await k('press 180 180 900');                               // a long press: the layer menu
-  check((await radar(k)).open === 'menu', 'a long press did not open the layer menu');
-  await k(`tap ${MENU_CENTRE.join(' ')}`);
-  check((await radar(k)).open === 'pick', 'the centre in the layer menu did not open the list');
-  if (steps) await k(`knob ${steps} 60`);
-  await k('wait 400');                                        // the roller's animation
-  await k(`tap ${SHOW.join(' ')}`);
+/** Segment k of n of a radar ring (0 at the bottom, clockwise), as radar_ui.c lays them out. */
+function seg(k, n) {
+  const a = (90 + 360 * k / n) * Math.PI / 180;
+  return [Math.round(180 + 133 * Math.cos(a)), Math.round(180 + 133 * Math.sin(a))];
+}
+const RING = { exit: 0, layers: 1, position: 2, settings: 3, n: 4 };
+
+/** A long press on a segment of the radar's ring: the finger lifts there, which picks it. */
+async function ring(k, item) {
+  await k(`press ${seg(RING[item], RING.n).join(' ')} 900`);
+  await k('wait 300');
+  return radar(k);
+}
+
+async function centreHome(k) {
+  check((await ring(k, 'position')).open === 'position', 'Position in the ring did not open its ring');
+  await k(`tap ${seg(0, 2).join(' ')}`);                     // Home: segment 0, at the bottom whatever n is
   await k('wait 300');
   return radar(k);
 }
@@ -469,24 +473,26 @@ export const RADAR_TESTS = [
       check(parse.radarCentre(await k('settings')) === target.ident, 'the new centre was not saved');
       const apt = parse.airports(await k('radar apt')).find((a) => a.ident === target.ident);
       check(!apt || d2(apt, 180, 180) < 12 * 12, `${target.ident} is drawn at ${apt?.x},${apt?.y}, not in the middle`);
-      r = await pickCentre(k, -40);                            // the list, to its top: home
-      check(r.centre === 'HOME', `the list did not go back home (centre ${r.centre})`);
+      r = await centreHome(k);                                  // the Position ring: Home
+      check(r.centre === 'HOME' && r.open === '-', `Position > Home: centre ${r.centre}, open ${r.open}`);
       check(parse.radarCentre(await k('settings')) === '', 'home was not saved as the centre');
     },
   },
   {
-    name: 'radar: the layer menu turns a layer on and off',
+    name: 'radar: the ring menu: Layers turns a layer on and off, it is kept',
     run: async (k) => {
       const r0 = await scope(k);
-      await k('press 180 180 900');
-      check((await radar(k)).open === 'menu', 'a long press did not open the layer menu');
-      await k(`tap ${MENU_PATHS.join(' ')}`);
+      check((await ring(k, 'layers')).open === 'layers', 'a long press on Layers did not open the Layers ring');
+      const paths = seg(2, 5).join(' ');
+      await k(`tap ${paths}`);
       const r1 = await radar(k);
-      check(r1.layers[2] !== r0.layers[2] && r1.open === 'menu', `Paths: layers ${r0.layers} -> ${r1.layers}`);
-      await k(`tap ${MENU_PATHS.join(' ')}`);
+      check(r1.layers[2] !== r0.layers[2] && r1.open === 'layers', `Paths: layers ${r0.layers} -> ${r1.layers}`);
+      await k(`tap ${paths}`);
       check((await radar(k)).layers === r0.layers, 'Paths again did not put it back');
-      await k(`tap ${MENU_EMPTY.join(' ')}`);
-      check((await radar(k)).open === '-', 'a tap beside the buttons did not close the menu');
+      await k('tap 180 180');
+      check((await radar(k)).open === '-', 'a tap in the middle did not close the ring');
+      await k('press 180 180 900');                            // a long press lifted in the middle: nothing
+      check((await radar(k)).open === '-', 'a long press lifted in the middle left a ring open');
     },
   },
   {
@@ -528,9 +534,7 @@ export const RADAR_EXIT = {
     const r = await radar(k);
     if (r?.scope) {
       await scope(k);                                         // nothing over the middle of the scope
-      await k('press 180 180 900');
-      check((await radar(k)).open === 'menu', 'a long press did not open the layer menu');
-      const t = await k.restart(`tap ${MENU_EXIT.join(' ')}`);
+      const t = await k.restart(`press ${seg(RING.exit, RING.n).join(' ')} 900`);   // held on Exit, lifted
       check(parse.screen(t) !== 'radar', 'Exit came back to the radar');
     } else {
       await k.restart('reboot');                              // still loading: no menu to exit from

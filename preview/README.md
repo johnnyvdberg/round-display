@@ -22,8 +22,8 @@ build (the wasm and the radar map are inlined).
 - **Wi-Fi setup:** the first-boot QR screens. *Phone: save Wi-Fi* does what the setup page does.
 - **Radar:** *Radar* in the hold menu (or the **Radar** button) opens the firmware's radar screen
   (`radar_web.c` does `radar.c`'s part) with the real `radar_map.bin`, around Abbenbroek. Turn to zoom, tap an
-  aircraft or an airport's name, tap the card for more, hold for the layers, **Show** (centre on an
-  airport) and **Exit**. As the knob restarts into the radar and out of it, the page starts a new
+  aircraft or an airport's name, tap the card for more, hold and slide for the ring (**Layers**,
+  **Position**: home or an airport, **Settings**: status, fps, zoom label, aircraft limit, and **Exit**). As the knob restarts into the radar and out of it, the page starts a new
   instance both ways, and loads the map only then.
 
   The **Traffic** select under the knob picks where the aircraft come from (changing it opens the

@@ -136,8 +136,7 @@ bool radar_web_body(const char *json, size_t len, uint32_t now_ms, const char *s
         qsort(s_batch, (size_t)s_nb, sizeof *s_batch, nearer);
         s_nb = RM_MAX;
     }
-    for (int i = 0; i < s_nb; i++) rm_add(&s_m, &s_batch[i], now_ms);
-    rm_poll_done(&s_m, now_ms);
+    rm_answer(&s_m, s_batch, s_nb, t, now_ms, now_ms);   /* the page knows no first byte: its clock maps */
     char row[32];
     snprintf(row, sizeof row, "%d aircraft", s_m.n);
     radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_OK, row);

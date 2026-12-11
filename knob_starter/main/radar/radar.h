@@ -10,6 +10,9 @@ bool radar_boot_requested(void);   /* at boot: the radar was asked for (asks onc
 void radar_request(void);          /* restart into the radar */
 void radar_start(void);            /* in radar mode, after display_start(); no lock held */
 bool radar_knob(int delta);        /* zoom; false at the end of the range */
+/* Settings > FPS in the radar's ring: wanted, and the text (display lock held) */
+bool radar_fps_wanted(void);
+void radar_fps(const char *text);
 void radar_sleep(void);            /* the screen went off: no Wi-Fi, no polls */
 void radar_wake(void);             /* back on: the scope as it was, polls again */
 bool radar_active(void);

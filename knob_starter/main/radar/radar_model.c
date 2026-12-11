@@ -6,7 +6,9 @@
 #include "radar_mem.h"
 
 #define HASH 2048                 /* > 2 * RM_MAX */
-#define MAX_RATE 6.0f             /* deg/s: more than a steep turn */
+#ifndef MAX_RATE
+#define MAX_RATE 6.0f                 /* deg/s: more than a steep turn */
+#endif
 
 static unsigned slot_of(uint32_t hex) { return (hex * 2654435761u) >> 21; }   /* 11 bits */
 
@@ -86,7 +88,7 @@ void rm_centre(rm_t *m, const rmap_t *map, double lat, double lon)
     for (int i = 0; i < m->n; i++) {
         rm_ac_t *a = &m->ac[i];
         geo_xy(&m->home, a->d.lat, a->d.lon, &a->x, &a->y);
-        a->ex = a->ey = 0;                        /* nothing to ease: it is where its fix says */
+        a->blend_ms = 0;                          /* nothing to blend: it is where its fix says */
         for (int k = 0; k < a->trail_n; k++) {
             rm_pt_t *p = &a->trail[(a->trail_head + RM_TRAIL - 1 - k) % RM_TRAIL];
             double plat, plon;
@@ -111,8 +113,8 @@ void rm_free(rm_t *m)
     memset(m, 0, sizeof *m);
 }
 
-/* dead reckoning from the fix alone, no easing */
-static void reckon(const rm_ac_t *a, uint32_t now_ms, float *x, float *y, float *trk)
+/* dead reckoning from the fix alone, no blend */
+void rm_reckon(const rm_ac_t *a, uint32_t now_ms, float *x, float *y, float *trk)
 {
     float t = (int32_t)(now_ms - a->fix_ms) / 1000.0f;
     if (t < 0) t = 0;
@@ -137,16 +139,40 @@ static void reckon(const rm_ac_t *a, uint32_t now_ms, float *x, float *y, float 
     *trk = fmodf(th / (float)GEO_RAD + 720.0f, 360.0f);
 }
 
+/* Where it is drawn: the new path, but for RM_BLEND_MS after a fix, a blend from the old one
+ * (where it was drawn and how it moved then, on straight or round its turn) onto it, by
+ * smoothstep: its position and its speed go on from what they were, no jump and no surge. An
+ * error e shows as at most
+ * 1.5 e / RM_BLEND_MS of speed, spread over the blend, not all at once. */
 void rm_pos(const rm_ac_t *a, uint32_t now_ms, float *x, float *y, float *trk)
 {
-    reckon(a, now_ms, x, y, trk);
-    if (a->ex != 0 || a->ey != 0) {
-        float k = expf(-(float)(int32_t)(now_ms - a->ease_ms) / RM_EASE_MS);
-        if (k > 0.002f) {
-            *x += a->ex * k;
-            *y += a->ey * k;
-        }
+    rm_reckon(a, now_ms, x, y, trk);
+    if (!a->blend_ms) return;
+    int32_t dt = (int32_t)(now_ms - a->blend_ms);
+    if (dt >= RM_BLEND_MS) return;
+    if (dt < 0) dt = 0;
+    float s = (float)dt / RM_BLEND_MS, h = s * s * (3 - 2 * s), t = dt / 1000.0f;
+    float ox = a->bx + a->bvx * t, oy = a->by + a->bvy * t;      /* the old path, on as it went */
+    float w = a->brate * (float)GEO_RAD;
+    if (fabsf(w) > 0.01f * (float)GEO_RAD) {         /* turning: on round the same arc */
+        float c = cosf(w * t), sn = sinf(w * t);      /* x east, y north; positive w turns right */
+        ox = a->bx + (a->bvx * sn + a->bvy * (1 - c)) / w;
+        oy = a->by + (a->bvy * sn - a->bvx * (1 - c)) / w;
     }
+    *x = ox + (*x - ox) * h;
+    *y = oy + (*y - oy) * h;
+}
+
+uint32_t rm_answer_ms(rm_t *m, double server_now_s, uint32_t first_ms)
+{
+    if (server_now_s <= 0) return first_ms;
+    double sample = server_now_s * 1000 - first_ms;
+    if (!m->clk_ms) m->clk_off = sample;
+    else m->clk_off -= RM_CLOCK_DRIFT * (int32_t)(first_ms - m->clk_ms) / 1000.0;
+    if (sample > m->clk_off) m->clk_off = sample;
+    m->clk_ms = first_ms ? first_ms : 1;
+    double lag = m->clk_off - sample;                /* how long before its first byte it was made */
+    return lag < 10000 ? first_ms - (uint32_t)(lag + 0.5) : first_ms;
 }
 
 int rm_trail(const rm_ac_t *a, int i, float *x, float *y)
@@ -166,6 +192,19 @@ static void trail_add(rm_ac_t *a)
     a->trail_head = (a->trail_head + 1) % RM_TRAIL;
     if (a->trail_n < RM_TRAIL) a->trail_n++;
     a->trail_ms = a->fix_ms;
+}
+
+void rm_answer(rm_t *m, const rj_ac_t *ac, int n, double server_now_s, uint32_t first_ms, uint32_t now_ms)
+{
+    uint32_t made = rm_answer_ms(m, server_now_s, first_ms);
+    float since = (int32_t)(now_ms - made) > 0 ? (int32_t)(now_ms - made) / 1000.0f : 0;
+    for (int i = 0; i < n; i++) {
+        rj_ac_t d = ac[i];
+        d.seen_pos = (d.have & RJ_SEEN_POS ? d.seen_pos : 0) + since;   /* its age now */
+        d.have |= RJ_SEEN_POS;
+        rm_add(m, &d, now_ms);
+    }
+    rm_poll_done(m, now_ms);
 }
 
 void rm_add(rm_t *m, const rj_ac_t *d, uint32_t now_ms)
@@ -189,10 +228,20 @@ void rm_add(rm_t *m, const rj_ac_t *d, uint32_t now_ms)
     } else {
         a = &m->ac[i];
     }
-    bool known = a->fix_ms != 0, new_fix = !known || (int32_t)(fix - a->fix_ms) > 200 ||
-                 d->lat != a->d.lat || d->lon != a->d.lon;
-    float ox = 0, oy = 0, otrk;
-    if (known) rm_pos(a, now_ms, &ox, &oy, &otrk);
+    /* a new fix is a new position, or the same one reported again well after (standing still):
+     * the same report again, its age grown, changes nothing, however it was timed */
+    bool known = a->fix_ms != 0, new_fix = !known || d->lat != a->d.lat || d->lon != a->d.lon ||
+                 (int32_t)(fix - a->fix_ms) > 5000;
+    float ox = 0, oy = 0, vx = 0, vy = 0, otrk;
+    if (known) {                                  /* where it is drawn, how it moves there */
+        float x0, y0, x1, y1;
+        rm_pos(a, now_ms, &ox, &oy, &otrk);
+        rm_pos(a, now_ms - 100, &x0, &y0, &otrk);
+        rm_pos(a, now_ms + 100, &x1, &y1, &otrk);
+        vx = (x1 - x0) * 5;
+        vy = (y1 - y0) * 5;
+    }
+    float orate = known && !a->d.ground && (int32_t)(now_ms - a->fix_ms) < RM_TURN_S * 1000 ? a->rate : 0;
     /* the turn rate: as reported, or from how far the track turned since the last fix */
     if (d->have & RJ_RATE) {
         a->rate = d->rate;
@@ -208,17 +257,6 @@ void rm_add(rm_t *m, const rj_ac_t *d, uint32_t now_ms)
         a->d = *d;
         a->fix_ms = fix;
         geo_xy(&m->home, d->lat, d->lon, &a->x, &a->y);
-        a->ex = a->ey = 0;
-        if (known) {                              /* where it was drawn - where it is: eased out */
-            float nx, ny, ntrk;
-            reckon(a, now_ms, &nx, &ny, &ntrk);
-            float ex = ox - nx, ey = oy - ny;
-            if (hypotf(ex, ey) < RM_SNAP_NM) {
-                a->ex = ex;
-                a->ey = ey;
-                a->ease_ms = now_ms;
-            }
-        }
         if (!a->trail_n || (int32_t)(a->fix_ms - a->trail_ms) >= RM_TRAIL_MS) trail_add(a);
     } else {
         double lat = a->d.lat, lon = a->d.lon;    /* same fix: only the rest is new */
@@ -230,6 +268,21 @@ void rm_add(rm_t *m, const rj_ac_t *d, uint32_t now_ms)
     }
     a->kind = (uint8_t)rm_kind(&a->d);
     a->heard_ms = now_ms;
+    /* a new fix, or a new speed, track or turn for the old one: blended into from where it is drawn */
+    a->blend_ms = 0;
+    if (known) {
+        float nx, ny, ntrk;
+        rm_reckon(a, now_ms, &nx, &ny, &ntrk);
+        float e = hypotf(ox - nx, oy - ny);
+        if (e > 1e-4f && e < RM_SNAP_NM) {
+            a->bx = ox;
+            a->by = oy;
+            a->bvx = vx;
+            a->bvy = vy;
+            a->brate = orate;
+            a->blend_ms = now_ms ? now_ms : 1;
+        }
+    }
 }
 
 /* s begins with one of list ("=X": is X) */

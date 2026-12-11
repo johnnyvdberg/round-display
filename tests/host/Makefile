@@ -65,3 +65,24 @@ clean:
 	rm -rf build
 
 .PHONY: test ui sim clean
+
+# how well the model follows recorded traffic (tools/radar_record.py DIR): make motion REC=DIR
+MOTION := radar_motion.c $(MAIN)/radar/radar_json.c $(MAIN)/radar/radar_model.c
+build/radar_motion: $(MOTION) $(wildcard $(MAIN)/radar/*.h)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(MOTION) -lm -o $@
+# the model as committed, to compare with: make motion-old REC=DIR
+build/old/radar_model.c: $(MAIN)/radar/radar_model.c
+	@mkdir -p build/old/radar
+	git show HEAD:knob_starter/main/radar/radar_model.h > build/old/radar/radar_model.h
+	cp build/old/radar/radar_model.h build/old/radar_model.h
+	git show HEAD:knob_starter/main/radar/radar_model.c | sed -e 's/^static void reckon(/void rm_reckon(/' \
+	  -e 's/^\( *\)reckon(a, now_ms/\1rm_reckon(a, now_ms/' > $@
+build/radar_motion_old: radar_motion.c build/old/radar_model.c $(MAIN)/radar/radar_json.c
+	$(CC) -Ibuild/old -I$(MAIN)/radar $(CFLAGS) radar_motion.c $(MAIN)/radar/radar_json.c build/old/radar_model.c -lm -o $@
+motion-old: build/radar_motion_old
+	for s in last first server; do ./build/radar_motion_old $(REC) --stamp $$s; done
+motion: build/radar_motion
+	for s in last first server; do ./build/radar_motion $(REC) --stamp $$s; done
+
+.PHONY: motion motion-old

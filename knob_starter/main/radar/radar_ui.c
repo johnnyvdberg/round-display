@@ -22,6 +22,7 @@ LV_FONT_DECLARE(jost_12)
 LV_FONT_DECLARE(jost_14)
 LV_FONT_DECLARE(jost_16)
 LV_FONT_DECLARE(jost_20)
+LV_FONT_DECLARE(jost_medium_14)
 LV_FONT_DECLARE(jost_light_26)
 LV_FONT_DECLARE(jost_light_44)
 LV_FONT_DECLARE(icons_26)
@@ -60,6 +61,12 @@ LV_FONT_DECLARE(icons_26)
 #define ICON_LABEL   "\xEE\xA2\x92"   /* U+E892 */
 #define ICON_EXIT    "\xEE\xA6\xBA"   /* U+E9BA logout */
 #define ICON_CENTRE  "\xEE\x95\x9C"   /* U+E55C my_location */
+#define ICON_LAYERS  "\xEE\x94\xBB"   /* U+E53B layers */
+#define ICON_HOME    "\xEE\xA2\x8A"   /* U+E88A home */
+#define ICON_SETTINGS "\xEE\xA2\xB8"  /* U+E8B8 settings */
+#define ICON_INFO    "\xEE\xA2\x8E"   /* U+E88E info */
+#define ICON_SPEED   "\xEE\xA7\xA4"   /* U+E9E4 speed */
+#define ICON_ZOOM    "\xEE\xA3\xBF"   /* U+E8FF zoom_in */
 #define UP   "\xE2\x86\x91"
 #define DOWN "\xE2\x86\x93"
 
@@ -73,8 +80,6 @@ static lv_obj_t *s_scr, *s_load, *s_row_dot[RADAR_ROWS], *s_row_txt[RADAR_ROWS];
 static lv_obj_t *s_bg, *s_fg, *s_range, *s_status, *s_flash, *s_flash_n;
 static lv_obj_t *s_card, *s_card_cs, *s_card_sub, *s_card_v[3], *s_card_c[3];
 static lv_obj_t *s_det, *s_det_cs, *s_det_sub, *s_det_c[10], *s_det_v[10];
-static lv_obj_t *s_menu, *s_menu_btn[L_N], *s_menu_ctr;
-static lv_obj_t *s_pick, *s_roller;   /* the list of centres */
 static lv_obj_t *s_apc, *s_apc_id, *s_apc_name, *s_apc_rwy, *s_apc_use, *s_apc_go;   /* an airport's card */
 static int s_apt = -1;                /* the airport tapped, rmap_t.apt */
 static int s_row_state[RADAR_ROWS];
@@ -97,6 +102,7 @@ static char s_why[48];
 
 static void status_update(void);
 static void set_zoom(int z);
+static void centre_on(int k);
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static float sx(float x) { return C + x * s_ppn; }
 static float sy(float y) { return C - y * s_ppn; }
@@ -266,6 +272,7 @@ static bool place(rm_ac_t *a, uint32_t now)
                 (stale(a, now) ? 8 : 0) | (a->d.hex == s_sel ? 16 : 0);
     int dx = px - C, dy = py - C;
     if (dx * dx + dy * dy > (C + 12) * (C + 12)) px = py = HIDDEN;   /* off the round screen */
+    if (a->ui_cull && a->d.hex != s_sel) px = py = HIDDEN;           /* past the limit (cull) */
     if (px == a->ui_x && py == a->ui_y && rot == a->ui_rot && state == a->ui_state) return false;
     bool was = a->ui_x != HIDDEN;
     lv_area_t b = was ? ac_box(a) : (lv_area_t){ 0 };
@@ -646,20 +653,43 @@ static void card_cb(lv_event_t *e)
     lv_obj_set_hidden(s_det, false);
 }
 
-/* --------------------------------------------------------- layer menu ---- */
-static const struct { const char *icon, *name; int x, y; } MENU[L_N] = {
-    [L_AIRPORTS] = { ICON_FLIGHT, "Airports", 30, 222 },
-    [L_APPROACHES] = { ICON_LAND, "Approaches", 26, 82 },
-    [L_PATHS] = { ICON_ROUTE, "Paths", 148, 10 },
-    [L_VECTORS] = { ICON_VECTOR, "Vectors", 266, 82 },
-    [L_LABELS] = { ICON_LABEL, "Labels", 266, 222 },
-};
+/* -------------------------------------------------------------- rings ----
+ * Like the knob's own menu (ui.c): a long press opens the radar's ring and, while the same
+ * finger stays down, the segment under it lights and the middle says what it is; lifting picks
+ * it, lifting in the middle picks nothing. Exit is at the bottom, then clockwise Layers,
+ * Position and Settings. Those three open a ring of their own, worked the same way or by taps:
+ * a layer goes on or off, the scope moves to home or an airport, a setting changes. Lifting in
+ * the middle closes it. One object draws a ring; a change redraws only the segments involved. */
+#define RING_R_OUT   172
+#define RING_R_IN    94
+#define RING_R_HIT   64                   /* nearer the middle than this: nothing */
+#define RING_GAP     3                    /* degrees between segments */
+#define RING_MAX     24
+#define RING_ICONS   8                    /* more segments than this: names only */
+#define C_SEG        0x151413
+#define C_SEG_ON     0x214B48             /* a layer or setting that is on, the centre in use */
+#define C_ON_ACC     0x04110F
 
-static void menu_paint(void)
-{
-    for (int k = 0; k < L_N; k++)
-        lv_obj_set_style_text_color(s_menu_btn[k], COL(s_layer[k] ? C_ACCENT : C_MUTED), LV_PART_MAIN);
-}
+enum { RING_NONE, RING_MAIN, RING_LAYERS, RING_POSITION, RING_SETTINGS };
+enum { M_EXIT, M_LAYERS, M_POSITION, M_SETTINGS, M_N };
+enum { S_STATUS, S_FPS, S_ZOOM, S_LIMIT, S_N };
+static const char *const RING_NAME[] = { "-", "menu", "layers", "position", "settings" };
+static const int LIMITS[RADAR_LIMITS] = { 50, 100, 200, 0 };   /* aircraft shown; 0: all */
+
+static radar_prefs_t s_prefs = { .layers = 0x13, .status = true, .zoom = true, .limit = RADAR_LIMITS - 1 };
+static lv_obj_t *s_ring, *s_ring_draw, *s_ring_title, *s_ring_value;
+static lv_obj_t *s_ring_icon[RING_MAX], *s_ring_lbl[RING_MAX];
+static int s_ring_kind, s_ring_n, s_ring_hover = -1;
+static lv_obj_t *s_fps;
+static int s_shown;                   /* aircraft drawn, after the limit */
+
+static const struct { const char *icon, *name; } LAYER[L_N] = {
+    [L_AIRPORTS] = { ICON_FLIGHT, "Airports" },
+    [L_APPROACHES] = { ICON_LAND, "Approaches" },
+    [L_PATHS] = { ICON_ROUTE, "Paths" },
+    [L_VECTORS] = { ICON_VECTOR, "Vectors" },
+    [L_LABELS] = { ICON_LABEL, "Labels" },
+};
 
 static void redraw_all(void)
 {
@@ -668,37 +698,303 @@ static void redraw_all(void)
     lv_obj_invalidate(s_fg);
 }
 
-static void menu_toggle_cb(lv_event_t *e)
+static void prefs_changed(void)
 {
-    int k = (int)(intptr_t)lv_event_get_user_data(e);
-    s_layer[k] = !s_layer[k];
-    menu_paint();
-    redraw_all();
+    s_prefs.layers = 0;
+    for (int k = 0; k < L_N; k++) s_prefs.layers |= (uint8_t)(s_layer[k] << k);
+    if (s_cb && s_cb->prefs) s_cb->prefs(&s_prefs);
 }
 
-static void menu_close_cb(lv_event_t *e) { lv_obj_set_hidden(s_menu, true); }
-static void menu_exit_cb(lv_event_t *e)
+/* which aircraft are drawn: past the limit, the small ones go first (the selected one, an
+ * emergency and traffic on an approach or departure never), then the far ones */
+static int keep_rank(const rm_ac_t *a)
 {
-    if (s_cb && s_cb->exit) s_cb->exit();
+    if (a->d.hex == s_sel || emergency(a)) return 100;
+    if (a->phase != RM_NONE) return 50;
+    if (a->d.ground) return 0;
+    static const int8_t KIND[GFX_KINDS] = { [GFX_LIGHT] = 1, [GFX_HELI] = 2, [GFX_JET] = 3, [GFX_HEAVY] = 4 };
+    return a->kind < GFX_KINDS ? KIND[a->kind] : 1;
+}
+static int by_keep(const void *x, const void *y)
+{
+    const rm_ac_t *a = &s_m->ac[*(const int16_t *)x], *b = &s_m->ac[*(const int16_t *)y];
+    int ra = keep_rank(a), rb = keep_rank(b);
+    if (ra != rb) return rb - ra;
+    float da = a->x * a->x + a->y * a->y, db = b->x * b->x + b->y * b->y;
+    return (da > db) - (da < db);
+}
+static void cull(void)
+{
+    int lim = LIMITS[s_prefs.limit < RADAR_LIMITS ? s_prefs.limit : RADAR_LIMITS - 1];
+    for (int i = 0; i < s_m->n; i++) s_m->ac[i].ui_cull = 0;
+    s_shown = s_m->n;
+    if (!lim || s_m->n <= lim) return;
+    for (int i = 0; i < s_m->n; i++) s_order[i] = (int16_t)i;
+    qsort(s_order, s_m->n, sizeof *s_order, by_keep);
+    for (int k = lim; k < s_m->n; k++) s_m->ac[s_order[k]].ui_cull = 1;
+    s_shown = lim;
 }
 
-static lv_obj_t *menu_button(lv_obj_t *parent, const char *icon, const char *name, int x, int y, int w)
+static float deg360(float d) { return d >= 360.0f ? d - 360.0f : d < 0 ? d + 360.0f : d; }
+static float seg_mid(int k) { return 90.0f + 360.0f * (float)k / (float)s_ring_n; }   /* 0: bottom */
+
+static void seg_area(int k, lv_area_t *a)       /* segment k's bounding box, absolute */
 {
-    lv_obj_t *b = lv_obj_create(parent);
-    plain(b);
-    lv_obj_set_pos(b, x, y);
-    lv_obj_set_size(b, w, 56);
-    lv_obj_set_clickable(b, true);
-    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(b, 2, 0);
-    lv_obj_t *i = lv_label_create(b);
-    lv_obj_set_style_text_font(i, &icons_26, 0);
-    lv_label_set_text(i, icon);
-    lv_obj_t *t = lv_label_create(b);
-    lv_obj_set_style_text_font(t, &jost_12, 0);
-    lv_label_set_text(t, name);
-    return b;
+    float half = 180.0f / (float)s_ring_n;
+    a->x1 = a->y1 = INT16_MAX;
+    a->x2 = a->y2 = INT16_MIN;
+    for (int i = 0; i <= 8; i++) {
+        float deg = (seg_mid(k) - half + 2.0f * half * (float)i / 8.0f) * (float)M_PI / 180.0f;
+        for (int r = RING_R_IN; r <= RING_R_OUT; r += RING_R_OUT - RING_R_IN) {
+            int x = C + (int)lroundf(r * cosf(deg)), y = C + (int)lroundf(r * sinf(deg));
+            a->x1 = LV_MIN(a->x1, x - 2); a->x2 = LV_MAX(a->x2, x + 2);
+            a->y1 = LV_MIN(a->y1, y - 2); a->y2 = LV_MAX(a->y2, y + 2);
+        }
+    }
+}
+
+static bool seg_on(int k)                       /* filled: a layer or setting that is on, the centre in use */
+{
+    switch (s_ring_kind) {
+    case RING_LAYERS:   return s_layer[k];
+    case RING_POSITION: return k == s_centre;
+    case RING_SETTINGS: return k == S_STATUS ? s_prefs.status : k == S_FPS ? s_prefs.fps
+                             : k == S_ZOOM ? s_prefs.zoom : LIMITS[s_prefs.limit] != 0;
+    default:            return false;
+    }
+}
+
+static void seg_text(int k, const char **icon, char *name, size_t n)
+{
+    static const char *const MAIN_ICON[M_N] = { ICON_EXIT, ICON_LAYERS, ICON_CENTRE, ICON_SETTINGS };
+    static const char *const MAIN_NAME[M_N] = { "Exit", "Layers", "Position", "Settings" };
+    static const char *const SET_ICON[S_N] = { ICON_INFO, ICON_SPEED, ICON_ZOOM, ICON_FLIGHT };
+    static const char *const SET_NAME[S_N] = { "Status", "FPS", "Zoom", "" };
+    switch (s_ring_kind) {
+    case RING_MAIN:
+        *icon = MAIN_ICON[k];
+        snprintf(name, n, "%s", MAIN_NAME[k]);
+        break;
+    case RING_LAYERS:
+        *icon = LAYER[k].icon;
+        snprintf(name, n, "%s", LAYER[k].name);
+        break;
+    case RING_POSITION:
+        *icon = k ? ICON_FLIGHT : ICON_HOME;
+        if (k) snprintf(name, n, "%.4s", s_map->centre[k].ident);
+        else snprintf(name, n, "Home");
+        break;
+    default:
+        *icon = SET_ICON[k];
+        if (k == S_LIMIT && LIMITS[s_prefs.limit]) snprintf(name, n, "Max %d", LIMITS[s_prefs.limit]);
+        else snprintf(name, n, "%s", k == S_LIMIT ? "All" : SET_NAME[k]);
+        break;
+    }
+}
+
+static void ring_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.center.x = C;
+    d.center.y = C;
+    d.radius = RING_R_OUT;
+    d.width = RING_R_OUT - RING_R_IN;
+    float half = 180.0f / (float)s_ring_n;
+    for (int k = 0; k < s_ring_n; k++) {
+        float mid = seg_mid(k);
+        d.start_angle = (lv_value_precise_t)deg360(mid - half + RING_GAP / 2.0f);   /* wraps through 0 */
+        d.end_angle = (lv_value_precise_t)deg360(mid + half - RING_GAP / 2.0f);
+        d.color = COL(k == s_ring_hover ? C_ACCENT : seg_on(k) ? C_SEG_ON : C_SEG);
+        lv_draw_arc(layer, &d);
+    }
+}
+
+/* the middle: what is under the finger, else what this ring is */
+static void ring_middle(void)
+{
+    static const char *const TITLE[] = { "", "RADAR", "LAYERS", "POSITION", "SETTINGS" };
+    char v[40] = "";
+    const char *t = TITLE[s_ring_kind];
+    int k = s_ring_hover;
+    if (s_ring_kind == RING_MAIN && k >= 0) {
+        static const char *const NAME[M_N] = { "EXIT", "LAYERS", "POSITION", "SETTINGS" };
+        t = NAME[k];
+        if (k == M_LAYERS) {
+            int on = 0;
+            for (int i = 0; i < L_N; i++) on += s_layer[i];
+            snprintf(v, sizeof v, "%d of %d on", on, L_N);
+        } else if (k == M_POSITION) {
+            snprintf(v, sizeof v, "%s", s_map->centre[s_centre].name);
+        }
+    } else if (s_ring_kind == RING_LAYERS && k >= 0) {
+        snprintf(v, sizeof v, "%s %s", LAYER[k].name, s_layer[k] ? "on" : "off");
+    } else if (s_ring_kind == RING_POSITION) {
+        snprintf(v, sizeof v, "%s", s_map->centre[k >= 0 ? k : s_centre].name);
+    } else if (s_ring_kind == RING_SETTINGS && k >= 0) {
+        static const char *const WHAT[S_N] = { "Aircraft and age", "Frames a second", "Range on zoom", "" };
+        if (k == S_LIMIT) {
+            if (LIMITS[s_prefs.limit]) snprintf(v, sizeof v, "At most %d aircraft", LIMITS[s_prefs.limit]);
+            else snprintf(v, sizeof v, "All aircraft");
+        } else {
+            snprintf(v, sizeof v, "%s %s", WHAT[k], seg_on(k) ? "on" : "off");
+        }
+    }
+    lv_label_set_text(s_ring_title, t);
+    lv_label_set_text(s_ring_value, v);
+}
+
+static void seg_style(int k)                    /* its colours, after a hover or a change */
+{
+    lv_area_t a;
+    seg_area(k, &a);
+    lv_obj_invalidate_area(s_ring_draw, &a);
+    bool lit = k == s_ring_hover, on = seg_on(k);
+    uint32_t c = lit ? C_ON_ACC : on ? C_ACCENT : s_ring_kind == RING_MAIN && k == M_EXIT ? C_CORAL : C_TEXT;
+    lv_obj_set_style_text_color(s_ring_icon[k], COL(c), 0);
+    lv_obj_set_style_text_color(s_ring_lbl[k], COL(lit ? C_ON_ACC : on ? C_TEXT : C_MUTED), 0);
+    const char *icon;
+    char name[16];
+    seg_text(k, &icon, name, sizeof name);
+    if (strcmp(lv_label_get_text(s_ring_lbl[k]), name)) lv_label_set_text(s_ring_lbl[k], name);
+}
+
+static void ring_hover(int k)
+{
+    if (k == s_ring_hover) return;
+    int old = s_ring_hover;
+    s_ring_hover = k;
+    if (old >= 0) seg_style(old);
+    if (k >= 0) seg_style(k);
+    ring_middle();
+}
+
+static int ring_hit(const lv_point_t *p)
+{
+    int dx = p->x - C, dy = p->y - C;
+    if (dx * dx + dy * dy < RING_R_HIT * RING_R_HIT) return -1;
+    int deg = ((int)lv_atan2(dy, dx) + 270) % 360;         /* 0 = bottom, clockwise, like the segments */
+    return (deg * s_ring_n + 180) / 360 % s_ring_n;
+}
+
+static void ring_close(void)
+{
+    if (!s_ring) return;
+    lv_obj_delete(s_ring);
+    s_ring = NULL;
+    s_ring_kind = RING_NONE;
+    s_ring_hover = -1;
+    lv_obj_invalidate(s_fg);                          /* the scope as it is now */
+}
+
+static void ring_input_cb(lv_event_t *e);
+
+/* a ring of `kind` over the scope; the main one follows the finger that opened it */
+static void ring_open(int kind)
+{
+    ring_close();
+    s_ring_kind = kind;
+    s_ring_n = kind == RING_MAIN ? M_N : kind == RING_LAYERS ? L_N : kind == RING_SETTINGS ? S_N : s_map->n_centre;
+    if (s_ring_n > RING_MAX) s_ring_n = RING_MAX;
+    s_ring_hover = -1;
+    s_ring = lv_obj_create(s_scr);
+    plain(s_ring);
+    lv_obj_set_size(s_ring, S, S);
+    lv_obj_set_style_bg_color(s_ring, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_ring, LV_OPA_COVER, 0);  /* opaque: nothing under it is drawn */
+    /* the main ring: the finger stays on the scope, which keeps getting its events; the others
+     * take their own */
+    lv_obj_set_clickable(s_ring, kind != RING_MAIN);
+    if (kind != RING_MAIN) {
+        lv_obj_add_event_cb(s_ring, ring_input_cb, LV_EVENT_PRESSING, NULL);
+        lv_obj_add_event_cb(s_ring, ring_input_cb, LV_EVENT_RELEASED, NULL);
+        lv_obj_add_event_cb(s_ring, ring_input_cb, LV_EVENT_PRESS_LOST, NULL);
+    }
+    s_ring_draw = lv_obj_create(s_ring);
+    plain(s_ring_draw);
+    lv_obj_set_size(s_ring_draw, S, S);
+    lv_obj_set_clickable(s_ring_draw, false);
+    lv_obj_add_event_cb(s_ring_draw, ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    const int r_mid = (RING_R_OUT + RING_R_IN) / 2;
+    bool icons = s_ring_n <= RING_ICONS;
+    for (int k = 0; k < s_ring_n; k++) {
+        float rad = seg_mid(k) * (float)M_PI / 180.0f;
+        int x = (int)lroundf(r_mid * cosf(rad)), y = (int)lroundf(r_mid * sinf(rad));
+        const char *icon;
+        char name[16];
+        seg_text(k, &icon, name, sizeof name);
+        s_ring_icon[k] = text(s_ring, &icons_26, C_TEXT);
+        lv_label_set_text(s_ring_icon[k], icon);
+        lv_obj_align(s_ring_icon[k], LV_ALIGN_CENTER, x, y - 10);
+        lv_obj_set_hidden(s_ring_icon[k], !icons);
+        s_ring_lbl[k] = text(s_ring, icons ? &jost_12 : &jost_14, C_MUTED);
+        lv_obj_set_width(s_ring_lbl[k], 76);
+        lv_label_set_long_mode(s_ring_lbl[k], LV_LABEL_LONG_MODE_DOTS);
+        lv_label_set_text(s_ring_lbl[k], name);
+        lv_obj_align(s_ring_lbl[k], LV_ALIGN_CENTER, x, icons ? y + 14 : y);
+        seg_style(k);
+    }
+    s_ring_title = text(s_ring, &jost_medium_14, C_MUTED);
+    lv_obj_set_style_text_letter_space(s_ring_title, 3, 0);
+    lv_obj_align(s_ring_title, LV_ALIGN_CENTER, 0, -14);
+    s_ring_value = text(s_ring, &jost_16, C_TEXT);
+    lv_obj_set_width(s_ring_value, 150);
+    lv_label_set_long_mode(s_ring_value, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_align(s_ring_value, LV_ALIGN_CENTER, 0, 12);
+    ring_middle();
+    lv_obj_update_layout(s_ring);                     /* hit tests from the next event on */
+}
+
+static void settings_apply(void);
+
+/* lifted on segment k (-1: the middle) */
+static void ring_pick(int k)
+{
+    int kind = s_ring_kind;
+    if (k < 0) { ring_close(); return; }
+    switch (kind) {
+    case RING_MAIN:
+        if (k == M_EXIT) { ring_close(); if (s_cb && s_cb->exit) s_cb->exit(); return; }
+        ring_open(k == M_LAYERS ? RING_LAYERS : k == M_POSITION ? RING_POSITION : RING_SETTINGS);
+        return;
+    case RING_LAYERS:
+        s_layer[k] = !s_layer[k];
+        prefs_changed();
+        redraw_all();                                   /* under the ring: shown when it closes */
+        break;
+    case RING_POSITION:
+        ring_close();
+        centre_on(k);
+        return;
+    case RING_SETTINGS:
+        if (k == S_STATUS) s_prefs.status = !s_prefs.status;
+        if (k == S_FPS) s_prefs.fps = !s_prefs.fps;
+        if (k == S_ZOOM) s_prefs.zoom = !s_prefs.zoom;
+        if (k == S_LIMIT) s_prefs.limit = (uint8_t)((s_prefs.limit + 1) % RADAR_LIMITS);
+        prefs_changed();
+        settings_apply();
+        break;
+    }
+    int lit = s_ring_hover;
+    s_ring_hover = -1;                                  /* the change shows, not the finger */
+    if (lit >= 0) seg_style(lit);
+    seg_style(k);
+    s_ring_hover = k;
+    ring_middle();
+    s_ring_hover = -1;
+}
+
+/* the finger on a ring: the scope's for the main ring (it opened it), the ring's own else */
+static void ring_input_cb(lv_event_t *e)
+{
+    if (!s_ring) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    if (code == LV_EVENT_PRESSING) ring_hover(ring_hit(&p));
+    else if (code == LV_EVENT_RELEASED) ring_pick(ring_hit(&p));
+    else if (code == LV_EVENT_PRESS_LOST) ring_hover(-1);
 }
 
 /* ------------------------------------------------------------- centres ---- */
@@ -707,13 +1003,6 @@ static void apt_xy(void)
     for (int i = 0; i < s_map->n_apt; i++)
         geo_xy(&s_m->home, s_map->apt[i].lat / 1e6, s_map->apt[i].lon / 1e6, &s_apt_xy[2 * i], &s_apt_xy[2 * i + 1]);
 }
-
-static void centre_name(void)
-{
-    lv_label_set_text(lv_obj_get_child(s_menu_ctr, 1), s_map->centre[s_centre].name);
-}
-
-static void pick_close_cb(lv_event_t *e) { lv_obj_set_hidden(s_pick, true); }
 
 static void apt_select(int i);
 
@@ -725,100 +1014,9 @@ static void centre_on(int k)
     s_centre = k;
     apt_xy();
     for (int i = 0; i < s_m->n; i++) s_m->ac[i].ui_x = HIDDEN;   /* placed afresh */
-    centre_name();
+    cull();                                        /* the far ones are others now */
     set_zoom(s_zoom);                              /* its water, the label, the feed's area */
     redraw_all();
-}
-
-static void pick_go_cb(lv_event_t *e)
-{
-    lv_obj_set_hidden(s_pick, true);
-    lv_obj_set_hidden(s_menu, true);
-    centre_on((int)lv_roller_get_selected(s_roller));
-}
-
-static void menu_centre_cb(lv_event_t *e)
-{
-    lv_roller_set_selected(s_roller, (uint32_t)s_centre, LV_ANIM_OFF);
-    lv_obj_set_hidden(s_pick, false);
-}
-
-static void pick_build(void)
-{
-    s_pick = lv_obj_create(s_scr);
-    plain(s_pick);
-    lv_obj_set_size(s_pick, S, S);
-    lv_obj_set_style_bg_color(s_pick, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_pick, LV_OPA_COVER, 0);
-    lv_obj_set_clickable(s_pick, true);
-    lv_obj_add_event_cb(s_pick, pick_close_cb, LV_EVENT_CLICKED, NULL);   /* anywhere else: back */
-    lv_obj_t *t = text(s_pick, &jost_16, C_MUTED);
-    lv_label_set_text(t, "Centre on");
-    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 44);
-    size_t n = 1;
-    for (int k = 0; k < s_map->n_centre; k++) n += strlen(s_map->centre[k].name) + 1;
-    char *opts = RADAR_CALLOC(n, 1);
-    if (opts) {
-        for (int k = 0; k < s_map->n_centre; k++) {
-            strcat(opts, s_map->centre[k].name);
-            if (k < s_map->n_centre - 1) strcat(opts, "\n");
-        }
-    }
-    s_roller = lv_roller_create(s_pick);
-    lv_roller_set_options(s_roller, opts ? opts : "Home", LV_ROLLER_MODE_NORMAL);   /* copied */
-    RADAR_FREE(opts);
-    lv_roller_set_visible_row_count(s_roller, 5);
-    lv_obj_set_width(s_roller, 260);
-    lv_obj_set_style_text_font(s_roller, &jost_16, 0);
-    lv_obj_set_style_text_color(s_roller, COL(C_MUTED), 0);
-    lv_obj_set_style_text_align(s_roller, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(s_roller, 14, 0);
-    lv_obj_set_style_bg_opa(s_roller, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(s_roller, 0, 0);
-    lv_obj_set_style_text_font(s_roller, &jost_20, LV_PART_SELECTED);
-    lv_obj_set_style_text_color(s_roller, COL(C_ACCENT), LV_PART_SELECTED);
-    lv_obj_set_style_bg_opa(s_roller, LV_OPA_TRANSP, LV_PART_SELECTED);
-    lv_obj_align(s_roller, LV_ALIGN_CENTER, 0, -6);
-    lv_obj_t *go = lv_obj_create(s_pick);
-    plain(go);
-    lv_obj_set_size(go, 120, 44);
-    lv_obj_set_style_radius(go, 22, 0);
-    lv_obj_set_style_bg_color(go, lv_color_hex(0x214B48), 0);
-    lv_obj_set_style_bg_opa(go, LV_OPA_COVER, 0);
-    lv_obj_set_clickable(go, true);
-    lv_obj_align(go, LV_ALIGN_BOTTOM_MID, 0, -40);
-    lv_obj_t *gl = text(go, &jost_16, C_TEXT);
-    lv_label_set_text(gl, "Show");
-    lv_obj_center(gl);
-    lv_obj_add_event_cb(go, pick_go_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_set_hidden(s_pick, true);
-}
-
-static void menu_build(void)
-{
-    s_menu = lv_obj_create(s_scr);
-    plain(s_menu);
-    lv_obj_set_size(s_menu, S, S);
-    lv_obj_set_style_bg_color(s_menu, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_menu, 214, 0);
-    lv_obj_set_clickable(s_menu, true);
-    for (int k = 0; k < L_N; k++) {
-        s_menu_btn[k] = menu_button(s_menu, MENU[k].icon, MENU[k].name, MENU[k].x, MENU[k].y, k == L_APPROACHES ? 72 : 64);
-        lv_obj_add_event_cb(s_menu_btn[k], menu_toggle_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
-    }
-    lv_obj_t *x = menu_button(s_menu, ICON_EXIT, "Exit", 152, 293, 56);
-    lv_obj_set_style_text_color(x, COL(C_CORAL), 0);
-    lv_obj_add_event_cb(x, menu_exit_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *c = text(s_menu, &jost_16, C_TEXT);
-    lv_label_set_text(c, "Layers");
-    lv_obj_align(c, LV_ALIGN_CENTER, 0, -46);
-    s_menu_ctr = menu_button(s_menu, ICON_CENTRE, "", 120, 148, 120);      /* the centre: the list */
-    lv_obj_set_style_text_color(s_menu_ctr, COL(C_ACCENT), 0);
-    lv_obj_add_event_cb(s_menu_ctr, menu_centre_cb, LV_EVENT_CLICKED, NULL);
-    centre_name();
-    lv_obj_add_event_cb(s_menu, menu_close_cb, LV_EVENT_CLICKED, NULL);   /* anywhere else */
-    menu_paint();
-    lv_obj_set_hidden(s_menu, true);
 }
 
 /* -------------------------------------------------------- airport card ---- */
@@ -988,13 +1186,17 @@ static void tap_cb(lv_event_t *e)
     apt_select(apt_at(p.x, p.y));                   /* an airport, or nothing: both cards go */
 }
 
-static void long_cb(lv_event_t *e) { lv_obj_set_hidden(s_menu, false); }
+static void long_cb(lv_event_t *e) { ring_open(RING_MAIN); }
+static void scope_press_cb(lv_event_t *e)        /* the finger that opened the main ring */
+{
+    if (s_ring_kind == RING_MAIN) ring_input_cb(e);
+}
 
 /* the scope can't be seen: the details, or the menu or list over it (they would be redrawn
  * under every aircraft box for nothing) */
 static bool covered(void)
 {
-    return !lv_obj_is_hidden(s_det) || !lv_obj_is_hidden(s_menu) || !lv_obj_is_hidden(s_pick);
+    return !lv_obj_is_hidden(s_det) || s_ring;
 }
 
 static void tick_cb(lv_timer_t *t)
@@ -1155,10 +1357,16 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     lv_obj_add_event_cb(s_fg, fg_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
     lv_obj_add_event_cb(s_fg, tap_cb, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(s_fg, long_cb, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_add_event_cb(s_fg, scope_press_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_fg, scope_press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_fg, scope_press_cb, LV_EVENT_PRESS_LOST, NULL);
     s_range = text(s_fg, &jost_14, C_MUTED);
     lv_obj_align(s_range, LV_ALIGN_TOP_MID, 0, 16);
     s_status = text(s_fg, &jost_12, C_MUTED);
     lv_obj_align(s_status, LV_ALIGN_BOTTOM_MID, 0, -14);
+    s_fps = text(s_fg, &jost_12, C_FAINT);           /* Settings > FPS: under the range */
+    lv_obj_align(s_fps, LV_ALIGN_TOP_MID, 0, 36);
+    lv_obj_set_hidden(s_fps, !s_prefs.fps);
     s_flash = lv_obj_create(s_fg);                  /* the zoom, big, for a moment */
     plain(s_flash);
     lv_obj_set_size(s_flash, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -1234,8 +1442,8 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     lv_obj_set_hidden(s_det, true);
 
     apc_build();
-    menu_build();
-    pick_build();
+    for (int k = 0; k < L_N; k++) s_layer[k] = (s_prefs.layers >> k) & 1;
+    cull();
     if (s_load) lv_obj_move_foreground(s_load);
     set_zoom(zoom);
     redraw_all();
@@ -1261,26 +1469,24 @@ void radar_ui_close(void)
     s_order = NULL;
     s_bg = s_fg = NULL;
     s_apt = -1;
+    s_ring = NULL;                                      /* went with the screen */
+    s_ring_kind = RING_NONE;
+    s_ring_hover = -1;
 }
 
 bool radar_ui_knob(int delta)
 {
-    if (!s_fg) return false;
-    if (!lv_obj_is_hidden(s_pick)) {                   /* the list: clockwise goes down it */
-        int n = s_map->n_centre, k = (int)lv_roller_get_selected(s_roller) + delta;
-        k = k < 0 ? 0 : k > n - 1 ? n - 1 : k;
-        if (k == (int)lv_roller_get_selected(s_roller)) return false;
-        lv_roller_set_selected(s_roller, (uint32_t)k, LV_ANIM_ON);
-        return true;
-    }
+    if (!s_fg || s_ring) return false;                 /* a ring: touch only */
     int z = s_zoom - delta;                            /* clockwise: in */
     if (z < 0) z = 0;
     if (z > s_map->n_zoom - 1) z = s_map->n_zoom - 1;
     if (z == s_zoom) return false;
     set_zoom(z);
     redraw_all();
-    lv_obj_set_hidden(s_flash, false);
-    s_flash_until = now_ms() + FLASH_MS;
+    if (s_prefs.zoom) {                                /* Settings > Zoom: the range, big, a moment */
+        lv_obj_set_hidden(s_flash, false);
+        s_flash_until = now_ms() + FLASH_MS;
+    }
     return true;
 }
 
@@ -1288,10 +1494,38 @@ static void status_update(void)
 {
     uint32_t now = now_ms();
     int age = s_m->poll_ms ? (int)((now - s_m->poll_ms) / 1000) : -1;
+    bool bad = s_why[0] || age < 0 || age > 30;
     if (s_why[0]) lv_label_set_text(s_status, s_why);
     else if (age < 0) lv_label_set_text(s_status, "Waiting for traffic");
+    else if (s_shown < s_m->n) lv_label_set_text_fmt(s_status, "%d of %d aircraft \xC2\xB7 %d s", s_shown, s_m->n, age);
     else lv_label_set_text_fmt(s_status, "%d aircraft \xC2\xB7 %d s", s_m->n, age);
     lv_obj_set_style_text_color(s_status, COL(s_why[0] || age > 30 ? C_CORAL : C_MUTED), 0);
+    lv_obj_set_hidden(s_status, !s_prefs.status && !bad);   /* Settings > Status; trouble always shows */
+}
+
+/* after a setting changed: what it shows */
+static void settings_apply(void)
+{
+    lv_obj_set_hidden(s_fps, !s_prefs.fps);
+    if (!s_prefs.fps) lv_label_set_text(s_fps, "");
+    if (!s_prefs.zoom) lv_obj_set_hidden(s_flash, true);
+    cull();
+    redraw_all();
+    status_update();
+}
+
+void radar_ui_prefs(const radar_prefs_t *p)
+{
+    s_prefs = *p;
+    if (s_prefs.limit >= RADAR_LIMITS) s_prefs.limit = RADAR_LIMITS - 1;
+    for (int k = 0; k < L_N; k++) s_layer[k] = (s_prefs.layers >> k) & 1;
+}
+
+bool radar_ui_fps_wanted(void) { return s_fg && s_prefs.fps; }
+
+void radar_ui_fps(const char *text)
+{
+    if (s_fps && s_prefs.fps && strcmp(lv_label_get_text(s_fps), text)) lv_label_set_text(s_fps, text);
 }
 
 void radar_ui_polled(bool ok, const char *why)
@@ -1304,6 +1538,7 @@ void radar_ui_polled(bool ok, const char *why)
             s_load = NULL;
         }
         if (s_sel && sel_index() < 0) select_ac(0);
+        cull();
         redraw_all();
     }
     status_update();
@@ -1333,17 +1568,17 @@ size_t radar_ui_describe(char *buf, size_t n, int what)
         bool scope = s_fg && !s_load;
         k = put(buf, n, k, "radar %s", scope ? "scope" : "loading");
         if (s_fg) {
-            const char *top = !lv_obj_is_hidden(s_det) ? "details" : !lv_obj_is_hidden(s_pick) ? "pick"
-                            : !lv_obj_is_hidden(s_menu) ? "menu" : !lv_obj_is_hidden(s_apc) ? "airport"
-                            : !lv_obj_is_hidden(s_card) ? "card" : "-";
+            const char *top = !lv_obj_is_hidden(s_det) ? "details" : s_ring ? RING_NAME[s_ring_kind]
+                            : !lv_obj_is_hidden(s_apc) ? "airport" : !lv_obj_is_hidden(s_card) ? "card" : "-";
             char lay[L_N + 1];
             for (int i = 0; i < L_N; i++) lay[i] = s_layer[i] ? '1' : '0';
             lay[L_N] = 0;
             int age = s_m->poll_ms ? (int)((now_ms() - s_m->poll_ms) / 1000) : -1;
             k = put(buf, n, k, "  zoom %d  range %.1f  centre %.4s  aircraft %d  poll %d  sel %06lX  airport %.4s"
-                    "  open %s  pick %d  layers %s\n", s_zoom, rmap_zoom_nm(s_map, s_zoom), s_map->centre[s_centre].ident,
-                    s_m->n, age, (unsigned long)(s_sel & 0xFFFFFF), s_apt >= 0 ? s_map->apt[s_apt].ident : "-", top,
-                    (int)lv_roller_get_selected(s_roller), lay);
+                    "  open %s  hover %d  layers %s  shown %d  status %d  fps %d  zoomlabel %d  limit %d\n", s_zoom,
+                    rmap_zoom_nm(s_map, s_zoom), s_map->centre[s_centre].ident, s_m->n, age,
+                    (unsigned long)(s_sel & 0xFFFFFF), s_apt >= 0 ? s_map->apt[s_apt].ident : "-", top, s_ring_hover, lay,
+                    s_shown, s_prefs.status, s_prefs.fps, s_prefs.zoom, LIMITS[s_prefs.limit]);
             if (!lv_obj_is_hidden(s_apc) && !lv_obj_is_hidden(s_apc_go)) {
                 lv_area_t a;
                 lv_obj_get_coords(s_apc_go, &a);

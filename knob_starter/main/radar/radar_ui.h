@@ -1,7 +1,7 @@
 /* radar_ui.h — the radar's screens: loading, the scope (water, rings, runways, approaches and
- * paths in a background picture, the aircraft drawn over it), an aircraft's card and details, the
- * layer menu, and the list of centres (home, or an airport the map was baked for). Every call with
- * the display lock held. */
+ * paths in a background picture, the aircraft drawn over it), an aircraft's card and details, and
+ * the radar's ring menu (a long press: Layers, Position, Settings, Exit), each of the first three
+ * opening a ring of its own. Every call with the display lock held. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -12,11 +12,26 @@
 enum { RADAR_ROW_WIFI, RADAR_ROW_MAP, RADAR_ROW_TRAFFIC, RADAR_ROWS };
 enum { RADAR_WAIT, RADAR_BUSY, RADAR_OK, RADAR_FAILED };
 
+/* What the radar's Layers and Settings rings set; kept by the caller (radar_ui_prefs) */
+#define RADAR_LIMITS 4            /* aircraft shown at most: 50, 100, 200, all */
 typedef struct {
-    void (*exit)(void);           /* Exit in the layer menu */
+    uint8_t layers;               /* bit per layer: airports, approaches, paths, vectors, labels */
+    bool status;                  /* the status line: aircraft and the age of the last poll */
+    bool fps;                     /* frames a second (radar_ui_fps) */
+    bool zoom;                    /* the range, big, on a zoom */
+    uint8_t limit;                /* 0..RADAR_LIMITS-1; past it the smallest and farthest go first */
+} radar_prefs_t;
+
+typedef struct {
+    void (*exit)(void);           /* Exit in the ring menu */
     void (*zoomed)(float range_nm);   /* the zoom changed: the next poll can ask for that much */
     void (*centred)(int centre);      /* a new centre (rmap_t.centre): put the model on it */
+    void (*prefs)(const radar_prefs_t *p);   /* a layer or setting changed: keep it */
 } radar_ui_cb_t;
+
+void radar_ui_prefs(const radar_prefs_t *p);   /* before radar_ui_open: the kept ones */
+bool radar_ui_fps_wanted(void);                /* Settings > FPS is on */
+void radar_ui_fps(const char *text);
 
 void radar_ui_loading(const radar_ui_cb_t *cb);                  /* the loading screen */
 void radar_ui_row(int row, int state, const char *text);         /* one of its rows */
@@ -24,7 +39,7 @@ void radar_ui_row(int row, int state, const char *text);         /* one of its r
  * the model is centred on map centre `centre` already, and home is at lat, lon */
 bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double lat, double lon);
 void radar_ui_close(void);
-bool radar_ui_knob(int delta);              /* zoom, or the list of centres when it is open: moved */
+bool radar_ui_knob(int delta);              /* zoom (not while a ring is open): moved */
 void radar_ui_polled(bool ok, const char *why);                  /* after a poll went into the model */
 float radar_ui_range(void);
 /* for the serial console: the state (screen, zoom, centre, what is open, the loading rows), or

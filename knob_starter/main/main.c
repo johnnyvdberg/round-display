@@ -181,10 +181,15 @@ static void update_fps(void)
     unsigned fps = (unsigned)((f - last_f) / secs + 0.5f);
     unsigned screens = (unsigned)((p - last_p) * 100.0f / (BOARD_LCD_H_RES * BOARD_LCD_V_RES) / secs + 0.5f);
     last_f = f; last_p = p; last_t = now;
-    if (S_MODE_OTHER || !ui_fps_wanted()) return;   /* Debug > FPS counter, or the stress test */
+    /* Debug > FPS counter or the stress test; in the radar, its own Settings > FPS */
+    if (s_ota || (s_radar ? !radar_fps_wanted() : !ui_fps_wanted())) return;
     char txt[48];
     snprintf(txt, sizeof txt, "%u fps  %u%% scr/s%s", fps, screens, te ? "  TE" : "");
-    if (display_lock(20)) { ui_set_fps(txt); display_unlock(); }
+    if (display_lock(20)) {
+        if (s_radar) radar_fps(txt);
+        else ui_set_fps(txt);
+        display_unlock();
+    }
     /* internal RAM headroom, for sizing BOARD_LCD_BUF_LINES */
     ESP_LOGI(TAG, "%s  int free/min %u/%u  lvgl stack left %u", txt,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),

@@ -304,19 +304,45 @@ page can't read the feed directly) or airplanes.live (with an API key).
   name and distance from you, its runways, and the ones in use as seen from the traffic
   ("Landing 24 · Taking off 24"). When the map was baked around it, **Centre here** moves the
   scope there, as the list below does. **Tap the card:** it goes.
-- **Long press:** the layer menu round the edge: Airports (runways and names), Approaches (the
-  runways in use, a 10 NM line out along the final approach), Paths (every aircraft's last
-  8 minutes), Vectors (where each will be in a minute), Labels; Exit at the bottom. In the middle,
-  the centre: tap it for the list.
+- **Long press:** the radar's ring, worked like the knob's own menu: keep the finger down and
+  slide onto a segment (it lights, the middle says what it is), lift to pick it; lift in the
+  middle for nothing. Exit at the bottom, then clockwise Layers, Position and Settings, each
+  opening a ring of its own, worked by taps (or a hold and slide); a tap in the middle closes it.
+  The knob doesn't zoom while a ring is open.
+  - **Layers:** Airports (runways and names), Approaches (the runways in use, a 10 NM line out
+    along the final approach), Paths (every aircraft's last 8 minutes), Vectors (where each will
+    be in a minute), Labels. The ones that are on are tinted.
+  - **Position:** Home and the airports the map was baked around (below); the one in use is
+    tinted.
+  - **Settings:** Status (the aircraft count and the age of the last answer at the bottom; an
+    error or a stale feed shows whatever this says), FPS (frames a second under the range),
+    Zoom (the range, big, for a moment while the knob zooms), and the aircraft limit: a tap
+    goes 50, 100, 200, All. Past the limit the knob leaves out aircraft on the ground first,
+    then light aircraft, helicopters, jets and heavies, the farthest first in each; the selected
+    one, an emergency and traffic landing or taking off always stay. The status then says
+    "50 of 61 aircraft".
+  - Layers and settings are kept across restarts.
 - **Centre:** home, Rotterdam The Hague, Schiphol, Antwerp, Eindhoven, Brussels, Ostend-Bruges, or
-  London Heathrow, Gatwick, Stansted, Luton, City and Southend. Turn the knob through the list,
-  tap **Show**. The scope, the feed's area and the water move there (each centre has its own baked
+  London Heathrow, Gatwick, Stansted, Luton, City and Southend, from the Position ring. The scope,
+  the feed's area and the water move there (each centre has its own baked
   water, so north stays up and ranges stay true); aircraft, their paths and the runways in use
   carry over. Home stays a dot where it is, and "from you" stays from home. The knob remembers the
   centre for next time.
 - **Movement** between answers is dead reckoning: along the aircraft's turn at its reported turn
   rate (or the one from its last two tracks), at its ground speed. A new position isn't jumped
-  to: the difference fades out over about a second.
+  to: over 8 s the aircraft goes from the path it was drawn on (as it moved then, straight on or
+  round its turn) onto the new one, so neither where it is nor how fast it goes ever jumps. Each
+  position's age counts from when the server made the answer (its `now`, put on the knob's clock
+  by the quickest answer so far), not from when it came: answers take 0.1 to 2 s, never the same,
+  which used to move every aircraft back and forth a little at every poll. The same report again
+  moves nothing.
+- **Tuned on real traffic:** `python3 tools/radar_record.py DIR` records adsb.lol answers at the
+  knob's pace (every 10 s, backing off on a refusal); `make -C tests/host motion REC=DIR` replays
+  them through the parser and model at 30 frames a second and scores what is drawn against the
+  fixes that came later: the error, the correction at each fix, the drawn speed's wobble and the
+  pixel steps backwards (`make ... motion-old` the same for the model as committed). On 12
+  minutes around Abbenbroek (1,458 fixes), 5 NM range: the drawn speed's change in a second went
+  from 1.4 px/s (p99) and 385 px/s at worst to 0.4 and 6, the median error from 1.0 px to 0.3.
 - **Runways in use** are worked out from the traffic: an aircraft lined up within 15° of a
   runway, on its extended centreline (a funnel widening from 0.4 NM), within 12 NM, low enough for
   a ~3° path and not climbing is landing on it; one climbing out along it is leaving it. A
@@ -430,8 +456,8 @@ page server listening, port and RAM given back), the stress test's frame rate, s
 haptics, and settings surviving a flash. Then the radar: the menu item restarts the knob into
 it (the suite waits for it to come back, the USB port may go away meanwhile) and checks the map
 and memory; Wi-Fi and polls; the knob's zoom and its ends; tapping an aircraft, its card and
-details; tapping an airport and Centre here, the centre saved, and back home through the list;
-the layer menu; redraw cost (`refr full`, `perf` with traffic moving close in); sleep and wake;
+details; tapping an airport and Centre here, the centre saved, and back home through Position;
+the Layers ring; redraw cost (`refr full`, `perf` with traffic moving close in); sleep and wake;
 and Exit, which restarts back. Any panic, assert or watchdog in the log fails the test that was
 running, and a reboot during the suite fails it too (the radar's own restarts excepted). Tests
 that need Home Assistant data are skipped without it, and the radar's without Wi-Fi or traffic. `--verbose` shows a failed test's commands and answers,
@@ -566,15 +592,15 @@ with LVGL on the PC and counts what each frame hands the display, with traffic m
 | 20 NM, 40 aircraft | 2.4 % of the screen | 2.4 % |
 | 2.5 NM, 80 aircraft (a busy airport close in) | 49 %, 25 of 60 frames the whole screen | 15 %, none |
 | 2.5 NM, 150 aircraft | 100 %, every frame | 25 %, none |
-| layer menu or details open | the boxes under it, every frame | nothing (1 frame a second: the age) |
+| a ring or details open | the boxes under it, every frame | nothing (1 frame a second: the age) |
 
 - **Dirty areas:** LVGL keeps 32 a frame and past that redraws the whole screen. Each moving
   aircraft used to add two (where it was, where it is): 16 of them moving in one tick was enough.
   Now each adds one (both boxes as one), and the tick hands LVGL at most 28: boxes merge when
   that is no bigger (LVGL's own rule), and past 28 a box goes into the one it grows least.
-- **Nothing under an overlay:** while the details, the layer menu or the list of centres is open,
+- **Nothing under an overlay:** while the details or a ring is open,
   the scope stops moving aircraft; they move on from where they are when it closes.
-- **Opaque cards:** the aircraft and airport cards and the list of centres are fully opaque
+- **Opaque cards:** the aircraft and airport cards and the rings are fully opaque
   (they were 94-95 %, which looked the same), so LVGL starts drawing at them and skips the scope
   under them.
 - **No needless redraw:** a tap that changes no selection no longer redraws the background

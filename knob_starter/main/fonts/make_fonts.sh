@@ -36,8 +36,9 @@ gen jost_light_84 84 --font "$J/jost-latin-300-normal.woff" -r 0x30-0x39,0x2E,0x
 gen icons_16 16 --font "$M/material-symbols-rounded-latin-400-normal.woff" -r 0xe1a7,0xe1a4,0xe1a3,0xea0b,0xe1e0,0xe63e
 # menu: lightbulb, blinds, roller_shades, mode_fan, speaker, thermostat, settings, tune, home,
 #       volume_up, power_settings_new, toggle_on; energy: bolt, solar_power, electric_meter,
-#       battery_full; radar: radar, flight, flight_land, route, navigation, label, logout
+#       battery_full; radar: radar, flight, flight_land, route, navigation, label, logout,
+#       my_location, layers, info, speed, zoom_in
 gen icons_26 26 --font "$M/material-symbols-rounded-latin-300-normal.woff" \
   -r 0xe0f0,0xe286,0xec12,0xf168,0xe32d,0xf076,0xe8b8,0xe429,0xe88a,0xe050,0xe8ac,0xe9f6,0xea0b,0xec0f,0xec1b,0xe1a4 \
-  -r 0xf04e,0xe539,0xe904,0xeacd,0xe55d,0xe55c,0xe892,0xe9ba
+  -r 0xf04e,0xe539,0xe904,0xeacd,0xe55d,0xe55c,0xe892,0xe9ba,0xe53b,0xe88e,0xe9e4,0xe8ff
 gen icons_56 56 --font "$M/material-symbols-rounded-latin-200-normal.woff" -r 0xe1e0,0xe63e

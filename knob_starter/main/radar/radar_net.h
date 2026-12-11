@@ -18,7 +18,8 @@
 
 typedef struct {
     /* a response, in the task (no lock held); now_ms when it arrived */
-    void (*body)(const char *json, size_t len, uint32_t now_ms, const char *source);
+    /* an answer; first_ms: when its first byte came (esp_timer ms) */
+    void (*body)(const char *json, size_t len, uint32_t first_ms, const char *source);
     void (*failed)(const char *why);                      /* a poll that didn't work */
     void (*wifi)(int state, const char *text);            /* RADAR_WAIT ... (radar_ui.h) */
 } radar_net_cb_t;

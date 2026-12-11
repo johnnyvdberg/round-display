@@ -117,13 +117,36 @@ static void test_model(void)
     float x2, y2;
     rm_pos(&m.ac[0], now + 5000, &x2, &y2, &t);
     NEAR(x2, x, 2e-3); NEAR(y2, y, 2e-3);           /* no jump */
-    rm_pos(&m.ac[0], now + 5000 + 5 * RM_EASE_MS, &x2, &y2, &t);
+    float x3, y3;                                   /* no surge: its speed goes on as it was */
+    rm_pos(&m.ac[0], now + 5100, &x3, &y3, &t);
+    NEAR((x3 - x2) * 10, 0.1, 2e-3); NEAR((y3 - y2) * 10, 0, 2e-3);
+    rm_pos(&m.ac[0], now + 5000 + RM_BLEND_MS / 2, &x3, &y3, &t);
+    CHECK(y3 > 0.02 && y3 < 0.08);                  /* half way over, smoothly */
+    rm_pos(&m.ac[0], now + 5000 + RM_BLEND_MS, &x2, &y2, &t);
     NEAR(y2, 0.1, 2e-3);                            /* then on the fix */
+    /* the same fix again, older: nothing moves */
+    rm_pos(&m.ac[0], now + 5000 + RM_BLEND_MS + 3000, &x2, &y2, &t);
+    a.seen_pos = (RM_BLEND_MS + 3000) / 1000.0f + 0.7f;   /* off by 0.7 s: answers aren't timed exactly */
+    rm_add(&m, &a, now + 5000 + RM_BLEND_MS + 3000);
+    rm_pos(&m.ac[0], now + 5000 + RM_BLEND_MS + 3000, &x3, &y3, &t);
+    NEAR(x3, x2, 1e-4); NEAR(y3, y2, 1e-4);
+    a.seen_pos = 0;
     /* far off: jumped to */
     a = fix(0xABC, LAT + 5.0 / 60, LON, 90, 360, 20000);
     rm_add(&m, &a, now + 6000);
     rm_pos(&m.ac[0], now + 6000, &x2, &y2, &t);
     NEAR(y2, 5.0, 0.01);
+
+    /* answers' times: the server's clock mapped on ours by the earliest an answer could be made */
+    {
+        rm_t c;
+        memset(&c, 0, sizeof c);
+        CHECK(rm_answer_ms(&c, 0, 5000) == 5000);                     /* no "now": its first byte */
+        CHECK(rm_answer_ms(&c, 1000000.0, 5000) == 5000);            /* the first: as good as known */
+        NEAR(rm_answer_ms(&c, 1000010.0, 16200), 15000, 15);       /* 1.2 s slower (less 11 ms of drift) */
+        CHECK(rm_answer_ms(&c, 1000020.0, 25000) == 25000);           /* quicker: the new best */
+        NEAR(rm_answer_ms(&c, 1000030.0, 35000), 35000, 1);         /* as quick again */
+    }
 
     /* the turn rate from two tracks when none is reported */
     a = fix(0x111, LAT, LON, 100, 200, 5000);

@@ -15,9 +15,17 @@
 #define RM_DOTS           5       /* the last points of the path, drawn as history dots */
 #define RM_DIM_MS     20000       /* no position this long: drawn dim */
 #define RM_DROP_MS    60000       /* and this long: dropped */
-#define RM_EASE_MS      900       /* a new fix: the error from the dead reckoning goes like exp(-t/this) */
+/* a new fix: from the path drawn onto the new one over this long. On recorded traffic
+ * (tests/host/radar_motion.c), 8 s wobbles least for little more error; shorter blends, or ones
+ * scaled to the correction, surge more */
+#ifndef RM_BLEND_MS
+#define RM_BLEND_MS    8000
+#endif
 #define RM_SNAP_NM      2.0f      /* more than this: jump to the fix */
+#define RM_CLOCK_DRIFT  1.0       /* ms a second the server clock's offset may fall (rm_answer_ms) */
+#ifndef RM_TURN_S
 #define RM_TURN_S        30       /* a turn goes on this long at most, then straight */
+#endif
 #define RM_ACTIVE_MS (10 * 60000) /* a runway is in use this long after its last aircraft */
 #define RM_TRAIL_UNIT  64.0f      /* path points: 1/64 NM in int16, +-512 NM */
 
@@ -31,8 +39,10 @@ typedef struct {
     float rate;                   /* turn, deg/s: track_rate, or from the last two tracks */
     uint32_t fix_ms;              /* when the fix was (device time) */
     uint32_t heard_ms;            /* when it was last in a poll */
-    float ex, ey;                 /* what is eased out since ease_ms */
-    uint32_t ease_ms;
+    /* a new fix: drawn from (bx, by) moving at (bvx, bvy) NM/s and turning at brate deg/s at
+     * blend_ms, as it was, onto the new path over RM_BLEND_MS (0: none) */
+    float bx, by, bvx, bvy, brate;
+    uint32_t blend_ms;
     int16_t rwy;                  /* rm_t.end landing on / leaving, -1 */
     uint8_t phase;                /* RM_ARR, RM_DEP, RM_NONE */
     uint8_t kind;                 /* rm_kind */
@@ -42,6 +52,7 @@ typedef struct {
     /* the UI's (the model leaves them be): where it was last drawn, and its label */
     int16_t ui_x, ui_y;
     uint8_t ui_rot, ui_state, ui_label;
+    uint8_t ui_cull;              /* past the UI's aircraft limit: not drawn */
 } rm_ac_t;
 
 typedef struct {                  /* a runway end: where aircraft land on it */
@@ -61,8 +72,22 @@ typedef struct {
     rm_end_t *end;
     int n_end;
     uint32_t poll_ms;             /* the last poll, 0: none */
+    double clk_off;               /* server ms - local ms, as near as known (rm_answer_ms) */
+    uint32_t clk_ms;              /* when it was last worked out, 0: never */
 } rm_t;
 
+/* When an answer was made, on the local clock, from its "now" (server seconds, 0: none) and when
+ * its first byte came: an aircraft's fix is this less its seen_pos. The answer is made before
+ * it is sent, so the largest (server now - first byte) is the nearest to the clocks' offset; it
+ * may fall by RM_CLOCK_DRIFT a second (another server, a clock put right). Without it, the time
+ * the server took to answer (0.1 to 2 s, never the same) would move every aircraft each poll. */
+uint32_t rm_answer_ms(rm_t *m, double server_now_s, uint32_t first_ms);
+/* A whole answer into the model: n aircraft as rj_parse gave them, its "now" (0: none), when its
+ * first byte came and the time now; each aircraft's age is counted from when the answer was made
+ * (rm_answer_ms), then rm_add, then rm_poll_done */
+void rm_answer(rm_t *m, const rj_ac_t *ac, int n, double server_now_s, uint32_t first_ms, uint32_t now_ms);
+/* dead reckoning from the last fix alone, before any blend (rm_pos draws) */
+void rm_reckon(const rm_ac_t *a, uint32_t now_ms, float *x, float *y, float *trk);
 bool rm_init(rm_t *m, const rmap_t *map, double lat, double lon);
 /* centre the model on lat, lon (home or an airport): every position, path and runway end projected
  * around it, nothing else lost */

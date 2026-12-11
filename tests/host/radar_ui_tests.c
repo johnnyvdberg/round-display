@@ -60,6 +60,44 @@ static void press(int x, int y, int ms)
     run(200);
 }
 
+/* a long press at (x0, y0), the same finger slid to (x1, y1), lifted there: the main ring */
+static void hold_slide(int x0, int y0, int x1, int y1)
+{
+    s_x = x0;
+    s_y = y0;
+    s_down = 1;
+    run(900);
+    for (int i = 1; i <= 10; i++) {
+        s_x = x0 + (x1 - x0) * i / 10;
+        s_y = y0 + (y1 - y0) * i / 10;
+        run(20);
+    }
+    s_down = 0;
+    run(200);
+}
+
+/* the middle of segment k of n (0 at the bottom, clockwise), as radar_ui.c lays them out */
+static void seg(int k, int n, int *x, int *y)
+{
+    double a = (90.0 + 360.0 * k / n) * M_PI / 180;
+    *x = 180 + (int)lround(133 * cos(a));
+    *y = 180 + (int)lround(133 * sin(a));
+}
+static void tap_seg(int k, int n)
+{
+    int x, y;
+    seg(k, n, &x, &y);
+    press(x, y, 80);
+}
+/* the main ring: hold in the middle of the scope, slide onto segment k, lift */
+enum { M_EXIT, M_LAYERS, M_POSITION, M_SETTINGS, M_N };
+static void main_ring(int k)
+{
+    int x, y;
+    seg(k, M_N, &x, &y);
+    hold_slide(180, 180, x, y);
+}
+
 static char s_buf[16384];
 static const char *describe(int what)
 {
@@ -78,7 +116,8 @@ static void centred(int k)
     rm_centre(&s_model, &s_map, s_map.centre[k].lat / 1e6, s_map.centre[k].lon / 1e6);
 }
 static void zoomed(float r) {}
-static void exited(void) {}
+static int s_exits;
+static void exited(void) { s_exits++; }
 static const radar_ui_cb_t CB = { .exit = exited, .zoomed = zoomed, .centred = centred };
 
 /* n aircraft around the centre, out to most of the range at zoom, every way */
@@ -187,7 +226,7 @@ static void test_airport_card(void)
 
 static void test_aircraft_menu_list(void)
 {
-    puts("aircraft card, details, layer menu, list of centres");
+    puts("aircraft card, details, the ring menu: layers, position");
     s_centred = -1;
     open_scope(30, 12);
     unsigned hex;
@@ -202,26 +241,72 @@ static void test_aircraft_menu_list(void)
     STATE_HAS("open details");
     press(180, 180, 80);
     STATE_HAS("open card");
-    press(180, 180, 900);                              /* a long press: the layer menu */
+    close_scope();
+    open_scope(30, 12);                                /* no card: "open -" is the scope itself */
+    hold_slide(180, 180, 180, 180);                    /* a long press, lifted in the middle: nothing */
+    STATE_HAS("open -");
+    s_x = 180; s_y = 180; s_down = 1;                  /* held: the main ring, nothing lit in the middle */
+    run(900);
     STATE_HAS("open menu");
-    press(180, 38, 80);                                /* Paths on */
+    STATE_HAS("hover -1");
+    s_down = 0;
+    run(200);
+    STATE_HAS("open -");
+    main_ring(M_LAYERS);                               /* slid onto Layers: its ring */
+    STATE_HAS("open layers");
+    CHECK(!radar_ui_knob(1));                          /* no zoom under a ring */
+    tap_seg(2, 5);                                     /* Paths on */
     STATE_HAS("layers 11101");
-    press(180, 38, 80);
+    tap_seg(2, 5);
     STATE_HAS("layers 11001");
-    press(180, 176, 80);                               /* the centre: the list */
-    STATE_HAS("open pick");
-    STATE_HAS("pick 0");
-    CHECK(radar_ui_knob(2));                           /* the knob goes down the list */
-    STATE_HAS("pick 2");
-    CHECK(radar_ui_knob(-5) && !radar_ui_knob(-1));    /* and stops at its top */
-    CHECK(radar_ui_knob(3));
-    run(400);
-    press(180, 298, 80);                               /* Show */
+    press(180, 180, 80);                               /* the middle: closed */
+    STATE_HAS("open -");
+    main_ring(M_POSITION);
+    STATE_HAS("open position");
+    tap_seg(3, s_map.n_centre);                        /* the third airport */
     run(300);
     CHECK(s_centred == 3);
+    STATE_HAS("open -");
     char c3[24];
     snprintf(c3, sizeof c3, "centre %.4s", s_map.centre[3].ident);
     STATE_HAS(c3);
+    main_ring(M_POSITION);
+    tap_seg(0, s_map.n_centre);                        /* home again */
+    run(300);
+    CHECK(s_centred == 0);
+    close_scope();
+}
+
+static void test_settings(void)
+{
+    puts("radar settings: status line, fps, zoom label, aircraft limit; Exit");
+    open_scope(150, 4);
+    STATE_HAS("shown 150");
+    STATE_HAS("limit 0");
+    main_ring(M_SETTINGS);
+    STATE_HAS("open settings");
+    tap_seg(3, 4);                                     /* the limit: 50 */
+    STATE_HAS("limit 50");
+    STATE_HAS("shown 50");
+    int drawn = 0;
+    for (const char *p = describe(RADAR_DESCRIBE_AIRCRAFT); (p = strstr(p, "ac ")); p++) drawn++;
+    CHECK(drawn <= 50);
+    tap_seg(3, 4); tap_seg(3, 4);                      /* 100, 200 */
+    STATE_HAS("limit 200");
+    tap_seg(3, 4);                                     /* all */
+    STATE_HAS("limit 0");
+    STATE_HAS("shown 150");
+    tap_seg(0, 4);                                     /* the status line off */
+    STATE_HAS("status 0");
+    tap_seg(1, 4);                                     /* fps on */
+    STATE_HAS("fps 1");
+    CHECK(radar_ui_fps_wanted());
+    tap_seg(2, 4);                                     /* the zoom label off */
+    STATE_HAS("zoomlabel 0");
+    press(180, 180, 80);
+    STATE_HAS("open -");
+    main_ring(M_EXIT);
+    CHECK(s_exits == 1);
     close_scope();
 }
 
@@ -263,13 +348,13 @@ static void test_redraw_cost(void)
         CHECK(pct < CASE[k].max_pct);
         close_scope();
     }
-    /* nothing moves under the menu: nothing is drawn */
+    /* nothing moves under a ring: nothing is drawn */
     open_scope(80, 0);
-    press(180, 180, 900);
+    main_ring(M_LAYERS);
     run(200);
     s_px = s_frames = 0;
     run(2000);
-    printf("  under the layer menu: %ld frames\n", s_frames);
+    printf("  under the layers ring: %ld frames\n", s_frames);
     CHECK(s_frames <= 2);                              /* the status line's age, once a second */
     close_scope();
 }
@@ -298,6 +383,7 @@ int main(void)
 
     test_airport_card();
     test_aircraft_menu_list();
+    test_settings();
     test_zoom();
     test_redraw_cost();
     printf("radar ui: %d checks, %d failed\n", s_checks, s_failed);

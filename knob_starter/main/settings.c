@@ -10,7 +10,8 @@
 #include "flash_safe.h"
 
 static settings_t s_set = { .name = "Knob", .haptics = true, .sleep_s = BOARD_DISPLAY_SLEEP_S,
-                           .brightness = (BOARD_BACKLIGHT_DUTY * 100 / 255 + 2) / 5 * 5, .rotation = BOARD_LCD_ROTATION };
+                           .brightness = (BOARD_BACKLIGHT_DUTY * 100 / 255 + 2) / 5 * 5, .rotation = BOARD_LCD_ROTATION,
+                           .radar_layers = 0x13, .radar_flags = RADAR_SHOW_STATUS | RADAR_SHOW_ZOOM, .radar_limit = 3 };
 static uint32_t s_changes;
 static SemaphoreHandle_t s_mux;
 
@@ -44,6 +45,9 @@ void settings_load(void)
     if (nvs_get_str(h, "rad_ctr", s_set.radar_centre, &n) != ESP_OK) s_set.radar_centre[0] = 0;
     if (nvs_get_u8(h, "bright", &u8) == ESP_OK && u8 >= BRIGHTNESS_MIN && u8 <= 100) s_set.brightness = u8;
     if (nvs_get_u8(h, "rotation", &u8) == ESP_OK && u8 < 4) s_set.rotation = u8;
+    if (nvs_get_u8(h, "rad_lay", &u8) == ESP_OK) s_set.radar_layers = u8;
+    if (nvs_get_u8(h, "rad_flg", &u8) == ESP_OK) s_set.radar_flags = u8;
+    if (nvs_get_u8(h, "rad_lim", &u8) == ESP_OK && u8 < 4) s_set.radar_limit = u8;
     nvs_close(h);
 }
 
@@ -90,6 +94,9 @@ static void put_job(void *arg)                 /* touches flash: via flash_safe_
         if (e == ESP_OK && s.ha_home) e = nvs_set_i32(h, "ha_lon", s.ha_lon);
         if (e == ESP_OK) e = nvs_set_u8(h, "bright", s.brightness);
         if (e == ESP_OK) e = nvs_set_u8(h, "rotation", s.rotation);
+        if (e == ESP_OK) e = nvs_set_u8(h, "rad_lay", s.radar_layers);
+        if (e == ESP_OK) e = nvs_set_u8(h, "rad_flg", s.radar_flags);
+        if (e == ESP_OK) e = nvs_set_u8(h, "rad_lim", s.radar_limit);
         if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }
@@ -137,6 +144,16 @@ bool settings_radar_home(double *lat, double *lon)
     *lat = (s.home_set ? s.home_lat : s.ha_lat) / 1e6;
     *lon = (s.home_set ? s.home_lon : s.ha_lon) / 1e6;
     return true;
+}
+
+void settings_radar_prefs(uint8_t layers, uint8_t flags, uint8_t limit)
+{
+    settings_t s = settings_get();
+    if (s.radar_layers == layers && s.radar_flags == flags && s.radar_limit == limit) return;
+    s.radar_layers = layers;
+    s.radar_flags = flags;
+    s.radar_limit = limit;
+    settings_put(&s);
 }
 
 void settings_radar_centre(const char *ident)
