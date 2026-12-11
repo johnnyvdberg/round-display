@@ -57,6 +57,7 @@ LV_FONT_DECLARE(icons_56)
 static const ui_cb_t *s_cb;
 static lv_obj_t *s_main_scr, *s_body, *s_home, *s_dialview, *s_enview;
 static bool s_stress;
+static bool s_dbg_fps;                   /* Debug > FPS counter */
 static lv_obj_t *s_set_scr;              /* settings screen, if open */
 static lv_obj_t *s_disp_scr;             /* display screen, if open */
 
@@ -165,8 +166,6 @@ static lv_obj_t *pill(lv_obj_t *parent, const char *text, int w, lv_color_t bg, 
     lv_obj_center(l);
     return b;
 }
-
-static void pill_set_text(lv_obj_t *b, const char *text) { lv_label_set_text(lv_obj_get_child(b, 0), text); }
 
 static lv_obj_t *screen_style(lv_obj_t *scr)
 {
@@ -1411,7 +1410,10 @@ void ui_set_status(const char *text)
     lv_timer_set_repeat_count(s_status_timer, 1);
 }
 
-void ui_set_fps(const char *text) { set_text(s_fps, s_stress ? text : ""); }
+void ui_set_fps(const char *text)
+{
+    if (s_fps) set_text(s_fps, ui_fps_wanted() ? text : "");   /* not before ui_create(): radar, update mode */
+}
 
 void ui_set_link(ui_link_t state)
 {
@@ -1519,7 +1521,7 @@ static void stress_toggle(void)
     } else {
         lv_anim_delete(s_main_scr, stress_exec);
         lv_obj_set_style_bg_color(s_main_scr, lv_color_black(), 0);
-        set_text(s_fps, "");
+        if (!s_dbg_fps) set_text(s_fps, "");
         ui_set_status("stress test off");
     }
 }
@@ -1575,55 +1577,248 @@ void ui_create(const ui_cb_t *cb)
     dial_update();
 }
 
-/* --------------------------------------------------------------- settings ---- */
-static lv_obj_t *s_set_haptics;
+/* ------------------------------------------------------------------ lists ----
+ * Settings and its Debug page: a column of big pills, any number of them. The knob moves the
+ * lit one, which scrolls to the middle of the round screen; a finger scrolls too (the pill
+ * that stops in the middle is lit) and a tap picks one. One list screen is open at a time
+ * (s_set_scr): Debug replaces Settings and its Back brings Settings back. */
+#define LIST_ITEM_W   228
+#define LIST_ITEM_H   56
+#define LIST_GAP      10
+#define LIST_SCROLL_MS 120
 
-static void set_close(void) { screen_close(&s_set_scr); }
-static void set_back_cb(lv_event_t *e) { set_close(); }
-static void set_net_cb(lv_event_t *e) { set_close(); ui_open_network(false); }
-static void set_usb_cb(lv_event_t *e) { set_close(); ui_open_usb_drive(); }
-static void set_disp_cb(lv_event_t *e) { set_close(); ui_open_display(); }
-static void set_stress_cb(lv_event_t *e) { set_close(); stress_toggle(); }
-static void set_update_cb(lv_event_t *e)
+typedef struct {
+    const char *text;                     /* fixed text, or ... */
+    const char *(*label)(void);           /* ... the current one ("Haptics on") */
+    void (*pick)(void);
+    bool back;                            /* outlined, muted: leaves the list */
+} list_item_t;
+
+static const char *s_list_name;           /* ui_screen_name(): "settings", "debug" */
+static lv_obj_t *s_list;                  /* the scrolling column; child 0 is the title */
+static const list_item_t *s_list_items;
+static int s_list_n, s_list_sel = -1;
+
+static lv_obj_t *list_button(int i) { return lv_obj_get_child(s_list, i + 1); }
+
+static void list_style(int i, bool lit)
+{
+    lv_obj_t *b = list_button(i);
+    bool back = s_list_items[i].back;
+    lv_obj_set_style_bg_color(b, lit ? COLOR_ACCENT : back ? lv_color_black() : COLOR_BUTTON, 0);
+    lv_obj_set_style_border_width(b, back && !lit ? 1 : 0, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(b, 0),
+                                lit ? COLOR_ON_ACC : back ? COLOR_MUTED : COLOR_TEXT, 0);
+}
+
+static void list_refresh(void)            /* the toggles' texts */
+{
+    for (int i = 0; i < s_list_n; i++)
+        if (s_list_items[i].label) set_text(lv_obj_get_child(list_button(i), 0), s_list_items[i].label());
+}
+
+static void list_scroll_exec(void *obj, int32_t y) { lv_obj_scroll_to_y((lv_obj_t *)obj, y, LV_ANIM_OFF); }
+
+/* light pill i; scroll: bring it to the middle (the knob), or leave the scroll alone (a finger) */
+static void list_select(int i, bool scroll, lv_anim_enable_t anim)
+{
+    if (i == s_list_sel && !scroll) return;
+    if (s_list_sel >= 0 && s_list_sel != i) list_style(s_list_sel, false);
+    s_list_sel = i;
+    list_style(i, true);
+    if (!scroll) return;
+    lv_obj_t *b = list_button(i);
+    int32_t y = lv_obj_get_style_pad_top(s_list, 0) + lv_obj_get_y(b) + LIST_ITEM_H / 2 - lv_obj_get_height(s_list) / 2;
+    int32_t max = lv_obj_get_scroll_y(s_list) + lv_obj_get_scroll_bottom(s_list);
+    y = y < 0 ? 0 : y > max ? max : y;
+    lv_anim_delete(s_list, list_scroll_exec);
+    if (!anim) { lv_obj_scroll_to_y(s_list, y, LV_ANIM_OFF); return; }
+    /* LVGL's own scroll animation takes 200-400 ms: too slow to follow a knob */
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_list);
+    lv_anim_set_exec_cb(&a, list_scroll_exec);
+    lv_anim_set_values(&a, lv_obj_get_scroll_y(s_list), y);
+    lv_anim_set_duration(&a, LIST_SCROLL_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+/* a finger scrolled the list: light the pill nearest the middle */
+static void list_scrolled_cb(lv_event_t *e)
+{
+    if (lv_anim_get(s_list, list_scroll_exec)) return;   /* the knob's own scroll */
+    lv_area_t c;
+    lv_obj_get_coords(s_list, &c);
+    int32_t mid = (c.y1 + c.y2) / 2, best = INT32_MAX;
+    int k = s_list_sel;
+    for (int i = 0; i < s_list_n; i++) {
+        lv_area_t a;
+        lv_obj_get_coords(list_button(i), &a);
+        int32_t d = LV_ABS((a.y1 + a.y2) / 2 - mid);
+        if (d < best) { best = d; k = i; }
+    }
+    if (k >= 0) list_select(k, false, LV_ANIM_OFF);
+}
+
+static void list_click_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    const list_item_t *items = s_list_items;
+    list_select(i, false, LV_ANIM_OFF);
+    items[i].pick();                      /* may close the list or open another */
+    if (s_list && s_list_items == items) list_refresh();
+}
+
+static void list_close(void)
+{
+    s_list = NULL;
+    s_list_items = NULL;
+    s_list_n = 0;
+    s_list_sel = -1;
+    screen_close(&s_set_scr);
+}
+
+/* Builds the list screen and shows it, in place of the open one (deleted once its event is over). */
+static void list_open(const char *name, const char *title, const list_item_t *items, int n, int sel)
+{
+    lv_obj_t *old = s_set_scr;
+    s_set_scr = screen_new();
+    s_list_name = name;
+    s_list_items = items;
+    s_list_n = n;
+    s_list_sel = -1;
+
+    s_list = lv_obj_create(s_set_scr);
+    lv_obj_remove_style_all(s_list);
+    lv_obj_set_size(s_list, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_list, LIST_GAP, 0);
+    int32_t half = lv_display_get_vertical_resolution(NULL) / 2 - LIST_ITEM_H / 2;
+    lv_obj_set_style_pad_bottom(s_list, half, 0);   /* the first and last pills reach the middle too */
+    lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_scroll_snap_y(s_list, LV_SCROLL_SNAP_CENTER);
+    lv_obj_set_scroll_elastic(s_list, false);
+    lv_obj_add_event_cb(s_list, list_scrolled_cb, LV_EVENT_SCROLL_END, NULL);
+
+    lv_obj_t *t = lv_label_create(s_list);
+    lv_obj_set_style_text_font(t, &jost_medium_14, 0);
+    lv_obj_set_style_text_color(t, COLOR_MUTED, 0);
+    lv_obj_set_style_text_letter_space(t, 3, 0);
+    lv_obj_set_snappable(t, false);
+    lv_label_set_text(t, title);
+
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *b = lv_button_create(s_list);
+        lv_obj_set_size(b, LIST_ITEM_W, LIST_ITEM_H);
+        lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_shadow_width(b, 0, 0);  /* a shadow costs CPU on every redraw */
+        lv_obj_set_style_border_color(b, COLOR_OFF, 0);
+        lv_obj_set_style_bg_color(b, COLOR_OFF, LV_STATE_PRESSED);
+        lv_obj_add_event_cb(b, list_click_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *l = lv_label_create(b);
+        lv_obj_set_style_text_font(l, &jost_20, 0);
+        lv_label_set_text(l, items[i].label ? items[i].label() : items[i].text);
+        lv_obj_center(l);
+        list_style(i, false);
+    }
+    lv_obj_update_layout(s_list);
+    lv_obj_set_style_pad_top(s_list, half - LIST_GAP - lv_obj_get_height(t), 0);   /* the title just above the first */
+    lv_obj_update_layout(s_list);
+    list_select(sel < 0 ? 0 : sel >= n ? n - 1 : sel, true, LV_ANIM_OFF);
+    lv_screen_load(s_set_scr);
+    if (old) lv_obj_delete_async(old);
+}
+
+/* the knob on a list: the next or previous pill */
+static ui_knob_t list_knob(int delta)
+{
+    int i = s_list_sel + (delta > 0 ? 1 : -1);
+    if (i < 0 || i >= s_list_n) return UI_KNOB_LIMIT;
+    list_select(i, true, LV_ANIM_ON);
+    return UI_KNOB_MOVED;
+}
+
+/* --------------------------------------------------------------- settings ---- */
+static void set_close(void) { list_close(); }
+static void set_back(void) { set_close(); }
+static void set_net(void) { set_close(); ui_open_network(false); }
+static void set_usb(void) { set_close(); ui_open_usb_drive(); }
+static void set_disp(void) { set_close(); ui_open_display(); }
+static void set_update(void)
 {
     if (s_cb && s_cb->on_update) s_cb->on_update();     /* restarts: the screen stays till then */
     else ui_set_status("no updates in this build");
 }
-
-static void set_haptics_cb(lv_event_t *e)
+static void set_haptics(void) { if (s_cb && s_cb->toggle_haptics) s_cb->toggle_haptics(); }
+static const char *set_haptics_text(void)
 {
-    bool on = s_cb && s_cb->toggle_haptics ? s_cb->toggle_haptics() : false;
-    pill_set_text(s_set_haptics, on ? "Haptics on" : "Haptics off");
+    return s_cb && s_cb->haptics_on && s_cb->haptics_on() ? "Haptics on" : "Haptics off";
 }
+static void set_debug(void) { ui_open_debug(); }
+
+#define SET_DEBUG_ROW 5
+static const list_item_t SET_ITEMS[] = {
+    { "Wi-Fi & setup", NULL, set_net, false },
+    { "Display",       NULL, set_disp, false },
+    { "USB drive",     NULL, set_usb, false },
+    { NULL, set_haptics_text, set_haptics, false },
+    { "Update",        NULL, set_update, false },
+    { "Debug",         NULL, set_debug, false },     /* SET_DEBUG_ROW */
+    { "Back",          NULL, set_back, true },
+};
 
 void ui_open_settings(void)
 {
     if (s_set_scr) return;
-    s_set_scr = screen_new();
-    lv_obj_t *title = caps_label(s_set_scr, -158, 200);
-    lv_label_set_text(title, "SETTINGS");
-    static const struct { const char *text; lv_event_cb_t cb; bool outline; } items[] = {
-        { "Wi-Fi & setup", set_net_cb,     false },
-        { "Display",       set_disp_cb,    false },
-        { "USB drive",     set_usb_cb,     false },
-        { "Haptics",       set_haptics_cb, false },
-        { "Update",        set_update_cb,  false },
-        { "Stress test",   set_stress_cb,  false },
-        { "Back",          set_back_cb,    true },
-    };
-    for (size_t i = 0; i < sizeof items / sizeof items[0]; i++) {
-        lv_obj_t *b = pill(s_set_scr, items[i].text, 180, items[i].outline ? lv_color_black() : COLOR_BUTTON, items[i].cb);
-        if (items[i].outline) {
-            lv_obj_set_style_border_color(b, COLOR_OFF, 0);
-            lv_obj_set_style_border_width(b, 1, 0);
-            lv_obj_set_style_text_color(lv_obj_get_child(b, 0), COLOR_MUTED, 0);
-        }
-        lv_obj_align(b, LV_ALIGN_CENTER, 0, -118 + (int)i * 42);  /* 7 rows: the last ends at y 154, inside the circle */
-        if (items[i].cb == set_haptics_cb) s_set_haptics = b;
-    }
-    bool on = s_cb && s_cb->haptics_on ? s_cb->haptics_on() : false;
-    pill_set_text(s_set_haptics, on ? "Haptics on" : "Haptics off");
-    lv_screen_load(s_set_scr);
+    list_open("settings", "SETTINGS", SET_ITEMS, sizeof SET_ITEMS / sizeof SET_ITEMS[0], 0);
+}
+
+/* ------------------------------------------------------------------ debug ----
+ * What is not for everyday use: the fps counter (on screen and once a second in the log), the
+ * full-screen stress test, and the console's touch log. All off at every start. */
+static void dbg_back(void)
+{
+    list_open("settings", "SETTINGS", SET_ITEMS, sizeof SET_ITEMS / sizeof SET_ITEMS[0], SET_DEBUG_ROW);
+}
+static void dbg_fps(void)
+{
+    s_dbg_fps = !s_dbg_fps;
+    if (!s_dbg_fps && !s_stress) set_text(s_fps, "");
+}
+static const char *dbg_fps_text(void) { return s_dbg_fps ? "FPS counter on" : "FPS counter off"; }
+static void dbg_stress(void) { set_close(); stress_toggle(); }   /* it runs on the main screen */
+static const char *dbg_stress_text(void) { return s_stress ? "Stress test on" : "Stress test off"; }
+static void dbg_touch(void) { if (s_cb && s_cb->touch_log) s_cb->touch_log(true); }
+static const char *dbg_touch_text(void)
+{
+    return s_cb && s_cb->touch_log && s_cb->touch_log(false) ? "Touch log on" : "Touch log off";
+}
+
+static const list_item_t DBG_ITEMS[] = {
+    { NULL, dbg_fps_text,    dbg_fps, false },
+    { NULL, dbg_stress_text, dbg_stress, false },
+    { NULL, dbg_touch_text,  dbg_touch, false },     /* last but Back: left out without a console */
+    { "Back",  NULL,         dbg_back, true },
+};
+
+void ui_open_debug(void)
+{
+    static list_item_t items[sizeof DBG_ITEMS / sizeof DBG_ITEMS[0]];
+    int n = 0;
+    for (size_t i = 0; i < sizeof DBG_ITEMS / sizeof DBG_ITEMS[0]; i++)
+        if (DBG_ITEMS[i].pick != dbg_touch || (s_cb && s_cb->touch_log)) items[n++] = DBG_ITEMS[i];
+    list_open("debug", "DEBUG", items, n, 0);
+}
+
+bool ui_fps_wanted(void) { return s_dbg_fps || s_stress; }
+
+const char *ui_list_lit(void)
+{
+    if (!s_list || s_list_sel < 0) return NULL;
+    return lv_label_get_text(lv_obj_get_child(list_button(s_list_sel), 0));
 }
 
 /* ---------------------------------------------------------------- display ----
@@ -1680,6 +1875,7 @@ void ui_open_display(void)
 
 ui_knob_t ui_knob(int delta)
 {
+    if (s_set_scr && lv_screen_active() == s_set_scr) return list_knob(delta);
     if (!s_disp_scr || lv_screen_active() != s_disp_scr || !s_cb) return UI_KNOB_NONE;
     int step = delta > 0 ? 1 : -1;
     if (s_disp_sel == 1) {
@@ -1958,7 +2154,7 @@ const char *ui_screen_name(void)
     if (s_usb_scr) return "usb";
     if (s_net_scr) return "wifi";
     if (s_disp_scr) return "display";
-    if (s_set_scr) return "settings";
+    if (s_set_scr) return s_list_name;
     static const char *const names[] = { "home", "dial", "covers", "energy", "menu", "other" };
     return names[ui_view()];
 }

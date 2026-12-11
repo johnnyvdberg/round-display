@@ -176,7 +176,7 @@ it.
 | `BOARD_LCD_TE_SYNC` | 1 | Starts every frame at the panel's V-blank pulse on GPIO48 (TEON 35h), so no tear line. Turns itself off with a log warning if no pulses arrive. |
 | `BOARD_DISPLAY_SLEEP_S` | 30 | Backlight off + panel DISPOFF/SLPIN (~8 mA → ~0.03 mA for the panel) after this many idle seconds. Turning the knob or touching wakes it, and that first input only wakes. 0 = never. |
 | `BOARD_LCD_EVEN_ALIGN` | 1 | Even-coordinate rounder from the vendor demo. The datasheet has no such rule, so try 0 and keep it if nothing glitches (it sends a bit less data). |
-| `BOARD_SHOW_FPS` | 1 | Logs `fps`, `% of the screen sent per second` and `TE`, and shows them on screen during *Settings → Stress test* (a full-screen stress test). |
+| `BOARD_SHOW_FPS` | 1 | Builds in the fps counter: `fps`, `% of the screen sent per second` and `TE`, on screen and once a second in the log, while *Settings → Debug → FPS counter* or *Stress test* is on (both off at every start). |
 
 The init table also sets COLMOD to RGB565 explicitly; the panel's power-on default is 18-bit.
 The QSPI clock stays at 40 MHz. The datasheet's 16 ns minimum write cycle caps it at about 62.5 MHz,
@@ -252,7 +252,9 @@ On the knob (the screens carry no gesture hints; this is the whole vocabulary):
   Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.
 - **Radar** (in the menu, last before Settings): local air traffic. See [Radar](#radar) below.
-- **Settings:** Wi-Fi & setup, display (brightness and rotation: tap one, turn the knob), USB drive, haptics, update, and the stress test.
+- **Settings:** Wi-Fi & setup, display (brightness and rotation: tap one, turn the knob), USB drive, haptics, update, and
+  *Debug* (fps counter, full-screen stress test, touch log; all off at every start). Turn the knob to light a row (it
+  scrolls to the middle) and tap it; a finger scrolls the list too.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
   when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
   device list, the knob shows two demo rooms.
@@ -321,7 +323,7 @@ page can't read the feed directly) or airplanes.live (with an API key).
   runway stays in use for 10 minutes after its last one.
 - **Home:** Home Assistant's `zone.home`, which the blueprint sends with each sync (`H <lat>
   <lon>`; older knobs skip the line). The setup page (*Radar*) can set another place instead.
-- **Data:** traffic from [adsb.lol](https://adsb.lol/) (`/v2/point`, every 3 s, out to a little
+- **Data:** traffic from [adsb.lol](https://adsb.lol/) (`/v2/point`, every 10 s, backing off to 10 min after a refusal (HTTP 429, honouring Retry-After), out to a little
   past the edge, public, no key), or [airplanes.live](https://airplanes.live/) when that fails
   twice (it now asks for an API key, which the knob doesn't have). The radar joins the saved Wi-Fi network itself (set it up on the setup screen first).
 - **Memory:** in PSRAM: the background picture (360 x 360 RGB565, 253 KB), up to 600 aircraft with
@@ -446,7 +448,7 @@ Once a second `profile.c` logs a summary line to the console and appends the cyc
 `/sdcard/profile/pNNNN.csv` (one file per boot, `t_ms,px,flushes,cpu_us,wait_us,te_us,bus_us,frame_us,scene`).
 
 To calibrate the preview with it:
-1. Use the knob for a minute, and run *Settings → Stress test* so there are full-screen cycles too.
+1. Use the knob for a minute, and run *Settings → Debug → Stress test* so there are full-screen cycles too.
 2. Copy the CSV off with USB drive mode.
 3. In the web preview, use **Load device profile CSV**. The 60 fps estimate then uses your knob's measured render and
    bus times instead of the bus-only model.

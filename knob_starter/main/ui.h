@@ -38,6 +38,8 @@ typedef struct {
     int  (*rotation)(int delta);      /* likewise, quarter turns clockwise; returns 0-3 */
     void (*on_welcome_done)(void);    /* the first-boot setup screen was closed */
     void (*on_update)(void);          /* Settings -> Update: restart into the update screen */
+    bool (*touch_log)(bool toggle);   /* Debug: flip the console's touch log (or just read it); its
+                                         state. NULL: no console, no such row */
 } ui_cb_t;
 
 void ui_create(const ui_cb_t *cb);
@@ -132,22 +134,27 @@ typedef enum { UI_LINK_NONE, UI_LINK_DOWN, UI_LINK_UP } ui_link_t;
 void ui_set_link(ui_link_t state);    /* Bluetooth icon: hidden, grey, accent */
 void ui_set_battery(int soc, bool usb, bool charging);   /* soc < 0: hidden */
 void ui_set_status(const char *text);
-void ui_set_fps(const char *text);    /* shown during the stress test */
+void ui_set_fps(const char *text);    /* shown with Debug > FPS counter or the stress test */
+bool ui_fps_wanted(void);             /* either is on: worth counting and logging */
 bool ui_stress_running(void);
 void ui_stress_set(bool on);
 
 /* The serial console (console.c): the screen's name ("home", "energy", "settings", "wifi",
  * ...), and closing the full screens (settings, Wi-Fi: that turns Wi-Fi off). Lock held. */
 const char *ui_screen_name(void);
+const char *ui_list_lit(void);        /* Settings, Debug: the lit row's text; else NULL */
 void ui_close_screens(void);
 /* Set by the console's touchlog: called whenever the menu's lit segment changes (-1 = none). */
 extern void (*ui_hover_trace)(int k, const char *label);
 
-/* Settings (the menu's Settings item): Wi-Fi & setup, display, USB drive, haptics, stress test. */
+/* Settings (the menu's Settings item): Wi-Fi & setup, display, USB drive, haptics, update and
+ * Debug. A list scrolled with the knob or a finger; a tap picks. */
 void ui_open_settings(void);
+/* Debug (Settings > Debug): fps counter, stress test, touch log. Off at every start. */
+void ui_open_debug(void);
 /* Display: brightness and rotation, set with the knob (tap one to choose which). */
 void ui_open_display(void);
-/* A knob turn for a full screen that takes it (Display). UI_KNOB_NONE: not for the UI. */
+/* A knob turn for a full screen that takes it (Display, Settings, Debug). UI_KNOB_NONE: not for the UI. */
 typedef enum { UI_KNOB_NONE, UI_KNOB_MOVED, UI_KNOB_LIMIT } ui_knob_t;
 ui_knob_t ui_knob(int delta);
 

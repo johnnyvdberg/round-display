@@ -1,6 +1,8 @@
 /* radar_net.c — see radar_net.h */
 #include "radar_net.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <strings.h>
 #include <string.h>
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -36,6 +38,7 @@ static volatile int s_radius = 40;
 static char *s_body;                  /* PSRAM */
 static size_t s_len;
 static bool s_paused;
+static uint32_t s_retry_after_ms;     /* the feed's Retry-After, from this answer's headers */
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -58,6 +61,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static esp_err_t on_http(esp_http_client_event_t *e)
 {
+    if (e->event_id == HTTP_EVENT_ON_HEADER && !strcasecmp(e->header_key, "Retry-After")) {
+        long s = strtol(e->header_value, NULL, 10);   /* seconds; an HTTP date reads as 0: our own backoff */
+        if (s > 0) s_retry_after_ms = (uint32_t)(s > 3600 ? 3600 : s) * 1000;
+    }
     if (e->event_id == HTTP_EVENT_ON_DATA && e->data_len > 0) {
         if (s_len + e->data_len >= RADAR_BODY_MAX) return ESP_FAIL;   /* cut: the parse fails */
         memcpy(s_body + s_len, e->data, e->data_len);
@@ -66,8 +73,8 @@ static esp_err_t on_http(esp_http_client_event_t *e)
     return ESP_OK;
 }
 
-/* one poll of feed f; false and why if it didn't work */
-static bool poll_feed(esp_http_client_handle_t *c, int f, char *why, size_t n)
+/* one poll of feed f; false and why if it didn't work, with the HTTP status (0: no answer) */
+static bool poll_feed(esp_http_client_handle_t *c, int f, char *why, size_t n, int *status_out)
 {
     char url[96];
     snprintf(url, sizeof url, FEEDS[f].fmt, s_lat, s_lon, s_radius);
@@ -87,8 +94,10 @@ static bool poll_feed(esp_http_client_handle_t *c, int f, char *why, size_t n)
         esp_http_client_set_url(*c, url);
     }
     s_len = 0;
+    s_retry_after_ms = 0;
     esp_err_t err = esp_http_client_perform(*c);
-    int status = esp_http_client_get_status_code(*c);
+    int status = err == ESP_OK ? esp_http_client_get_status_code(*c) : 0;
+    *status_out = status;
     if (err != ESP_OK || status != 200) {
         if (err != ESP_OK) snprintf(why, n, "%s: %s", FEEDS[f].name, esp_err_to_name(err));
         else snprintf(why, n, "%s: HTTP %d", FEEDS[f].name, status);
@@ -105,22 +114,50 @@ static void task(void *arg)
 {
     esp_http_client_handle_t c = NULL;
     int feed = 0, fails = 0;
+    uint32_t backoff = 0;                     /* 0: all well */
+    uint32_t last = now_ms() - RADAR_POLL_MS; /* the last ask */
     for (;;) {
         xEventGroupWaitBits(s_ev, BIT_IP | BIT_RUN, pdFALSE, pdTRUE, portMAX_DELAY);
-        uint32_t t0 = now_ms();
+        uint32_t gap = backoff ? backoff : RADAR_POLL_MS;
+        int32_t wait = (int32_t)gap - (int32_t)(now_ms() - last);
+        if (wait > 0) {                       /* a wake or a new Wi-Fi link doesn't ask any sooner */
+            vTaskDelay(pdMS_TO_TICKS(wait > 1000 ? 1000 : wait));   /* and notices a pause */
+            continue;
+        }
+        last = now_ms();
         char why[64];
-        if (poll_feed(&c, feed, why, sizeof why)) {
+        int status = 0;
+        bool reused = c != NULL;
+        if (poll_feed(&c, feed, why, sizeof why, &status)) {
             fails = 0;
+            backoff = 0;
+            continue;
+        }
+        /* no answer on the kept-alive connection: usually it died while Wi-Fi was off (the
+         * screen slept). Not the feed's doing: once more at once, on a new connection. */
+        if (reused && status == 0 && poll_feed(&c, feed, why, sizeof why, &status)) {
+            fails = 0;
+            backoff = 0;
+            continue;
+        }
+        /* refused, the server's trouble or no answer: back off. Anything else (404, a key
+         * wanted) is this feed's problem: after two, the other one, at the normal pace. */
+        bool slow_down = status == 0 || status == 429 || status >= 500;
+        if (slow_down) {
+            backoff = backoff ? backoff * 2 : RADAR_BACKOFF_MS;
+            if (backoff > RADAR_BACKOFF_MAX_MS) backoff = RADAR_BACKOFF_MAX_MS;
+            if (s_retry_after_ms > backoff) backoff = s_retry_after_ms;
+            size_t l = strlen(why);
+            snprintf(why + l, sizeof why - l, ", again in %u s", (unsigned)(backoff / 1000));
         } else {
-            ESP_LOGW(TAG, "%s", why);
-            if (s_cb->failed) s_cb->failed(why);
-            if (++fails >= 2) {                /* the other feed */
+            backoff = 0;
+            if (++fails >= 2) {
                 feed = (feed + 1) % N_FEEDS;
                 fails = 0;
             }
         }
-        int32_t left = RADAR_POLL_MS - (int32_t)(now_ms() - t0);
-        if (left > 0) vTaskDelay(pdMS_TO_TICKS(left));
+        ESP_LOGW(TAG, "%s", why);
+        if (s_cb->failed) s_cb->failed(why);
     }
 }
 

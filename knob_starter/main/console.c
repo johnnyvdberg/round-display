@@ -271,11 +271,18 @@ static void hover_trace(int k, const char *label)
     ESP_LOGI("console", "menu hover %d %s", k, label);
 }
 
+bool console_touchlog(int on)
+{
+    if (on >= 0) {
+        display_touch_log = on;
+        ui_hover_trace = on ? hover_trace : NULL;
+    }
+    return display_touch_log;
+}
+
 static const char *cmd_touchlog(int argc, char **argv)
 {
-    bool on = argc > 1 && !strcmp(argv[1], "on");
-    display_touch_log = on;
-    ui_hover_trace = on ? hover_trace : NULL;
+    bool on = console_touchlog(argc > 1 && !strcmp(argv[1], "on"));
     printf("touchlog %s\n", on ? "on" : "off");
     return NULL;
 }
@@ -361,15 +368,17 @@ static const char *cmd_open(int argc, char **argv)
     else if (!strcmp(what, "home")) {
         if (display_lock(500)) { ui_close_screens(); display_unlock(); }
         app_go_home();
-    } else if (!strcmp(what, "settings") || !strcmp(what, "wifi") || !strcmp(what, "display")) {
+    } else if (!strcmp(what, "settings") || !strcmp(what, "wifi") || !strcmp(what, "display") ||
+               !strcmp(what, "debug")) {
         if (!display_lock(500)) return "display busy";
         ui_close_screens();
-        if (what[0] == 's') ui_open_settings();
+        if (!strcmp(what, "debug")) ui_open_debug();
+        else if (what[0] == 's') ui_open_settings();
         else if (what[0] == 'd') ui_open_display();
         else ui_open_network(false);
         display_unlock();
     } else {
-        return "open <home|menu|energy|covers|lights|device N|settings|display|wifi|radar>";
+        return "open <home|menu|energy|covers|lights|device N|settings|debug|display|wifi|radar>";
     }
     vTaskDelay(pdMS_TO_TICKS(150));                 /* the app task has drawn it */
     printf("screen %s\n", view_name());
@@ -444,7 +453,13 @@ static const char *cmd_refr(int argc, char **argv)
 
 static const char *cmd_view(int argc, char **argv)
 {
-    printf("screen %s%s\n", view_name(), display_is_asleep() ? " (asleep)" : "");
+    char lit[40] = "";
+    if (!radar_active() && !ota_active() && display_lock(200)) {
+        const char *t = ui_list_lit();          /* Settings, Debug: the lit row */
+        if (t) snprintf(lit, sizeof lit, "  lit \"%s\"", t);
+        display_unlock();
+    }
+    printf("screen %s%s%s\n", view_name(), display_is_asleep() ? " (asleep)" : "", lit);
     return NULL;
 }
 
@@ -823,7 +838,7 @@ static const cmd_t CMDS[] = {
     { "touchlog", "<on|off>",          "log every touch reading and menu hover change",     cmd_touchlog },
     { "wake",   "",                    "screen on, as a knob turn would",                   cmd_wake },
     { "sleep",  "",                    "screen off now",                                    cmd_sleep },
-    { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, display, wifi, radar", cmd_open },
+    { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, debug, display, wifi, radar", cmd_open },
     { "wifi",   "<status|setup|on|off|tcp|selftest>", "Wi-Fi: state, start (setup = access point), stop, TCP sockets, setup page check", cmd_wifi },
     { "ota",    "[status|check|install]", "firmware slots and versions; restart into update mode (install: without asking)", ota_console },
     { "haptic", "[effect]",            "play a DRV2605 effect (1 = strong click)",          cmd_haptic },

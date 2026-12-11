@@ -299,10 +299,12 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
 
   /* ------------------------------------------------------- radar traffic ----
    * The Traffic select: made up in the wasm (radar_sim.c), or real ADS-B as the knob reads it
-   * (radar_net.c): every 3 s, the area the scope shows. adsb.lol sends no CORS headers, so a page
+   * (radar_net.c): every 10 s, the area the scope shows, backing off after a failure (30 s,
+   * doubling to 10 min) so a public feed isn't hammered. adsb.lol sends no CORS headers, so a page
    * can't read it itself: preview/serve.py relays it (/feed). airplanes.live answers a page
    * directly, with an API key. */
-  const POLL_MS = 3000;
+  const POLL_MS = 10000, BACKOFF_MS = 30000, BACKOFF_MAX_MS = 600000;   /* radar_net.h */
+  let backoff = 0;
   const source = () => $('feedSrc').value;
   let lastPoll = 0, polling = false, haveRelay = location.protocol.startsWith('http');
   const setText = (inst, ptr, text) => {
@@ -346,6 +348,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     const t0 = performance.now();
     const got = await ask(source(), lat, lon, r);
     polling = false;
+    backoff = got.text !== undefined ? 0 : Math.min(backoff ? backoff * 2 : BACKOFF_MS, BACKOFF_MAX_MS);
     if (inst !== X || restarting) return;                  /* left the radar meanwhile */
     if (got.text !== undefined) {
       const bytes = new TextEncoder().encode(got.text);
@@ -457,7 +460,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     if (restarting) { requestAnimationFrame(render); return; }
     const want = X.restart_wanted();
     if (want) { restart(want === 1); requestAnimationFrame(render); return; }
-    if (inRadar && source() !== 'sim' && !polling && performance.now() - lastPoll >= POLL_MS) pollFeed();
+    if (inRadar && source() !== 'sim' && !polling && performance.now() - lastPoll >= Math.max(POLL_MS, backoff)) pollFeed();
     const t0 = performance.now();
     const n = X.frame(now());
     const hostMs = performance.now() - t0;

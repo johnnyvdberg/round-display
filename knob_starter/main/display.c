@@ -58,6 +58,8 @@ static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_panel_handle_t s_panel;
 static SemaphoreHandle_t s_flush_sem;      /* DMA done -> flush_wait_cb */
 static volatile int s_bl_pending = -1;     /* duty to apply once real frames are on the glass */
+static volatile uint32_t s_bl_frames;      /* frames sent when it was asked for */
+static int64_t s_bl_since_us;
 static uint8_t s_bl_duty = 255;
 
 /* stats */
@@ -472,7 +474,7 @@ const char *display_lock_holder(void)
 static void lvgl_task(void *arg)
 {
     uint32_t delay = LVGL_TASK_MAX_MS;
-    int passes = 0;
+    int passes = 0;                               /* since a frame went out */
     for (;;) {
         if (s_asleep) {                           /* nothing is visible: wait for display_wake() */
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -490,10 +492,14 @@ static void lvgl_task(void *arg)
             power_render_end();
             display_unlock();
         }
-        /* The panel RAM holds noise after power-up. Keep the backlight off until LVGL has
-         * pushed the UI (two handler passes: render + DMA done), then switch it on. */
+        /* The panel RAM holds noise after power-up (and after the panel healed on wake). Keep
+         * the backlight off until a whole frame has been sent since display_show() and one more
+         * pass has gone by (its last DMA done), then switch it on. Counting passes alone could
+         * light the panel before anything was drawn, when a pass had no frame due. */
         if (s_bl_pending >= 0) {
-            if (++passes >= 2) {
+            bool sent = s_frames != s_bl_frames;
+            if (sent) passes++;
+            if (passes >= 2 || esp_timer_get_time() - s_bl_since_us > 500000) {   /* nothing to draw */
                 display_set_backlight((uint8_t)s_bl_pending);
                 s_bl_pending = -1;
                 passes = 0;
@@ -592,6 +598,8 @@ void display_show(uint8_t duty)
 {
     s_bl_duty = duty;
     s_dimmed = false;
+    s_bl_frames = s_frames;
+    s_bl_since_us = esp_timer_get_time();
     s_bl_pending = duty;
 }
 

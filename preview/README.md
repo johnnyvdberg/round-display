@@ -12,7 +12,7 @@ build (the wasm and the radar map are inlined).
   goes through the rooms; on a device, same acceleration, end stops and limit flash as `main.c`.
 - **Touch:** tap the screen to open the room's device, and again to go back. Hold it and the radial
   menu opens under the pointer: slide onto a device and let go, or onto Settings at the bottom
-  (Wi-Fi & setup, USB drive, haptics, stress test). **Settings** and **Wake** do that for you.
+  (Wi-Fi & setup, display, USB drive, haptics, update, Debug). **Settings** and **Wake** do that for you.
 - **Home Assistant via proxy:** connects a simulated Home Assistant with eleven devices in three
   rooms (a Hue living room with three lights and the scenes Relax, Read, Concentrate and
   Nightlight, a thermostat, three curtains with Open / Default / Closed presets, a blind, a
@@ -32,7 +32,7 @@ build (the wasm and the radar map are inlined).
     a 3 degree final and departures on the runway most into a south-westerly wind at each large or
     medium airport, so the runways in use show; airliners and heavies at cruise, light aircraft and
     helicopters low down.
-  - **adsb.lol**: real traffic, asked for every 3 s for the area on the scope, like the knob. adsb.lol
+  - **adsb.lol**: real traffic, asked for every 10 s (less often after a failure) for the area on the scope, like the knob. adsb.lol
     sends no CORS headers, so a page can't read it itself: run `./serve.py` and open
     http://127.0.0.1:8000/ (it serves `web/` and relays the feed from `/feed`).
   - **airplanes.live**: real traffic straight from the page, with your API key (entered next to the

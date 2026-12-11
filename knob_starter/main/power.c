@@ -68,6 +68,10 @@ void power_init(void)
     /* Pad holds set by power_deep_sleep() outlive the sleep: let go of them first. */
     gpio_deep_sleep_hold_dis();
     gpio_hold_dis(BOARD_LCD_PIN_BL);
+    /* Dark until display_start() takes the pin for its PWM (the bootloader drove it low too):
+     * a floating backlight pin lights the panel while it is still in reset, a white flash. */
+    gpio_set_level(BOARD_LCD_PIN_BL, 0);
+    gpio_set_direction(BOARD_LCD_PIN_BL, GPIO_MODE_OUTPUT);
 #if BOARD_COPRO_EN_DRIVE
     gpio_hold_dis(BOARD_COPRO_PIN_EN);
     power_copro_run(false);

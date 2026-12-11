@@ -27,6 +27,7 @@ export const parse = {
   }),
   perf: (t) => ({ fps: num(/fps ([\d.]+)/, t), lvgl: num(/lvgl ([\d.]+)/, t), stack: num(/lvgl stack left (\d+)/, t) }),
   screen: (t) => (/screen (\S+)/.exec(t)?.[1] ?? '?'),
+  lit: (t) => (/lit "([^"]*)"/.exec(t)?.[1] ?? null),
   asleep: (t) => /\(asleep\)/.test(t),
   uptime: (t) => num(/up ([\d.]+) s/, t),
   wifi: (t) => (/wifi (\S+)/.exec(t)?.[1] ?? '?'),
@@ -155,6 +156,32 @@ export const TESTS = [
     name: 'settings screen opens and closes',
     run: async (k) => {
       check(parse.screen(await k('open settings')) === 'settings', 'open settings');
+      check(parse.screen(await k('open home')) === 'home', 'close settings');
+    },
+  },
+  {
+    name: 'settings: the knob scrolls the list, a tap picks the middle row, Debug nests',
+    run: async (k) => {
+      const wait = () => k('perf 300');              // the scroll settles (120 ms)
+      check(parse.screen(await k('open settings')) === 'settings', 'open settings');
+      check(parse.lit(await k('view')) === 'Wi-Fi & setup', 'the first row is not lit');
+      await k('knob -1 120');
+      check(parse.lit(await k('view')) === 'Wi-Fi & setup', 'turned past the first row');
+      await k('knob 5 120'); await wait();
+      check(parse.lit(await k('view')) === 'Debug', 'five detents did not reach Debug');
+      await k('tap');
+      let v = await k('view');
+      check(parse.screen(v) === 'debug', `the middle tap opened ${parse.screen(v)}, not Debug`);
+      check(parse.lit(v) === 'FPS counter off', `Debug starts with "${parse.lit(v)}"`);
+      await k('tap');
+      check(parse.lit(await k('view')) === 'FPS counter on', 'the tap did not turn the fps counter on');
+      await k('tap');
+      check(parse.lit(await k('view')) === 'FPS counter off', 'the fps counter did not go off again');
+      await k('knob 9 120'); await wait();
+      check(parse.lit(await k('view')) === 'Back', 'the knob did not stop on Back');
+      await k('tap');
+      v = await k('view');
+      check(parse.screen(v) === 'settings' && parse.lit(v) === 'Debug', 'Back did not return to Settings at Debug');
       check(parse.screen(await k('open home')) === 'home', 'close settings');
     },
   },

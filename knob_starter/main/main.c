@@ -90,6 +90,10 @@ static bool haptics_on(void) { return haptic_enabled(); }
 
 static void update_request(void) { ota_request(false); }   /* restarts */
 
+#if BOARD_CONSOLE
+static bool touch_log(bool toggle) { return console_touchlog(toggle ? !console_touchlog(-1) : -1); }
+#endif
+
 static uint8_t brightness_duty(int pct) { return (uint8_t)((pct * 255 + 50) / 100); }
 
 /* Display screen: the knob moves brightness or rotation by delta (0 = read). Applied here at
@@ -137,6 +141,9 @@ static const ui_cb_t s_ui_cb = {
     .rotation = rotation,
     .on_welcome_done = welcome_done,
     .on_update = update_request,
+#if BOARD_CONSOLE
+    .touch_log = touch_log,
+#endif
 };
 
 /* Settings changed on the setup page (or here): apply them in the app task. */
@@ -174,6 +181,7 @@ static void update_fps(void)
     unsigned fps = (unsigned)((f - last_f) / secs + 0.5f);
     unsigned screens = (unsigned)((p - last_p) * 100.0f / (BOARD_LCD_H_RES * BOARD_LCD_V_RES) / secs + 0.5f);
     last_f = f; last_p = p; last_t = now;
+    if (S_MODE_OTHER || !ui_fps_wanted()) return;   /* Debug > FPS counter, or the stress test */
     char txt[48];
     snprintf(txt, sizeof txt, "%u fps  %u%% scr/s%s", fps, screens, te ? "  TE" : "");
     if (display_lock(20)) { ui_set_fps(txt); display_unlock(); }
