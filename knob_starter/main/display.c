@@ -9,6 +9,9 @@
  *     If no TE pulses arrive (different panel revision), sync turns itself off.
  *   - Sleep: DISPOFF + SLPIN, honouring "5 ms before new commands" and "120 ms after Sleep Out
  *     before Sleep In". Panel RAM keeps its contents, so wake is instant (SLPOUT + DISPON).
+ *   - DISPON waits for a frame: after init, a heal or a wake the panel stays switched off until
+ *     LVGL has sent a whole frame, then DISPON and the backlight together (lvgl_task). A panel
+ *     switched on with fresh RAM shows white noise, and the backlight is never quite dark.
  *   - COLMOD is set explicitly to RGB565 (power-on default is 18-bit) in lcd_init_cmds.h.
  *   - The even-coordinate rounder is optional (BOARD_LCD_EVEN_ALIGN): the datasheet has no
  *     alignment rule for CASET/RASET.
@@ -40,6 +43,7 @@
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "lvgl.h"
 #include "esp_lcd_sh8601.h"
 #include "lcd_init_cmds.h"
@@ -59,6 +63,7 @@ static esp_lcd_panel_handle_t s_panel;
 static SemaphoreHandle_t s_flush_sem;      /* DMA done -> flush_wait_cb */
 static volatile int s_bl_pending = -1;     /* duty to apply once real frames are on the glass */
 static volatile uint32_t s_bl_frames;      /* frames sent when it was asked for */
+static volatile bool s_dispon_pending;     /* panel off (DISPOFF) until that frame is in its RAM */
 static int64_t s_bl_since_us;
 static uint8_t s_bl_duty = 255;
 
@@ -128,6 +133,10 @@ void display_set_backlight(uint8_t duty)
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
 }
 
+/* After the panel was (re)initialised or woken: keep it switched off, and the backlight too,
+ * until LVGL has sent a whole frame (lvgl_task). duty < 0: the backlight as it is now. */
+static void reveal_after_frame(int duty);
+
 /* ------------------------------------------------------- panel commands ---- */
 static void panel_cmd(uint8_t cmd)
 {
@@ -178,7 +187,10 @@ esp_err_t display_panel_reinit(bool hw)
     if (e == ESP_OK) e = esp_lcd_panel_init(s_panel);
     if (e == ESP_OK) panel_apply_rotation();
     s_last_slpout_us = esp_timer_get_time();
-    if (!s_asleep) lv_obj_invalidate(lv_screen_active());
+    if (!s_asleep) {
+        lv_obj_invalidate(lv_screen_active());
+        reveal_after_frame(-1);
+    }
     display_unlock();
     return e;
 }
@@ -210,6 +222,7 @@ static void panel_heal(const char *when)
     esp_lcd_panel_init(s_panel);
     panel_apply_rotation();
     s_last_slpout_us = esp_timer_get_time();
+    s_dispon_pending = true;                      /* the init table leaves it off: see display_show() */
     if (lv_display_get_default()) lv_obj_invalidate(lv_screen_active());
 }
 
@@ -500,6 +513,11 @@ static void lvgl_task(void *arg)
             bool sent = s_frames != s_bl_frames;
             if (sent) passes++;
             if (passes >= 2 || esp_timer_get_time() - s_bl_since_us > 500000) {   /* nothing to draw */
+                if (s_dispon_pending && display_lock(-1)) {
+                    s_dispon_pending = false;
+                    panel_cmd(0x29);              /* DISPON: the frame, not the noise before it */
+                    display_unlock();
+                }
                 display_set_backlight((uint8_t)s_bl_pending);
                 s_bl_pending = -1;
                 passes = 0;
@@ -512,9 +530,18 @@ static void lvgl_task(void *arg)
 }
 
 /* ------------------------------------------------------------ start ---- */
+/* esp_restart(): the backlight's PWM keeps running through a software reset into the
+ * bootloader, which lit the panel while display_start() reset it (white noise). Dark first. */
+static void off_before_restart(void)
+{
+    display_set_backlight(0);
+    if (s_io && !s_asleep) panel_cmd(0x28);       /* DISPOFF: black even where the backlight leaks */
+}
+
 esp_err_t display_start(void)
 {
     backlight_init(0);                            /* dark until the first frame */
+    esp_register_shutdown_handler(off_before_restart);
     s_flush_sem = xSemaphoreCreateBinary();
     if (!s_flush_sem) return ESP_ERR_NO_MEM;
 
@@ -544,7 +571,8 @@ esp_err_t display_start(void)
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
     s_panel = panel;
     panel_apply_rotation();
-    s_last_slpout_us = esp_timer_get_time();      /* init table ends with SLPOUT */
+    s_last_slpout_us = esp_timer_get_time();      /* init table ends with SLPOUT, display still off */
+    s_dispon_pending = true;
     panel_lost(s_boot_colmod);
     panel_heal("start");
     /* Light sleep turns off every pad (CONFIG_PM_SLP_DISABLE_GPIO): keep the panel's chip select
@@ -594,13 +622,18 @@ esp_err_t display_start(void)
     return ESP_OK;
 }
 
+static void reveal_after_frame(int duty)
+{
+    s_bl_frames = s_frames;
+    s_bl_since_us = esp_timer_get_time();
+    s_bl_pending = duty >= 0 ? duty : (s_bl_pending >= 0 ? s_bl_pending : s_bl_duty);
+}
+
 void display_show(uint8_t duty)
 {
     s_bl_duty = duty;
     s_dimmed = false;
-    s_bl_frames = s_frames;
-    s_bl_since_us = esp_timer_get_time();
-    s_bl_pending = duty;
+    reveal_after_frame(duty);
 }
 
 void display_dim(bool dim, uint8_t duty)
@@ -647,7 +680,7 @@ void display_wake(void)
     panel_cmd(0x11);                              /* SLPOUT: panel RAM still holds the frame */
     s_last_slpout_us = esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS(5));                 /* datasheet: 5 ms before the next command */
-    panel_cmd(0x29);                              /* DISPON */
+    s_dispon_pending = true;                      /* DISPON with the redrawn frame (lvgl_task) */
     ledc_timer_resume(LEDC_LOW_SPEED_MODE, LEDC_TIMER_3);   /* display_show() sets the duty */
 #if BOARD_LCD_TE_SYNC
     if (s_te_ok) gpio_intr_enable(BOARD_LCD_PIN_TE);

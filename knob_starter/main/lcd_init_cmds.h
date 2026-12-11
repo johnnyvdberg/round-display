@@ -187,7 +187,9 @@ static const sh8601_lcd_init_cmd_t s_lcd_init_cmds[] = {
     {0xF0, (uint8_t[]){0x00}, 1, 0},
     {0x21, (uint8_t[]){0x00}, 1, 0},
     {0x11, (uint8_t[]){0x00}, 1, 120},
-    {0x29, (uint8_t[]){0x00}, 1, 0},
+    /* No DISPON (0x29) here: the panel RAM holds noise until LVGL's first frame, and a panel
+     * switched on shows it (the backlight is never quite dark). display.c sends DISPON once a
+     * whole frame is in the RAM. */
     {0x36, (uint8_t[]){0x00}, 1, 0},   /* MADCTL; display.c sets the rotation after init */
     /* ---- additions, not in the vendor table (ST77916 datasheet V1.0) ---- */
     {0x3A, (uint8_t[]){0x55}, 1, 0},   /* COLMOD 16-bit RGB565; power-on default is 18-bit */
