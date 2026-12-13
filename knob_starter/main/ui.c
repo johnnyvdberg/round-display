@@ -536,7 +536,6 @@ static void covers_create(lv_obj_t *parent)
         lv_obj_set_style_pad_hor(l, 14, 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_style_radius(l, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(l, LV_OPA_COVER, 0);
         lv_label_set_text(l, "");
         lv_obj_set_hidden(l, true);
         s_c_pill[i] = l;
@@ -632,7 +631,8 @@ void ui_covers_presets(const char *const *names, int count, int current)
         set_text(l, names[i]);
         bool on = i == current;
         set_color(l, on ? COLOR_ON_ACC : COLOR_TEXT);
-        lv_obj_set_style_bg_color(l, on ? COLOR_ACCENT : COLOR_BUTTON, 0);
+        lv_obj_set_style_bg_color(l, COLOR_ACCENT, 0);
+        lv_obj_set_style_bg_opa(l, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);   /* the others: text alone */
     }
     s_c_pill_n = count;
     s_c_pill_cur = current;
