@@ -1,18 +1,80 @@
 # Home Assistant
 
-The knob controls Home Assistant devices over **Bluetooth LE, through an ESPHome Bluetooth proxy**.
-Its Wi-Fi is off except while its setup screen is open. The knob groups the devices by their
-areas: its home screen sums up one room, turning goes to the next room, and a long press opens a
-radial menu of the room's devices.
+The knob controls Home Assistant devices over **Bluetooth LE**. Its Wi-Fi is off except while
+its setup screen is open. The knob groups the devices by their areas: its home screen sums up one
+room, turning goes to the next room, and a long press opens a radial menu of the room's devices.
 
-| file | goes to |
+There are two ways to connect it:
+
+| | what | needs |
+|---|---|---|
+| **Integration** (recommended) | `custom_components/round_knob`: found by Home Assistant, set up in the UI | any Bluetooth adapter or connectable ESPHome Bluetooth proxy, no YAML |
+| Blueprint | `knob_proxy.yaml` on one proxy, `knob_blueprint.yaml` as an automation | that one proxy |
+
+The knob speaks the same protocol to both: switching needs no new firmware.
+
+## Integration
+
+**Install.** With HACS: *HACS → ⋮ → Custom repositories*, add this repository as an *Integration*,
+install **Round knob** and restart Home Assistant. Without HACS: copy `custom_components/round_knob`
+into your `config/custom_components/` and restart. Needs Home Assistant 2024.12 or later.
+
+**Set up.** Home Assistant finds the knob by its Bluetooth service, through any adapter or
+connectable ESPHome Bluetooth proxy (`bluetooth_proxy: active: true`), and offers it under
+*Settings → Devices & services → Discovered*. Confirm and pick the devices, in the order the knob
+should show them. Under *Configure*: the devices and curtain presets, the energy sensors, and the
+car and chargers with the charge-wish bell (the same fields as the blueprint's).
+
+**Moving from the blueprint.** Remove the `knob` package (`knob_proxy.yaml`) from the proxy's YAML
+and install it, and delete the blueprint's automation. While the proxy package is there, the proxy
+holds the knob's connection and the integration can't reach it. A repair card names the old
+proxy action and automations it finds.
+
+**What you get**, on the knob's device:
+
+| entity | |
 |---|---|
-| `knob_proxy.yaml` | your ESPHome Bluetooth proxy (a `packages:` entry) |
-| `knob_blueprint.yaml` | Home Assistant, as an automation blueprint |
+| Connected, Proxy, Signal, Last seen | the connection: the proxy or adapter it goes through, the RSSI before connecting (the knob stops advertising once connected), the last message |
+| Battery, Charging | the knob's own battery, sent when it changes (in steps of 5 % while the screen is off) |
+| Screen | on or off |
+| Message (`notify.send_message`) | shows the text on the knob, buzzes and wakes the screen |
+| Find my knob, Resync | buttons: buzz and "Here I am"; send the whole list again |
+| Knob (event) | `turned` (entities, value), `wish_on`, `wish_off`, `woke`, `slept`: for automations |
+| Firmware (update) | the knob's version against the latest GitHub release; *Install* makes the knob restart into its update mode and fetch the release over its own Wi-Fi |
 
-The knob's setup page hands out both, with the knob's Bluetooth address already filled in.
+Diagnostics (*⋮ → Download diagnostics*) has the last lines sent and the connection's history.
 
-## Setup
+**Repair cards:**
+
+- **Refused proxy:** the knob hung up on a proxy within seconds, before saying anything: it isn't
+  on the knob's trusted proxies. The card names the proxy's address: add it on the knob's setup
+  page, or *Forget all proxies* there. Until then Home Assistant keeps choosing the proxy that hears
+  the knob best, refused or not: the card is the fix.
+- **Out of reach:** no connection for 30 minutes.
+- **Protocol:** the knob's firmware and the integration speak different protocol versions.
+- **Old setup:** the proxy package or blueprint automation is still there (see above).
+
+**Failover.** The integration stays connected and reconnects by itself (after 1, 2, 5, 10, 30,
+then every 60 seconds). Each attempt goes through whichever adapter or proxy hears the knob best
+and has a free connection slot, so the knob can move around the house.
+
+**Power.** What the integration does for the knob's battery:
+
+- **Changes held while the screen is off.** The knob says `sleep` and `wake`. While its screen is
+  off, a device's changes are kept back and only the last state of each goes out when the screen
+  comes on, in one write. A knob that sleeps all night gets one write in the morning, not one per
+  change. Messages, *Find* and *Install* go at once.
+- **Energy and the car on request,** as with the blueprint: when their page opens, every 10 s
+  while it is open, and on waking if older than a minute.
+- **Only what changed,** packed into writes of up to 240 bytes, and the changes of one moment
+  (a scene's five lights) wait 0.1 s to share a write.
+- **Staying connected** is cheaper than reconnecting: with the screen off the knob asks for a 0.5–1 s
+  interval and may skip 9 events in a row (slave latency), so its radio wakes about every 10 s
+  when nothing is sent. Reconnecting would cost advertising and a new connection each time.
+
+## Blueprint setup
+
+The knob's setup page hands out both files, with the knob's Bluetooth address already filled in.
 
 1. **Wi-Fi.** On first boot the knob shows a QR code. Scan it to join the knob's own Wi-Fi, and the
    setup page opens. If it doesn't, scan the second QR code or open `http://192.168.4.1`. Pick your
@@ -144,6 +206,11 @@ your own picture, transparent background, and build).
     proxy's `<proxy>_<knob_id>_send` action. The blueprint and the knob's firmware go together:
     after flashing a new firmware, re-import the blueprint (*Settings → Automations & scenes →
     Blueprints*, the knob's blueprint, *Re-import*).
+  - **For the integration** (the blueprint ignores these): the knob also sends
+    `hello <version> <protocol>` on connecting, `sleep` and `wake` with its screen, and
+    `bat <percent> <external power 0|1> <charging 0|1>`. The integration may send `M <text>` (a
+    message: buzz, wake, show it), `F` (find: buzz, "Here I am") and `U` (restart into the update
+    mode and install the latest release). Older knobs skip these lines.
   - **Few writes:** every Bluetooth write costs the knob a connection event (30–50 ms awake, up
     to a second with the screen off), so the blueprint packs lines into writes of up to 240
     bytes, `\n` between them (a sync: about ten writes), and on a state change sends only the
@@ -168,17 +235,23 @@ your own picture, transparent background, and build).
   Once the list has been set, no proxy is added by itself again, not even when you remove the
   last one; *Forget all proxies* goes back to accepting the next proxy that connects.
 - **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.
-  Asleep, it asks for 0.5–1 s, so the radio costs little battery.
+  Asleep, it asks for 0.5–1 s with a slave latency of 9 (it may skip 9 events when it has nothing
+  to send) and a 22 s supervision timeout, so the radio costs little battery. It also asks for
+  251-byte packets (a 240-byte write in one packet instead of ten) and the 2M PHY; a proxy whose
+  controller can't do either just keeps the defaults.
 
 ## Limits
 
 - **Connection slots:** the connection uses one of the proxy's connection slots (3 by default).
-- **Range:** the knob must be within range of that proxy. Unlike plain Bluetooth sensors, it isn't
-  relayed by any other proxy.
+- **Range:** with the blueprint, the knob must be within range of its one proxy. With the
+  integration, of any connectable proxy or adapter.
 - **Device count:** the knob takes the list Home Assistant sends, up to 250 devices (memory is
   the real limit). The menu shows up to 15 items besides Settings (a room's lights and its
   curtains count as one each); past 7 they show only their icon, and the middle names the one
   under the finger. Names are cut at 24 bytes.
 - **Untested:** none of this has been tested on hardware. The ESPHome package passes
   `esphome config` (2026.11). The blueprint's templates are rendered with sample states by
-  `tests/blueprint_test.py` (in CI), but have not run inside Home Assistant.
+  `tests/blueprint_test.py` (in CI), but have not run inside Home Assistant. The integration's
+  lines are checked against the blueprint's by `tests/integration_test.py`, and the integration
+  runs in a real Home Assistant with a simulated knob in `tests/ha` (both in CI). It has not
+  talked to a real knob yet.

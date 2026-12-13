@@ -1,0 +1,163 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "description": "Pick a knob that Home Assistant hears over Bluetooth.",
+        "data": {
+          "address": "Knob"
+        }
+      },
+      "confirm": {
+        "description": "Set up {name} ({address})? If it is set up with the blueprint and knob_proxy.yaml, remove those afterwards: the proxy's connection keeps the knob from being found."
+      },
+      "devices": {
+        "description": "The devices the knob controls, in the order it shows them. Each device's area is a room on the knob. More (energy, the car) under Configure later.",
+        "data": {
+          "targets": "Devices"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This knob is set up already.",
+      "no_devices_found": "No knob found. Is it on, in range of a Bluetooth adapter or an ESPHome Bluetooth proxy, and not connected to something else (the old proxy package)?"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "menu_options": {
+          "devices": "Devices and curtain presets",
+          "energy": "Energy",
+          "car": "Car and chargers",
+          "save": "Save"
+        }
+      },
+      "devices": {
+        "data": {
+          "targets": "Devices",
+          "presets": "Curtain presets"
+        },
+        "data_description": {
+          "presets": "A name and a position (0-100) each, at most 6. A position can differ per cover: {default: 60, cover.far_side: 30}."
+        }
+      },
+      "energy": {
+        "description": "With a grid power sensor the knob gets an Energy page; with a daily gas meter, a gas page. Sent only when the knob asks for it.",
+        "data": {
+          "energy_grid": "Grid power",
+          "energy_solar": "Solar power",
+          "energy_battery": "Home battery power",
+          "energy_home": "House power",
+          "energy_day_in": "From the grid today",
+          "energy_day_out": "To the grid today",
+          "energy_day_solar": "Solar today",
+          "energy_day_home": "House today",
+          "energy_gas_day": "Gas today",
+          "energy_gas_avg": "Gas this month",
+          "energy_gas_rate": "Gas flow",
+          "grid_invert": "Grid power is negative when drawing",
+          "battery_invert": "Battery power is negative when charging"
+        }
+      },
+      "car": {
+        "description": "The car page and the chargers page with the charge-wish bell. Sent only when the knob asks for it.",
+        "data": {
+          "car_battery": "Car battery (%)",
+          "car_limit": "Charge limit (%)",
+          "car_range": "Range (km or mi)",
+          "car_power": "Charging power (W or kW)",
+          "car_charging": "Charging",
+          "car_plugged": "Plugged in",
+          "car_wish": "Charge wish (the bell)",
+          "car_state": "Car state (asleep, driving, ...)",
+          "charger_1": "Charger 1: free spots",
+          "charger_1_name": "Charger 1: name",
+          "charger_1_spots": "Charger 1: spots",
+          "charger_2": "Charger 2: free spots",
+          "charger_2_name": "Charger 2: name",
+          "charger_2_spots": "Charger 2: spots"
+        }
+      }
+    }
+  },
+  "issues": {
+    "refused_proxy": {
+      "title": "{knob} refused the proxy {proxy}",
+      "description": "{knob} accepts only the proxies it trusts, and hung up on {proxy} ({address}). Home Assistant keeps trying the proxy that hears the knob best. On the knob's setup page, add {address} under Trusted proxies, or use Forget all proxies so the next one that connects is accepted. This card goes away once the knob talks through it."
+    },
+    "unreachable": {
+      "title": "{knob} is out of reach",
+      "description": "No connection to {knob} ({address}) for {minutes} minutes. Is it on and charged, in range of a Bluetooth adapter or a connectable ESPHome Bluetooth proxy with a free connection slot, and not held by the old proxy package (knob_proxy.yaml)?"
+    },
+    "protocol_mismatch": {
+      "title": "{knob} speaks another protocol",
+      "description": "{knob} speaks protocol {theirs}, this integration {ours}: some of what it shows may be missing or wrong. Update {update}."
+    },
+    "old_setup": {
+      "title": "{knob}: the blueprint and proxy package are still set up",
+      "description": "The integration does their job now, and they get in its way: the proxy package keeps the knob connected, so the integration can't reach it, and the blueprint would answer the knob twice.\n\nRemove the `knob` package (knob_proxy.yaml) from the proxy's YAML and install it again; its action: {actions}.\n\nDelete or turn off the automations made from the knob blueprint: {automations}."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connected": {
+        "name": "Connected"
+      },
+      "charging": {
+        "name": "Charging"
+      },
+      "screen": {
+        "name": "Screen"
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Battery"
+      },
+      "rssi": {
+        "name": "Signal"
+      },
+      "proxy": {
+        "name": "Proxy"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      }
+    },
+    "button": {
+      "resync": {
+        "name": "Resync"
+      },
+      "find": {
+        "name": "Find my knob"
+      }
+    },
+    "event": {
+      "knob": {
+        "name": "Knob",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "turned": "Turned",
+              "wish_on": "Charge wish on",
+              "wish_off": "Charge wish off",
+              "woke": "Screen on",
+              "slept": "Screen off"
+            }
+          }
+        }
+      }
+    },
+    "notify": {
+      "message": {
+        "name": "Message"
+      }
+    },
+    "update": {
+      "firmware": {
+        "name": "Firmware"
+      }
+    }
+  }
+}

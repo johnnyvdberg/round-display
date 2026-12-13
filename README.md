@@ -10,7 +10,8 @@ chips**: an ESP32-S3 (display, knob, touch, haptics, Wi-Fi) and a classic ESP32 
 | `flasher/` | `knob-flash`: fool-proof flasher for **both** chips, shipped as one binary per OS |
 | `rev_probe/` | ESP-IDF app that works out your board revision, knob type and haptic wiring, without driving any pin |
 | `knob_starter/` | ESP-IDF app: room summaries, a radial menu and a round LVGL dial controlling Home Assistant devices over Bluetooth, knob with haptic detents, touch, Wi-Fi setup by QR code |
-| `homeassistant/` | ESPHome proxy package and automation blueprint for the knob (see its README) |
+| `homeassistant/` | how to connect the knob to Home Assistant: the integration, or the ESPHome proxy package and automation blueprint (see its README) |
+| `custom_components/round_knob/` | the Home Assistant integration: Bluetooth discovery, UI setup, any proxy, battery and status entities, messages, firmware updates |
 | `preview/` | `knob_starter`'s LVGL UI and radar in the browser (WebAssembly), with a 60 fps budget check for the S3 |
 | `coproc_sleep/` | ESP-IDF app for the classic ESP32 co-processor: deep sleep forever (battery saver) |
 | `tools/batt-sd.mjs` | summarises the battery log the knob keeps on its SD card |
@@ -86,6 +87,8 @@ make -C tests/host                 # app logic, device list parser, line splitte
 make -C tests/host ui              # the radar screen with LVGL: taps, cards, redraw cost (needs
                                    # an LVGL v9.6.0 checkout: preview/.lvgl, or LVGL_DIR=...)
 python3 tests/blueprint_test.py    # the blueprint's templates against a mock Home Assistant
+python3 tests/integration_test.py  # the integration's lines against the blueprint's
+pip install pytest-homeassistant-custom-component && pytest tests/ha   # the integration in Home Assistant
 cd flasher && npm test             # the flasher against a simulated board
 ```
 
