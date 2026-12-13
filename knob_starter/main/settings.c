@@ -48,6 +48,7 @@ void settings_load(void)
     if (nvs_get_u8(h, "rad_lay", &u8) == ESP_OK) s_set.radar_layers = u8;
     if (nvs_get_u8(h, "rad_flg", &u8) == ESP_OK) s_set.radar_flags = u8;
     if (nvs_get_u8(h, "rad_lim", &u8) == ESP_OK && u8 < 4) s_set.radar_limit = u8;
+    if (nvs_get_u8(h, "palette", &u8) == ESP_OK) s_set.palette = u8;
     nvs_close(h);
 }
 
@@ -97,6 +98,7 @@ static void put_job(void *arg)                 /* touches flash: via flash_safe_
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_lay", s.radar_layers);
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_flg", s.radar_flags);
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_lim", s.radar_limit);
+        if (e == ESP_OK) e = nvs_set_u8(h, "palette", s.palette);
         if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }

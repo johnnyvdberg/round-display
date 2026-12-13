@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lvgl.h"
+#include "palette.h"
 #include "radar/radar_map.h"
 #include "radar/radar_model.h"
 #include "radar/radar_ui.h"
@@ -184,6 +185,28 @@ static bool airport_spot(const char *ident, int *x, int *y, bool *centre)
         }
     }
     return false;
+}
+
+/* the Radar cover's picture: coloured for the palette, home's dot in its accent, no new bake */
+static uint16_t px565s(uint32_t c)
+{
+    uint16_t v = (uint16_t)(((c >> 19) & 0x1F) << 11 | ((c >> 10) & 0x3F) << 5 | ((c >> 3) & 0x1F));
+    return (uint16_t)(v >> 8 | v << 8);
+}
+
+static void test_palette_cover(void)
+{
+    palette_set(0);
+    const lv_image_dsc_t *d = palette_radar_cover();
+    CHECK(d && d->header.w == 360 && d->header.h == 360);
+    const uint16_t *px = (const uint16_t *)d->data;
+    CHECK(px[180 * 360 + 180] == px565s(palette_all[0].accent));
+    CHECK(px[0] == 0);                                  /* outside the round screen: black */
+    palette_set(1);
+    CHECK(palette_radar_cover() == d);                  /* the same picture, coloured again */
+    CHECK(px[180 * 360 + 180] == px565s(palette_all[1].accent));
+    palette_set(0);
+    CHECK(px[180 * 360 + 180] == px565s(palette_all[0].accent));
 }
 
 /* opening: the map at once; the status rows only when something fails before the first traffic */
@@ -402,6 +425,7 @@ int main(void)
     lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(in, read_cb);
 
+    test_palette_cover();
     test_opening();
     test_airport_card();
     test_aircraft_menu_list();

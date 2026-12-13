@@ -290,6 +290,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   const mem = () => X.memory.buffer;
   const now = () => (performance.now() >>> 0);
 
+  try { X.set_palette(Number(localStorage.getItem('knobPalette') || 0)); } catch (e) { /* private mode */ }
   X.init(now());
   X.set_battery(72, 0, 0);
   window.knob = () => X;                 /* for tests in the console: knob().radar_describe(0)... */
@@ -369,6 +370,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     try {
       const map = intoRadar ? await radarMap() : null;
       X = (await WebAssembly.instantiate(mod, {})).exports;
+      try { X.set_palette(Number(localStorage.getItem('knobPalette') || 0)); } catch (e) { X.set_palette(0); }   /* Settings > Display > Colours */
       if (map) {
         new Uint8Array(mem(), X.map_buffer(map.length), map.length).set(map);
         X.init_radar(now(), map.length, source() === 'sim' ? 1 : 0);
@@ -460,6 +462,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   function render() {
     if (restarting) { requestAnimationFrame(render); return; }
     const want = X.restart_wanted();
+    if (want === 3) try { localStorage.setItem('knobPalette', String(X.palette_saved())); } catch (e) { /* private mode */ }
     if (want) { restart(want === 1, want === 2); requestAnimationFrame(render); return; }
     if (inRadar && source() !== 'sim' && !polling && performance.now() - lastPoll >= Math.max(POLL_MS, backoff)) pollFeed();
     const t0 = performance.now();

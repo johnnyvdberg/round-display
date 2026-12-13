@@ -39,6 +39,8 @@ typedef struct {
     bool (*haptics_on)(void);
     int  (*brightness)(int delta);    /* Display screen: knob detents (0 = read); returns percent */
     int  (*rotation)(int delta);      /* likewise, quarter turns clockwise; returns 0-3 */
+    int  (*palette)(int set);         /* Display > Colours: the saved palette (set < 0), or save `set`
+                                         and restart to show it everywhere (palette.h) */
     void (*on_welcome_done)(void);    /* the first-boot setup screen was closed */
     void (*on_update)(void);          /* Settings -> Update: restart into the update screen */
     bool (*touch_log)(bool toggle);   /* Debug: flip the console's touch log (or just read it); its

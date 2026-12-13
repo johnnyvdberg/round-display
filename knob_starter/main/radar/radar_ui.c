@@ -15,6 +15,7 @@
 #include <string.h>
 #include "esp_timer.h"
 #include "lvgl.h"
+#include "palette.h"
 #include "radar_gfx.h"
 #include "radar_mem.h"
 
@@ -41,17 +42,19 @@ LV_FONT_DECLARE(icons_26)
                                        * whole screen: the scope hands it at most this many a tick */
 
 /* the knob's palette (ui.c) */
-#define C_ACCENT 0x5FD4CC
-#define C_TEXT   0xF5F1EC
-#define C_MUTED  0x9C978F
-#define C_FAINT  0x5C5853
-#define C_CORAL  0xFF7A5C
+/* the colours: palette.h's, chosen in the knob's Settings > Display */
+#define C_ACCENT (pal()->accent)
+#define C_TEXT   (pal()->text)
+#define C_MUTED  (pal()->muted)
+#define C_FAINT  (pal()->faint)
+#define C_CORAL  (pal()->limit)
 #define C_LAND   0x000000
-#define C_WATER  0x0B1A1E
-#define C_COAST  0x3A5456
-#define C_RING   0x2E2C29
-#define C_RWY    0x8F8A83
-#define C_RWY_SOFT 0x5A5650
+#define C_WATER  (pal()->water)
+#define C_COAST  (pal()->coast)
+#define C_RING   (pal()->ring)
+#define C_RWY    (pal()->rwy)
+#define C_RWY_SOFT (pal()->rwy_soft)
+#define C_CARD   pal_mix(pal()->seg, 0x000000, 128)   /* a card over the scope */
 #define COL(c)   lv_color_hex(c)
 
 #define ICON_FLIGHT  "\xEE\x94\xB9"   /* U+E539 */
@@ -76,7 +79,6 @@ static bool s_layer[L_N] = { true, true, false, false, true };
 static const radar_ui_cb_t *s_cb;
 static const rmap_t *s_map;
 static rm_t *s_m;
-LV_IMAGE_DECLARE(radar_cover);
 static lv_obj_t *s_scr, *s_pic, *s_load, *s_row_dot[RADAR_ROWS], *s_row_txt[RADAR_ROWS];
 static lv_obj_t *s_bg, *s_fg, *s_range, *s_status, *s_flash, *s_flash_n;
 static lv_obj_t *s_card, *s_card_cs, *s_card_sub, *s_card_v[3], *s_card_c[3];
@@ -395,11 +397,11 @@ static void paths(gfx_t *g)
 static void bg_draw(void)
 {
     gfx_t g = { s_px, S, S };
-    uint16_t pal[16];
+    uint16_t shade[16];
     for (int i = 0; i < 16; i++)                   /* the bake: water cover * 4 + coast */
-        pal[i] = gfx_565s(gfx_mix(gfx_mix(C_LAND, C_WATER, (i / 4) * 255 / 3), C_COAST, (i % 4) * 255 / 3));
-    if (!rmap_water(s_map, s_centre, s_zoom, pal, s_px, s_wdx, s_wdy))
-        for (int i = 0; i < S * S; i++) s_px[i] = pal[0];
+        shade[i] = gfx_565s(gfx_mix(gfx_mix(C_LAND, C_WATER, (i / 4) * 255 / 3), C_COAST, (i % 4) * 255 / 3));
+    if (!rmap_water(s_map, s_centre, s_zoom, shade, s_px, s_wdx, s_wdy))
+        for (int i = 0; i < S * S; i++) s_px[i] = shade[0];
     /* range rings, a nice step at least 50 px apart */
     static const float STEP[] = { 0.5f, 1, 2, 5, 10, 20, 25, 50, 100 };
     float step = 100;
@@ -667,9 +669,9 @@ static void card_cb(lv_event_t *e)
 #define RING_GAP     3                    /* degrees between segments */
 #define RING_MAX     24
 #define RING_ICONS   8                    /* more segments than this: names only */
-#define C_SEG        0x151413
-#define C_SEG_ON     0x214B48             /* a layer or setting that is on, the centre in use */
-#define C_ON_ACC     0x04110F
+#define C_SEG        (pal()->seg)
+#define C_SEG_ON     pal_mix(pal()->accent, 0x000000, 90)   /* a layer or setting that is on, the centre in use */
+#define C_ON_ACC     (pal()->on_acc)
 
 enum { RING_NONE, RING_MAIN, RING_LAYERS, RING_POSITION, RING_SETTINGS };
 enum { M_EXIT, M_LAYERS, M_POSITION, M_SETTINGS, M_N };
@@ -1113,7 +1115,7 @@ static void apc_build(void)
     s_apc = lv_obj_create(s_scr);
     plain(s_apc);
     lv_obj_set_size(s_apc, S, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(s_apc, lv_color_hex(0x090908), 0);
+    lv_obj_set_style_bg_color(s_apc, COL(C_CARD), 0);
     lv_obj_set_style_bg_opa(s_apc, LV_OPA_COVER, 0);     /* opaque: LVGL draws nothing under it */
     lv_obj_set_clickable(s_apc, true);
     lv_obj_set_flex_flow(s_apc, LV_FLEX_FLOW_COLUMN);
@@ -1133,7 +1135,7 @@ static void apc_build(void)
     lv_obj_set_size(s_apc_go, 132, 38);
     lv_obj_set_style_margin_top(s_apc_go, 6, 0);
     lv_obj_set_style_radius(s_apc_go, 19, 0);
-    lv_obj_set_style_bg_color(s_apc_go, lv_color_hex(0x214B48), 0);
+    lv_obj_set_style_bg_color(s_apc_go, COL(C_SEG_ON), 0);
     lv_obj_set_style_bg_opa(s_apc_go, LV_OPA_COVER, 0);
     lv_obj_set_clickable(s_apc_go, true);
     lv_obj_t *gl = text(s_apc_go, &jost_16, C_TEXT);
@@ -1236,7 +1238,8 @@ void radar_ui_loading(const radar_ui_cb_t *cb)
     lv_obj_set_style_bg_color(s_scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
     s_pic = lv_image_create(s_scr);
-    lv_image_set_src(s_pic, &radar_cover);
+    const lv_image_dsc_t *pic = palette_radar_cover();
+    if (pic) lv_image_set_src(s_pic, pic);
     lv_obj_center(s_pic);
     lv_obj_t *pc = text(s_pic, &jost_12, C_MUTED);   /* the map's credit, as on the rows */
     lv_label_set_text(pc, "\xC2\xA9 OpenMapTiles \xC2\xA9 OpenStreetMap contributors");
@@ -1251,7 +1254,7 @@ void radar_ui_loading(const radar_ui_cb_t *cb)
     lv_obj_set_size(sp, S - 14, S - 14);
     lv_obj_center(sp);
     lv_obj_set_style_arc_width(sp, 2, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(sp, lv_color_hex(0x1C1B19), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(sp, lv_color_hex(pal()->button), LV_PART_MAIN);
     lv_obj_set_style_arc_width(sp, 2, LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(sp, COL(C_ACCENT), LV_PART_INDICATOR);
     lv_obj_t *title = text(s_load, &jost_light_26, C_TEXT);
@@ -1291,7 +1294,7 @@ void radar_ui_row(int row, int state, const char *txt)
     s_row_state[row] = state;
     snprintf(s_row_text[row], sizeof s_row_text[row], "%s", txt);
     if (!s_load) return;
-    static const uint32_t DOT[] = { 0x3A3734, C_ACCENT, C_ACCENT, C_CORAL };
+    const uint32_t DOT[] = { pal_mix(C_FAINT, 0x000000, 160), C_ACCENT, C_ACCENT, C_CORAL };
     lv_obj_set_style_bg_color(s_row_dot[row], COL(DOT[state]), 0);
     lv_obj_set_style_bg_opa(s_row_dot[row], state == RADAR_BUSY ? LV_OPA_60 : LV_OPA_COVER, 0);
     lv_label_set_text(s_row_txt[row], txt);
@@ -1397,7 +1400,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     s_card = lv_obj_create(s_scr);
     plain(s_card);
     lv_obj_set_size(s_card, S, 150);
-    lv_obj_set_style_bg_color(s_card, lv_color_hex(0x090908), 0);
+    lv_obj_set_style_bg_color(s_card, COL(C_CARD), 0);
     lv_obj_set_style_bg_opa(s_card, LV_OPA_COVER, 0);   /* opaque: LVGL draws nothing under it */
     lv_obj_set_clickable(s_card, true);
     lv_obj_set_flex_flow(s_card, LV_FLEX_FLOW_COLUMN);

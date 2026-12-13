@@ -23,6 +23,7 @@
  */
 #include "lvgl.h"
 #include "ui.h"
+#include "palette.h"
 #include "usbdisk.h"
 #include "app.h"
 #include "link.h"
@@ -112,7 +113,7 @@ void plat_unlock(void) {}
 void plat_haptic(plat_haptic_t h) { if (s_haptics) s_haptic_events++; }
 void plat_poke(void) {}                    /* app_tick() runs every frame */
 void plat_home(double lat, double lon) { (void)lat; (void)lon; }
-static int s_restart;                      /* 1: into the radar, 2: back out (restart_wanted) */
+static int s_restart;                      /* 1: into the radar, 2: back out, 3: a new palette (restart_wanted) */
 static bool s_radar;                       /* this instance is the radar: no ui.c, no app.c */
 void plat_radar(void) { if (!s_radar) s_restart = 1; }
 void plat_wake_screen(void) {}
@@ -126,6 +127,17 @@ static bool haptics_on(void) { return s_haptics; }
 static int s_bright = 80, s_rot;
 static int brightness(int d) { s_bright += d * 5; s_bright = s_bright < 5 ? 5 : s_bright > 100 ? 100 : s_bright; return s_bright; }
 static int rotation(int d) { s_rot = (s_rot + d) & 3; return s_rot; }
+/* Display > Colours: kept by the page (localStorage), which starts a new instance with it */
+static int s_pal_saved;
+static int palette(int set)
+{
+    if (set < 0) return s_pal_saved;
+    s_pal_saved = set;
+    s_restart = 3;
+    return set;
+}
+EXPORT(set_palette) void set_palette(int i) { s_pal_saved = i; palette_set(i); }
+EXPORT(palette_saved) int palette_saved(void) { return s_pal_saved; }
 static void welcome_done(void) {}
 
 static const ui_cb_t s_ui_cb = {
@@ -140,6 +152,7 @@ static const ui_cb_t s_ui_cb = {
     .haptics_on = haptics_on,
     .brightness = brightness,
     .rotation = rotation,
+    .palette = palette,
     .on_welcome_done = welcome_done,
 };
 

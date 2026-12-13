@@ -3,6 +3,7 @@
 #include <string.h>
 #include <math.h>
 #include "lvgl.h"
+#include "palette.h"
 #include "usbdisk.h"
 #include "netcfg.h"
 #include "settings.h"
@@ -45,19 +46,19 @@ LV_FONT_DECLARE(icons_56)
 #define ICON_BELL_ON    "\xEE\x9F\xB7"   /* U+E7F7 notifications_active */
 #define ICON_BELL_OFF   "\xEE\x9F\xB6"   /* U+E7F6 notifications_off */
 
-/* Palette: the housing is bright red, so the screen stays black with warm whites and greys
- * and a single cool accent, teal, the complement of the red. */
-#define COLOR_ACCENT  lv_color_hex(0x5FD4CC)
-#define COLOR_ON_ACC  lv_color_hex(0x04110F)          /* text on the accent */
-#define COLOR_TEXT    lv_color_hex(0xF5F1EC)
-#define COLOR_MUTED   lv_color_hex(0x9C978F)
-#define COLOR_FAINT   lv_color_hex(0x5C5853)
-#define COLOR_LINE    lv_color_hex(0x1F1D1B)          /* dividers */
-#define COLOR_OFF     lv_color_hex(0x262422)          /* unlit stripes */
-#define COLOR_SEG     lv_color_hex(0x151413)          /* menu segments, buttons */
-#define COLOR_BUTTON  lv_color_hex(0x1C1B19)
-#define COLOR_LIMIT   lv_color_hex(0xFF7A5C)
-#define COLOR_INTENSE lv_color_hex(0x00FFE6)          /* the accent at full saturation */
+/* Palette (palette.h): the housing is bright red, so the screen stays black with warm whites
+ * and greys and a single accent, chosen in Settings > Display. Read when a screen is built. */
+#define COLOR_ACCENT  lv_color_hex(pal()->accent)
+#define COLOR_ON_ACC  lv_color_hex(pal()->on_acc)     /* text on the accent */
+#define COLOR_TEXT    lv_color_hex(pal()->text)
+#define COLOR_MUTED   lv_color_hex(pal()->muted)
+#define COLOR_FAINT   lv_color_hex(pal()->faint)
+#define COLOR_LINE    lv_color_hex(pal()->line)       /* dividers */
+#define COLOR_OFF     lv_color_hex(pal()->off)        /* unlit stripes */
+#define COLOR_SEG     lv_color_hex(pal()->seg)        /* menu segments, buttons */
+#define COLOR_BUTTON  lv_color_hex(pal()->button)
+#define COLOR_LIMIT   lv_color_hex(pal()->limit)
+#define COLOR_INTENSE lv_color_hex(pal()->intense)    /* the accent at full saturation */
 #define COLOR_DIM     lv_color_mix(COLOR_ACCENT, lv_color_black(), 90)   /* ~35 % intensity */
 
 static const ui_cb_t *s_cb;
@@ -659,7 +660,6 @@ void ui_covers_presets(const char *const *names, int count, int current)
  * The covers (ui.h). One view, filled again for each cover: the ring (the dial's stripes, drawn
  * by its own object), the title, the number, a line and a second one, a coral flag (debugging
  * on), and the dots in the ring's gap. The radar's cover puts its picture behind it all. */
-LV_IMAGE_DECLARE(radar_cover);
 #define COVER_TITLE_Y  (-72)
 #define COVER_NUM_Y    (-14)
 #define COVER_LINE_Y   44
@@ -729,7 +729,8 @@ static void home_create(lv_obj_t *parent)
     s_home = container(parent);
     lv_obj_set_size(s_home, LV_PCT(100), LV_PCT(100));
     s_cv_map = lv_image_create(s_home);
-    lv_image_set_src(s_cv_map, &radar_cover);
+    const lv_image_dsc_t *pic = palette_radar_cover();
+    if (pic) lv_image_set_src(s_cv_map, pic);
     lv_obj_center(s_cv_map);
     lv_obj_set_hidden(s_cv_map, true);
     s_cv_ring = lv_obj_create(s_home);
@@ -2303,10 +2304,15 @@ const char *ui_list_lit(void)
 }
 
 /* ---------------------------------------------------------------- display ----
- * One big value and two choices under it: the knob changes the lit one. Rotation takes
- * effect at once (the whole screen turns), so the screen shows where "up" now is. */
-static lv_obj_t *s_disp_num, *s_disp_unit, *s_disp_what, *s_disp_pick[2];
-static int s_disp_sel;                       /* 0 = brightness, 1 = rotation */
+ * One big value and three choices under it: the knob changes the lit one. Rotation takes
+ * effect at once (the whole screen turns), so the screen shows where "up" now is. Colours
+ * shows the palette on this screen as the knob turns (its name in its accent, a dot per
+ * palette); Done keeps it, and the knob restarts to build every screen in it. */
+#define DISP_PICKS 3
+static lv_obj_t *s_disp_num, *s_disp_unit, *s_disp_numrow, *s_disp_name, *s_disp_what,
+                *s_disp_pick[DISP_PICKS], *s_disp_dots, *s_disp_dot[PALETTES];
+static int s_disp_sel;                       /* 0 = brightness, 1 = rotation, 2 = colours */
+static int s_disp_pal;                       /* the palette shown; the saved one until turned */
 
 static void disp_update(void)
 {
@@ -2317,19 +2323,46 @@ static void disp_update(void)
     lv_snprintf(num, sizeof num, "%d", v);
     set_text(s_disp_num, num);
     set_text(s_disp_unit, s_disp_sel ? "\xC2\xB0" : "%");
-    set_text(s_disp_what, s_disp_sel ? "turn to rotate" : "turn to change");
-    for (int i = 0; i < 2; i++) {
+    bool col = s_disp_sel == 2;
+    lv_obj_set_hidden(s_disp_numrow, col);
+    lv_obj_set_hidden(s_disp_name, !col);
+    lv_obj_set_hidden(s_disp_dots, !col);
+    set_text(s_disp_name, palette_all[s_disp_pal].name);
+    set_color(s_disp_name, COLOR_ACCENT);
+    bool changed = s_cb && s_cb->palette && s_disp_pal != s_cb->palette(-1);
+    set_text(s_disp_what, s_disp_sel == 1 ? "turn to rotate" : !col ? "turn to change"
+                          : changed ? "Done restarts to apply it" : "turn to choose");
+    for (int i = 0; i < PALETTES; i++) {
+        lv_obj_t *d = s_disp_dot[i];
+        int sz = i == s_disp_pal ? 14 : 8;
+        lv_obj_set_size(d, sz, sz);
+        lv_obj_set_style_bg_color(d, lv_color_hex(palette_all[i].accent), 0);
+        lv_obj_set_style_bg_opa(d, i == s_disp_pal ? LV_OPA_COVER : LV_OPA_60, 0);
+    }
+    for (int i = 0; i < DISP_PICKS; i++) {
         bool on = i == s_disp_sel;
         lv_obj_set_style_bg_color(s_disp_pick[i], on ? COLOR_ACCENT : COLOR_BUTTON, 0);
         lv_obj_set_style_text_color(lv_obj_get_child(s_disp_pick[i], 0), on ? COLOR_ON_ACC : COLOR_TEXT, 0);
     }
 }
 
-static void disp_close(void) { screen_close(&s_disp_scr); }
-static void disp_done_cb(lv_event_t *e) { disp_close(); }
+/* apply: Done with a new palette (the knob restarts); else the saved palette comes back */
+static void disp_close_how(bool apply)
+{
+    int saved = s_cb && s_cb->palette ? s_cb->palette(-1) : palette_index();
+    int chosen = s_disp_pal;
+    screen_close(&s_disp_scr);
+    if (chosen == saved) return;
+    if (apply && s_cb && s_cb->palette) s_cb->palette(chosen);
+    else palette_set(saved);
+}
+static void disp_close(void) { disp_close_how(false); }
+static void disp_done_cb(lv_event_t *e) { disp_close_how(true); }
 static void disp_pick_cb(lv_event_t *e)
 {
-    s_disp_sel = lv_event_get_target_obj(e) == s_disp_pick[1];
+    lv_obj_t *t = lv_event_get_target_obj(e);
+    for (int i = 0; i < DISP_PICKS; i++)
+        if (t == s_disp_pick[i]) s_disp_sel = i;
     disp_update();
 }
 
@@ -2339,17 +2372,30 @@ void ui_open_display(void)
     s_disp_scr = screen_new();
     lv_obj_t *title = caps_label(s_disp_scr, -124, 200);
     lv_label_set_text(title, "DISPLAY");
-    number_row(s_disp_scr, -40, &s_disp_num, &s_disp_unit);
+    s_disp_numrow = number_row(s_disp_scr, -40, &s_disp_num, &s_disp_unit);
+    s_disp_name = label(s_disp_scr, &jost_light_44, COLOR_ACCENT, -22);
+    s_disp_dots = container(s_disp_scr);
+    lv_obj_set_size(s_disp_dots, LV_SIZE_CONTENT, 14);
+    lv_obj_set_flex_flow(s_disp_dots, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_disp_dots, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_disp_dots, 10, 0);
+    lv_obj_align(s_disp_dots, LV_ALIGN_CENTER, 0, -82);
+    for (int i = 0; i < PALETTES; i++) {
+        s_disp_dot[i] = container(s_disp_dots);
+        lv_obj_set_style_radius(s_disp_dot[i], LV_RADIUS_CIRCLE, 0);
+    }
     s_disp_what = label(s_disp_scr, &jost_14, COLOR_MUTED, 18);
-    s_disp_pick[0] = pill(s_disp_scr, "Brightness", 120, COLOR_BUTTON, disp_pick_cb);
-    s_disp_pick[1] = pill(s_disp_scr, "Rotation", 120, COLOR_BUTTON, disp_pick_cb);
-    lv_obj_align(s_disp_pick[0], LV_ALIGN_CENTER, -64, 66);
-    lv_obj_align(s_disp_pick[1], LV_ALIGN_CENTER, 64, 66);
+    static const char *const PICK[DISP_PICKS] = { "Brightness", "Rotation", "Colours" };
+    for (int i = 0; i < DISP_PICKS; i++) {
+        s_disp_pick[i] = pill(s_disp_scr, PICK[i], 98, COLOR_BUTTON, disp_pick_cb);
+        lv_obj_align(s_disp_pick[i], LV_ALIGN_CENTER, (i - 1) * 102, 66);
+    }
     lv_obj_t *done = pill(s_disp_scr, "Done", 104, COLOR_BUTTON, disp_done_cb);
     lv_obj_set_style_border_color(done, COLOR_OFF, 0);
     lv_obj_set_style_border_width(done, 1, 0);
     lv_obj_align(done, LV_ALIGN_CENTER, 0, 118);
     s_disp_sel = 0;
+    s_disp_pal = palette_index();
     disp_update();
     lv_screen_load(s_disp_scr);
 }
@@ -2359,7 +2405,11 @@ ui_knob_t ui_knob(int delta)
     if (s_set_scr && lv_screen_active() == s_set_scr) return list_knob(delta);
     if (!s_disp_scr || lv_screen_active() != s_disp_scr || !s_cb) return UI_KNOB_NONE;
     int step = delta > 0 ? 1 : -1;
-    if (s_disp_sel == 1) {
+    if (s_disp_sel == 2) {
+        if (!s_cb->palette) return UI_KNOB_NONE;
+        s_disp_pal = (s_disp_pal + step + PALETTES) % PALETTES;   /* round and round */
+        palette_set(s_disp_pal);             /* this screen shows it at once */
+    } else if (s_disp_sel == 1) {
         if (!s_cb->rotation) return UI_KNOB_NONE;
         s_cb->rotation(step);                    /* round and round */
     } else {

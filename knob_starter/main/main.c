@@ -33,6 +33,7 @@
 #include "link.h"
 #include "netcfg.h"
 #include "settings.h"
+#include "palette.h"
 #include "power.h"
 #include "console.h"
 #include "radar/radar.h"
@@ -136,6 +137,19 @@ static int rotation(int delta)
     return s.rotation;
 }
 
+/* Display > Colours: every screen takes its colours when it is built, so a new palette
+ * restarts the knob (back on home, like the radar's Exit) */
+static int palette(int set)
+{
+    settings_t s = settings_get();
+    if (set < 0) return s.palette;
+    s.palette = (uint8_t)set;
+    settings_put(&s);
+    ESP_LOGI(TAG, "palette %s: restarting", palette_all[set % PALETTES].name);
+    esp_restart();
+    return set;
+}
+
 static void welcome_done(void)
 {
     settings_t s = settings_get();
@@ -154,6 +168,7 @@ static const ui_cb_t s_ui_cb = {
     .haptics_on = haptics_on,
     .brightness = brightness,
     .rotation = rotation,
+    .palette = palette,
     .on_welcome_done = welcome_done,
     .on_update = update_request,
 #if BOARD_CONSOLE
@@ -417,6 +432,7 @@ void app_main(void)
     settings_t set = settings_get();
     haptic_set_enabled(set.haptics);
     display_set_rotation(set.rotation);        /* before the first frame: the backlight is still off */
+    palette_set(set.palette);                  /* before any screen is built */
     if (!s_ota) ota_health_start();            /* a new version on trial: it has 30 s to prove itself */
     if (s_ota) {
         ESP_LOGI(TAG, "update mode");

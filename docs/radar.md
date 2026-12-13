@@ -96,7 +96,10 @@ page can't read the feed directly) or airplanes.live (with an API key).
 
 **The cover** (`main/images/radar_cover.c`, the Radar cover's still and the radar's first
 picture) is baked from the map's own water by `tools/make_radar_cover.py`, home at 47.6 NM to the
-edge, out to the Dutch coast: run it after `make_radar_map.py`.
+edge, out to the Dutch coast: run it after `make_radar_map.py`. It keeps colour roles (water,
+coast, rings, airports, home), not colours: `palette.c` colours it for the chosen palette when it
+is first shown, so a new palette needs no new bake. Like the scope, the radar takes its colours
+from the palette (Settings > Display > Colours).
 
 **The map** (`main/radar/radar_map.bin`, ~1.5 MB in flash) is made by `tools/make_radar_map.py`
 for home, Abbenbroek by default, and the airports in `--centres` (the list above): airports and

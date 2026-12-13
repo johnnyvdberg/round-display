@@ -36,14 +36,18 @@ The screens carry no gesture hints; this is the whole vocabulary.
   Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.
 - **Radar** (its cover on home, or the menu, last before Settings): local air traffic. See [radar.md](radar.md).
-- **Settings:** Wi-Fi & setup, display (brightness and rotation: tap one, turn the knob), USB drive, haptics, update, and
+- **Settings:** Wi-Fi & setup, display (brightness, rotation and colours: tap one, turn the knob), USB drive, haptics, update, and
   *Debug* (fps counter, full-screen stress test, touch log; all off at every start). Turn the knob to light a row (it
   scrolls to the middle) and tap it; a finger scrolls the list too.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
   when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
   device list, the knob shows two demo rooms.
-- **Look:** the housing is bright red, so the screen is black with warm whites and one cool
-  accent, teal (`#5FD4CC`), the red's complement. Type is Jost, a geometric sans, light for the
+- **Look:** the housing is bright red, so the screen is black with warm whites and one accent,
+  chosen in Settings > Display > *Colours*: **Teal** (`#5FD4CC`, the red's complement; the
+  default), **Brass** (amber, red for heat and limits), **Ember** (orange), **Signal** (the
+  housing's red) or **Ice** (white, the red housing the only colour). Turning shows each on that
+  screen; **Done** keeps it and restarts the knob, about as long as opening the radar, to build
+  every screen in it, the radar's too. The palettes are in `main/palette.c`. Type is Jost, a geometric sans, light for the
   numbers; icons are Material Symbols Rounded. Both are converted in `main/fonts/`
   (`make_fonts.sh`, licences in `fonts/README.md`).
 
