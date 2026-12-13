@@ -471,24 +471,6 @@ static void rings_layout(int count)
     }
 }
 
-/* the ring under a point, or -1: the middle, the open gap at the bottom */
-static int ring_hit(const lv_point_t *p)
-{
-    lv_area_t c;
-    lv_obj_get_coords(s_rings, &c);
-    int dx = p->x - (c.x1 + c.x2) / 2, dy = p->y - (c.y1 + c.y2) / 2;
-    int deg = ((int)lv_atan2(dy, dx) + 270) % 360;      /* 0 = bottom */
-    if (s_r_count == 0 || deg < 45 || deg > 315) return -1;
-    int r = (int)lroundf(sqrtf((float)(dx * dx + dy * dy)));
-    if (r < RING_R[s_r_count - 1][s_r_count - 1][1] - 8) return -1;
-    int best = 0, best_d = INT32_MAX;
-    for (int k = 0; k < s_r_count; k++) {
-        int mid = (RING_R[s_r_count - 1][k][0] + RING_R[s_r_count - 1][k][1]) / 2;
-        int d = LV_ABS(r - mid);
-        if (d < best_d) { best_d = d; best = k; }
-    }
-    return best;
-}
 
 static void covers_create(lv_obj_t *parent)
 {
@@ -1925,12 +1907,7 @@ static int s_swipe;                      /* this press: 0, or +1 (to the left) /
 static void tap_cb(lv_event_t *e)
 {
     if (s_menu || !s_cb || s_swipe) return;
-    if (!lv_obj_is_hidden(s_covview) && s_cb->on_ring) {
-        lv_point_t p;
-        lv_indev_get_point(lv_indev_active(), &p);
-        int k = ring_hit(&p);
-        if (k >= 0) { s_cb->on_ring(k); return; }
-    }
+    /* the whole screen is the button: on the curtains and lights a press does what a ring did */
     if (s_cb->on_wish) {
         lv_point_t p;
         lv_indev_get_point(lv_indev_active(), &p);
@@ -1958,7 +1935,12 @@ static void press_cb(lv_event_t *e)
         return;                              /* s_swipe stays set: the click after it is no tap */
     }
     if (code == LV_EVENT_LONG_PRESSED) {
-        if (s_menu || !s_cb || !s_cb->on_menu || s_swipe) return;
+        if (s_menu || !s_cb || s_swipe) return;
+        if (ui_view() != UI_VIEW_HOME && s_cb->on_back) {   /* away from home: back home */
+            s_cb->on_back();
+            return;
+        }
+        if (!s_cb->on_menu) return;
         s_menu_wanted = true;                /* the app task answers with ui_menu_show() */
         s_cb->on_menu();
         return;

@@ -65,7 +65,7 @@ bool group_list(int count);                    /* a new device list: forget the 
 void group_open(int dom, int room, int slot);  /* slot: the cover to give the knob, -1 = all */
 void group_knob(int delta, uint32_t dt_ms);
 void group_ring(int k);
-bool group_tap(void);                          /* false: not used, the tap goes home */
+bool group_tap(void);                          /* a press anywhere on the screen: the ring's action */
 bool group_state(int slot);                    /* a state came in; true if the screen shows it */
 bool group_expire(uint32_t now);               /* goals nothing ended; true if the screen shows one */
 void group_update(void);                       /* collect again and redraw (screen up) */

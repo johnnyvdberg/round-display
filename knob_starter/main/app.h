@@ -25,6 +25,7 @@ void app_sleep(void);                         /* the screen went off: Home Assis
 void app_home_radar(void);                    /* back from the radar: home on the Radar cover */
 
 void app_on_tap(void);
+void app_on_back(void);
 void app_on_ring(int k);
 void app_on_wish(void);                       /* the chargers page's bell: the charge wish */
 void app_on_swipe(int dir);                   /* home: +1 the next room, -1 the one before */

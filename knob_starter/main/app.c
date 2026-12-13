@@ -59,6 +59,7 @@ static uint32_t s_stale_seq;     /* requests before this one name slots of an ol
  * ring (one writer, one reader), so nothing of the app's state is touched from two tasks. */
 #define REQ_TAP   1000           /* else: a slot or an APP_MENU_* id */
 #define REQ_RING  2000           /* + k: a tap on ring k */
+#define REQ_BACK  3000           /* a long press away from home */
 #define REQ_MENU  (-6)           /* a long press: build the menu */
 #define REQ_HOME  (-7)           /* the serial console: back to the room */
 #define REQ_WISH  (-10)          /* the bell: switch the charge wish */
@@ -950,6 +951,7 @@ void app_knob(int delta, uint32_t dt_ms)
 
 /* ------------------------------------------------------ ui callbacks ---- */
 void app_on_tap(void) { req_post(REQ_TAP); }
+void app_on_back(void) { req_post(REQ_BACK); }
 void app_on_ring(int k) { req_post(REQ_RING + k); }
 void app_on_wish(void) { req_post(REQ_WISH); }
 void app_on_swipe(int dir) { req_post(dir > 0 ? REQ_SWIPE_L : REQ_SWIPE_R); }
@@ -1105,20 +1107,22 @@ static void handle_request(int req)
         if (v == UI_VIEW_HOME) room_swipe(req == REQ_SWIPE_L ? 1 : -1);
         return;
     }
-    if (req >= REQ_RING) {
+    if (req == REQ_BACK) {
+        if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY || v == UI_VIEW_CAR) {
+            app_flush_send();
+            plat_haptic(PLAT_SELECT);        /* a long press brought it home; not a boot or a new list */
+            show_home();
+        }
+        return;
+    }
+    if (req >= REQ_RING && req < REQ_BACK) {
         if (v == UI_VIEW_COVERS) group_ring(req - REQ_RING);
         return;
     }
     if (req == REQ_TAP) {
-        if (v == UI_VIEW_COVERS && group_tap()) return;
-        if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY || v == UI_VIEW_CAR) {
-            app_flush_send();
-            plat_haptic(PLAT_SELECT);        /* a tap brought it home; not a boot or a new list */
-            show_home();
-            return;
-        }
-        if (v == UI_VIEW_HOME) cover_open();
-        return;
+        if (v == UI_VIEW_COVERS) group_tap();   /* the ring's action, wherever the finger is */
+        else if (v == UI_VIEW_HOME) cover_open();
+        return;                              /* the dial, energy, car: home is a long press */
     }
     if (req >= 0 && req < targets_count()) open_device(req);
 }
@@ -1271,7 +1275,7 @@ void app_tick(void)
         /* made before a new list came: a pick or a ring tap names a slot or a ring index of
          * the old list, which may mean another device now. A tap (back, or open this room) and
          * a long press (the menu, built from the new list) mean the same either way. */
-        bool numbered = (req >= 0 && req < REQ_TAP) || req >= REQ_RING;
+        bool numbered = (req >= 0 && req < REQ_TAP) || (req >= REQ_RING && req < REQ_BACK);
         if (numbered && (int32_t)(seq - s_stale_seq) < 0) continue;
         handle_request(req);
     }

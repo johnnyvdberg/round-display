@@ -19,7 +19,7 @@ moving. When a device is changed somewhere else, the knob follows once you stop 
 
 **Lights and scenes.** A room's lights are one item in the knob's menu and share one screen.
 It opens on the room's scenes: each detent turns on the next scene, and left of the first is Off.
-A tap on the ring switches to brightness: turning dims or brightens all of them to the same level
+A tap anywhere on the screen switches to brightness: turning dims or brightens all of them to the same level
 (all the way left is off). The knob sends a level once it rests (0.3 s), or about once a second
 on a long turn, and Home Assistant asks the lights to fade there (`transition: 0.8`), so a Hue
 light glides to it instead of being stepped through every level. Add the scenes to the knob's
@@ -32,8 +32,8 @@ area named like its Hue room. The knob shows a scene's name without the area's n
 and a Hue scene moved into a room by *Configure* without its Hue room's name in front.
 
 **Curtains.** A room's covers share one screen, a ring each. Turning left moves all of them to
-the next more open preset, turning right to the next more closed one; a tap on a ring hands the
-knob to that cover alone. The knob sends a curtain's new position once it has rested for 0.4 s,
+the next more open preset, turning right to the next more closed one; a tap on the screen hands the
+knob to the first cover alone, the next tap to the next one, and after the last to all of them again. The knob sends a curtain's new position once it has rested for 0.4 s,
 so turning through several presets moves the motors once, to the last one. All the way open or closed (100 or 0) uses the cover's open and close actions, as a remote does; anything in between sets its position. The presets are the *Curtain presets* option (blueprint: input), a list of names
 and positions, most open to most closed or in any order (the knob sorts them by how open they
 leave the room). A position is one number for every cover, or one per cover:
@@ -48,7 +48,7 @@ leave the room). A position is one number for every cover, or one per cover:
 ```
 
 A cover that a preset doesn't name (and that has no `default`) stays where it is. With an empty
-list there are no presets: turning moves no curtains until you tap a ring.
+list there are no presets: turning moves no curtains until a tap picks one.
 
 **Curtain groups** (*Configure → Curtain groups*, integration only). The knob groups covers by
 room, so curtains in different areas are separate screens. A curtain group puts covers from any
@@ -120,7 +120,7 @@ its pages, each shown only once its entities are set:
 - **Chargers:** a ring per charger, outer the first, inner the second, a piece per spot: thick
   and teal when free, thin and grey in use. The big number is the first charger's free spots.
   The bell is the charge wish (an `input_boolean` or switch): lit and ringing when on, crossed
-  out when off. A tap on it switches the wish; anywhere else goes home. A free-spots sensor can
+  out when off. A tap on it switches the wish; a long press goes home. A free-spots sensor can
   report more than there are spots: the knob clamps it.
 
 Like the energy, the car goes out only when the knob asks: when it connects, when its screen

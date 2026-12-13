@@ -27,9 +27,11 @@ typedef struct {
 } ui_menu_item_t;
 
 typedef struct {
-    void (*on_tap)(void);             /* tap on home: open the cover's category; elsewhere: home */
+    void (*on_tap)(void);             /* tap on home: open the cover's category; on the curtains or
+                                         lights: what a ring did (scenes, one curtain alone) */
+    void (*on_back)(void);            /* long press away from home: home (on home: the menu) */
     void (*on_swipe)(int dir);        /* a swipe sideways: +1 to the left (the next room), -1 right */
-    void (*on_ring)(int k);           /* curtains: tap on ring k */
+    void (*on_ring)(int k);           /* curtains: ring k alone (no longer from the screen: on_tap) */
     void (*on_wish)(void);            /* chargers: tap on the bell (the charge wish) */
     void (*on_menu)(void);            /* long press: the app answers with ui_menu_show(),
                                          from its own task, while the finger stays down */
@@ -111,7 +113,8 @@ void ui_flash_limit(void);
  *                      the text shows)
  *   ui_covers_fill:    from_left = the lights' screen: one ring, the brightness, lit from the
  *                      left end like the dial; the presets are Off and the room's scenes
- * A tap on a ring calls on_ring(k), anywhere else on_tap. */
+ * A press anywhere calls on_tap: the app does what a ring did (on_ring(k) is the app's, kept for
+ * the console and tests). */
 #define UI_RINGS 3
 void ui_show_covers(void);
 void ui_covers_set(const char *const *names, int rings, int sel);

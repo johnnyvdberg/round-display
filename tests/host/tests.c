@@ -224,8 +224,8 @@ static void test_lights_pacing(void)
     CHECK_STR(fake_sent(), "set 3 1");
     tick(200);                               /* the gap after any message */
 
-    /* a tap on the ring: brightness. The first detent goes at once (no light was sent lately)... */
-    app_on_ring(0);
+    /* a press anywhere: brightness. The first detent goes at once (no light was sent lately)... */
+    app_on_tap();
     tick(10);
     app_knob(1, 200);
     tick(10);
@@ -263,15 +263,49 @@ static void test_curtains_settle(void)
     tick(250);
     CHECK_STR(fake_sent(), "set 4,5 100");
 
-    /* a ring alone: its own value, also after the knob rests */
-    app_on_ring(0);
+    /* a press anywhere: the first ring alone, its own value, also after the knob rests */
+    app_on_tap();
     tick(10);
+    CHECK(fake_view == UI_VIEW_COVERS);
     app_knob(-1, 200);                       /* left opens */
     tick(100);
     CHECK(fake_sent() == NULL);
     tick(400);
     const char *m = fake_sent();
     CHECK(m && strncmp(m, "set 4 ", 6) == 0);
+
+    /* the next press: the second ring alone; the one after: both again */
+    app_on_tap();
+    tick(10);
+    app_knob(-1, 200);
+    tick(500);
+    m = fake_sent();
+    CHECK(m && strncmp(m, "set 5 ", 6) == 0);
+    app_on_tap();
+    tick(10);
+    app_knob(1, 200);
+    tick(500);
+    m = fake_sent();
+    CHECK(m && strncmp(m, "set 4,5 ", 8) == 0);
+
+    /* a long press: home */
+    app_on_back();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
+}
+
+static void test_dial_press(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(6);                     /* the speaker's dial */
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    app_on_tap();                            /* a short press: no ring here, it stays */
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    app_on_back();                           /* a long press: home */
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
 }
 
 static void test_no_ui_without_lock(void)
@@ -446,7 +480,7 @@ static void test_version_across_own_sync(void)
     CHECK(fake_status[0] == 0);
 }
 
-static void tap(void) { app_on_tap(); }
+static void back(void) { app_on_back(); }
 
 static void test_menu_closed_on_new_list(void)
 {
@@ -459,11 +493,11 @@ static void test_menu_closed_on_new_list(void)
     tick(10);
     CHECK(fake_view != UI_VIEW_MENU);
 
-    /* a tap made while the new list comes in still means back: it is kept */
+    /* a long press made while the new list comes in still means back: it is kept */
     app_on_menu_pick(6);
     tick(10);
     CHECK(fake_view == UI_VIEW_DIAL);
-    fake_on_recv = tap;
+    fake_on_recv = back;
     fake_ha(LIVING);
     tick(10);
     tick(10);
@@ -679,7 +713,7 @@ static void test_car_screens(void)
     tick(10000);
     tick(200);
     CHECK_STR(fake_sent(), "car");
-    app_on_tap();                            /* back on the Car cover: it keeps asking */
+    app_on_back();                            /* back on the Car cover: it keeps asking */
     tick(10);
     CHECK(fake_view == UI_VIEW_HOME);
     CHECK_STR(fake_cover.title, "Car");
@@ -756,7 +790,7 @@ static void test_car_more(void)
     app_knob(1, 200);
     tick(10);
     CHECK(fake_car_page == UI_CAR_CAR);
-    app_on_tap();
+    app_on_back();
     tick(10);
 }
 
@@ -820,16 +854,16 @@ static void test_covers(void)
     tick(10);
     CHECK(fake_view == UI_VIEW_DIAL && app_sel == 6);
     felt();
-    app_on_tap();
+    app_on_back();
     tick(10);
-    CHECK(fake_view == UI_VIEW_HOME && felt() == PLAT_SELECT);   /* a tap home is felt */
+    CHECK(fake_view == UI_VIEW_HOME && felt() == PLAT_SELECT);   /* a long press home is felt */
     CHECK_STR(fake_cover.title, "Living \xC2\xB7 Speaker");
     turn(-1);
     turn(-1);
     app_on_tap();
     tick(10);
     CHECK(fake_view == UI_VIEW_COVERS);
-    app_on_tap();                            /* the middle: back */
+    app_on_back();                           /* a long press: back */
     tick(10);
     CHECK(fake_view == UI_VIEW_HOME);
     CHECK_STR(fake_cover.title, "Living \xC2\xB7 Lights");
@@ -838,7 +872,7 @@ static void test_covers(void)
     app_on_menu_pick(APP_MENU_COVERS);
     tick(10);
     CHECK(fake_view == UI_VIEW_COVERS);
-    app_on_tap();
+    app_on_back();
     tick(10);
     CHECK(fake_view == UI_VIEW_HOME);
     CHECK_STR(fake_cover.title, "Living \xC2\xB7 Curtains");
@@ -868,7 +902,7 @@ static void test_covers(void)
     CHECK(fake_view == UI_VIEW_DIAL && app_room == 2);
 
     /* back from the radar: its cover */
-    app_on_tap();
+    app_on_back();
     tick(10);
     app_home_radar();
     CHECK(fake_cover.look == UI_COVER_RADAR);
@@ -995,6 +1029,7 @@ int main(void)
         { "home for the radar", test_home },
         { "lights pacing", test_lights_pacing },
         { "curtains settle", test_curtains_settle },
+        { "dial press", test_dial_press },
         { "resync on wake", test_resync_on_wake },
         { "wake keeps the screen", test_wake_keeps_screen },
         { "no ui without the lock", test_no_ui_without_lock },

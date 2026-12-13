@@ -398,11 +398,13 @@ static void covers_step(int delta, uint32_t dt_ms)
 
 static void covers_ring(int k) { select_ring(k == s_ring ? -1 : k); }
 
+/* a press anywhere: all of them -> the first ring alone -> the next ... -> all of them again */
 static bool covers_tap(void)
 {
-    if (s_ring < 0) return false;
+    int n = MIN2(s_cov_n, UI_RINGS);
+    if (n < 2) return true;                  /* one cover: it is all of them already */
     plat_haptic(PLAT_SELECT);
-    select_ring(-1);
+    select_ring(s_ring + 1 < n ? s_ring + 1 : -1);
     return true;
 }
 
@@ -515,7 +517,12 @@ static void lights_ring(int k)               /* brightness <-> scenes */
     refresh();
 }
 
-static bool lights_tap(void) { return false; }
+static bool lights_tap(void)                 /* a press anywhere: scenes <-> brightness */
+{
+    plat_haptic(PLAT_SELECT);
+    lights_ring(0);
+    return true;
+}
 
 static void lights_menu_state(ui_menu_item_t *it, int on, int n)
 {
