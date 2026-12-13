@@ -16,15 +16,15 @@ The screens carry no gesture hints; this is the whole vocabulary.
 - **Device:** the dial. **Turn:** set it. **Tap:** back to its cover.
 - **Curtains** (a room's covers): one ring each, nested, the first outermost; a ring is lit as far
   as its cover is open. **Turn left:** all of them to the next more open preset (Closed →
-  Default → Open), **right:** the next more closed one; the presets show in the gap at the
-  bottom. **Tap a ring:** the knob moves that cover alone (left opens); **tap the middle:** back to
+  Default → Open), **right:** the next more closed one; the presets are a column of pills in the
+  middle, like Settings, the current one lit and scrolled to the centre. **Tap a ring:** the knob moves that cover alone (left opens); **tap the middle:** back to
   all of them, and again to the room. The presets and the names come from Home Assistant.
   Nothing goes to Home Assistant until the knob rests for 0.4 s: a quick turn through Default to
   Open sends Open only.
 - **Lights** (a room's lights, a Hue room for example): one ring, the room's brightness, lit from
   the left. **Turn:** dim or brighten all of them together; all the way left turns them off.
-  **Tap the ring:** scenes. **Turn** one detent per scene, from Off (left) to the room's scenes,
-  shown in the gap at the bottom; **tap the ring** again for brightness. **Tap the middle:** back
+  **Tap the ring:** scenes. **Turn** one detent per scene, from Off (top) to the room's scenes,
+  a column of pills like the presets'; **tap the ring** again for brightness. **Tap the middle:** back
   to the room. The scenes are the room's `scene` entities in Home Assistant.
 - **Energy** (in the menu, when Home Assistant sends energy sensors): three pages. **Turn**
   between them: the power flowing between the grid, solar, the battery and the house (dots run the
