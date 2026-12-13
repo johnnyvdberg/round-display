@@ -18,7 +18,7 @@ from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, Home
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -30,12 +30,15 @@ from .const import (
     signal_event,
     signal_update,
 )
+from .dashboard import REFRESH, async_prefs, async_today
 from .protocol import PROTOCOL, Config, Session, pack
+from .suggest import energy_from_dashboard
 
 _LOGGER = logging.getLogger(__name__)
 
 BACKOFF = (1, 2, 5, 10, 30, 60)      # seconds between attempts, the last one repeated
 COALESCE = 0.1                       # a scene's five lights in one write, not five
+REGISTRY_SETTLE = 2.0                # an area renamed, a scene added: one resync once it settles
 
 
 class HassWorld:
@@ -43,6 +46,10 @@ class HassWorld:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
+        self.today: dict[str, tuple[str, str]] = {}     # the energy dashboard's daily values
+
+    def dashboard(self, key: str) -> tuple[str, str] | None:
+        return self.today.get(key)
 
     def state(self, entity_id: str) -> tuple[str, dict[str, Any]] | None:
         s = self.hass.states.get(entity_id)
@@ -80,7 +87,8 @@ class Knob:
         self.entry = entry
         self.address: str = entry.unique_id or entry.data["address"]
         self.name: str = entry.title
-        self.session = Session(Config.from_options(dict(entry.options)), HassWorld(hass), time.time)
+        self.world = HassWorld(hass)
+        self.session = Session(Config.from_options(dict(entry.options)), self.world, time.time)
         self.client: BleakClientWithServiceCache | None = None
         self.connected = False
         self.source: str | None = None         # the proxy or adapter it is connected through
@@ -101,6 +109,9 @@ class Knob:
         self._heard = False
         self._down_since = time.monotonic()
         self._unreachable_handle: CALLBACK_TYPE | None = None
+        self._watching: list[CALLBACK_TYPE] = []    # follows the config: redone when it changes
+        self._registry_handle: CALLBACK_TYPE | None = None
+        self._today_at = 0.0
 
     # ------------------------------------------------------------------ lifecycle ----
     async def async_start(self) -> None:
@@ -108,17 +119,20 @@ class Knob:
             self.hass, self._advertised,
             bluetooth.BluetoothCallbackMatcher(address=self.address, connectable=True),
             bluetooth.BluetoothScanningMode.ACTIVE))
-        watched = sorted(self.session.config.watched())
-        if watched:
-            self._unsubs.append(async_track_state_change_event(self.hass, watched, self._state_changed))
+        self._watch()
+        for ev in (er.EVENT_ENTITY_REGISTRY_UPDATED, dr.EVENT_DEVICE_REGISTRY_UPDATED, ar.EVENT_AREA_REGISTRY_UPDATED):
+            self._unsubs.append(self.hass.bus.async_listen(ev, self._registry_changed))
         self._arm_unreachable()
         self._task = self.entry.async_create_background_task(self.hass, self._run(), f"{DOMAIN} {self.address}")
 
     async def async_stop(self) -> None:
         self._stop = True
-        for u in self._unsubs:
+        for u in self._unsubs + self._watching:
             u()
         self._unsubs.clear()
+        self._watching.clear()
+        if self._registry_handle:
+            self._registry_handle()
         if self._flush_handle:
             self._flush_handle()
         if self._unreachable_handle:
@@ -131,6 +145,48 @@ class Knob:
         if self.client:
             with contextlib.suppress(Exception):
                 await self.client.disconnect()
+
+    # --------------------------------------------------------------- configuration ----
+    def _watch(self) -> None:
+        """Follow the states the config shows, and the dashboard's totals if it uses them."""
+        for u in self._watching:
+            u()
+        self._watching.clear()
+        config = self.session.config
+        watched = sorted(config.watched())
+        if watched:
+            self._watching.append(async_track_state_change_event(self.hass, watched, self._state_changed))
+        if config.energy_dashboard:
+            self._watching.append(async_track_time_interval(self.hass, self._refresh_today, REFRESH))
+            self.hass.async_create_task(self._refresh_today())
+        else:
+            self.world.today = {}
+
+    async def async_reconfigure(self) -> None:
+        """New options, applied on the fly: the connection stays, the knob gets a fresh sync."""
+        self.name = self.entry.title
+        config = Config.from_options(dict(self.entry.options))
+        lines = self.session.reconfigure(config)
+        self._watch()
+        self.send(lines, now=True)
+
+    @callback
+    def _registry_changed(self, event: Event) -> None:
+        """An area renamed, a device moved, a scene added: the rooms may read differently."""
+        if self._registry_handle:
+            self._registry_handle()
+
+        @callback
+        def _resync(_now: Any) -> None:
+            self._registry_handle = None
+            if self.connected:
+                self.send(self.session.resync(), now=True)
+        self._registry_handle = async_call_later(self.hass, REGISTRY_SETTLE, _resync)
+
+    async def _refresh_today(self, _now: Any = None) -> None:
+        self._today_at = time.monotonic()
+        meters = energy_from_dashboard(await async_prefs(self.hass)).get("meters") or {}
+        self.world.today = await async_today(self.hass, meters)
 
     # ----------------------------------------------------------------- advertising ----
     @callback
@@ -284,6 +340,9 @@ class Knob:
                 ir.async_delete_issue(self.hass, DOMAIN,
                                       f"refused_{self.entry.entry_id}_{self.source.replace(':', '').lower()}")
         self.last_seen = time.time()
+        if text.strip() == "energy" and self.session.config.energy_dashboard \
+                and time.monotonic() - self._today_at > 60:
+            self.hass.async_create_task(self._refresh_today())   # this answer from the last; the next fresh
         res = self.session.handle(text)
         if res.then_car:                         # the wish: its new state, once it is switched
             self.hass.async_create_task(self._calls_then_car(res.calls))

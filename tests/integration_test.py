@@ -19,6 +19,11 @@ P = importlib.util.module_from_spec(spec)
 sys.modules["protocol"] = P
 spec.loader.exec_module(P)
 
+spec = importlib.util.spec_from_file_location("suggest", ROOT / "custom_components/round_knob/suggest.py")
+S = importlib.util.module_from_spec(spec)
+sys.modules["suggest"] = S
+spec.loader.exec_module(S)
+
 check = bt.check
 
 
@@ -180,8 +185,173 @@ def test_config():
     check(P.Config().watched() == set(), "nothing configured: nothing watched")
 
 
+class FakeWorld:
+    """A small world of its own: states, areas, and the dashboard's daily values."""
+    def __init__(self, states, areas=None, today=None):
+        self.states, self.areas, self.today = states, areas or {}, today or {}
+
+    def state(self, e):
+        return self.states.get(e)
+
+    def area(self, e):
+        return self.areas.get(e)
+
+    def home(self):
+        return None
+
+    def day_of_month(self):
+        return 10
+
+    def dashboard(self, key):
+        return self.today.get(key)
+
+
+def test_rooms_override():
+    w = FakeWorld({"scene.hue_relax": ("scening", {"friendly_name": "Relax", "group_name": "Woonkamer"}),
+                   "cover.far": ("open", {"friendly_name": "Far", "current_position": 100})},
+                  {"cover.far": "Hall"})
+    c = P.Config.from_options({"targets": ["scene.hue_relax", "cover.far"],
+                               "rooms": {"scene.hue_relax": "Living Room", "cover.far": "Living Room"}})
+    lines = P.Renderer(c, w).sync()
+    check("R 0 scene Living Room" in lines and "R 1 cover Living Room" in lines, "rooms: the override over area and Hue room")
+    c = P.Config.from_options({"targets": ["scene.hue_relax", "cover.far"]})
+    lines = P.Renderer(c, w).sync()
+    check("R 0 scene Woonkamer" in lines and "R 1 cover Hall" in lines, "rooms: without one, the area, else the Hue room")
+
+
+def test_dashboard_energy():
+    states = {"sensor.grid": ("1.2", {"unit_of_measurement": "kW"}), "sensor.solar": ("800", {"unit_of_measurement": "W"}),
+              "sensor.bat": ("-300", {"unit_of_measurement": "W"})}
+    today = {"day_in": ("4.25", "kWh"), "day_out": ("1.0", "kWh"), "day_solar": ("6.0", "kWh"), "day_home": ("9.25", "kWh"),
+             "gas_day": ("1234.4", "L"), "gas_avg": ("20000", "L")}
+    o = {"energy_grid": "sensor.grid", "energy_solar": "sensor.solar", "energy_battery": "sensor.bat",
+         "energy_dashboard": True}
+    lines = P.Renderer(P.Config.from_options(o), FakeWorld(states, today=today)).energy()
+    check(lines == ["E grid 1200", "E solar 800", "E battery -300", "E home 1700", "E day_in 4.2", "E day_out 1.0",
+                    "E day_solar 6.0", "E day_home 9.2", "E gas_day 1234", "E gas_avg 2000"], f"dashboard: the rest filled in {lines}")
+    o2 = dict(o, energy_dashboard=False)
+    lines = P.Renderer(P.Config.from_options(o2), FakeWorld(states, today=today)).energy()
+    check(lines == ["E grid 1200", "E solar 800", "E battery -300"], "no dashboard: only what is set")
+    lines = P.Renderer(P.Config.from_options({"energy_dashboard": True}), FakeWorld({}, today={})).energy()
+    check(lines == [], "dashboard without meters: no energy page")
+    lines = P.Renderer(P.Config.from_options({"energy_dashboard": True}),
+                       FakeWorld({}, today={"day_in": ("2", "kWh"), "gas_day": ("10", "L")})).energy()
+    check(lines == ["E day_in 2.0", "E gas_day 10"], f"dashboard alone: gas page {lines}")
+
+
+def test_resync():
+    w = FakeWorld({"light.a": ("on", {"brightness": 255, "friendly_name": "A"})}, {"light.a": "Hall"})
+    s = P.Session(P.Config.from_options({"targets": ["light.a"]}), w, lambda: 0)
+    s.sync()
+    check(s.resync() == [], "resync: nothing changed, nothing sent")
+    w.areas["light.a"] = "Kitchen"
+    check("R 0 light Kitchen" in s.resync(), "resync: an area renamed goes out")
+    lines = s.reconfigure(P.Config.from_options({"targets": ["light.a"], "rooms": {"light.a": "Den"}}))
+    check("R 0 light Den" in lines and lines[0] == "V 2", "reconfigure: a fresh sync with the new options")
+
+
+def E(eid, name="", dc="", tk="", unit=""):
+    return S.Ent(eid, name, dc, tk, unit)
+
+
+TESLA = [E("sensor.model_y_battery_level", "Battery level", "battery", "battery_level", "%"),
+         E("number.model_y_charge_limit", "Charge limit", "battery", "charge_state_charge_limit_soc", "%"),
+         E("sensor.model_y_battery_range", "Battery range", "distance", "charge_state_battery_range", "km"),
+         E("sensor.model_y_charger_power", "Charger power", "power", "charge_state_charger_power", "kW"),
+         E("sensor.model_y_charging", "Charging", "enum", "charge_state_charging_state"),
+         E("binary_sensor.model_y_charge_cable", "Charge cable", "connectivity", "charge_state_conn_charge_cable"),
+         E("sensor.model_y_inside_temperature", "Inside temperature", "temperature", "climate_state_inside_temp", "°C"),
+         E("sensor.model_y_outside_temperature", "Outside temperature", "temperature", "climate_state_outside_temp", "°C"),
+         E("climate.model_y_climate", "Climate", "", "driver_temp"),
+         E("lock.model_y_lock", "Lock", "", "vehicle_state_locked"),
+         E("lock.model_y_charge_cable_lock", "Charge cable lock", "", "charge_state_charge_port_latch"),
+         E("cover.model_y_trunk", "Trunk", "", "vehicle_state_rt"),
+         E("cover.model_y_frunk", "Frunk", "", "vehicle_state_ft"),
+         E("cover.model_y_charge_port_door", "Charge port door", "door", "charge_state_charge_port_door_open"),
+         E("cover.model_y_windows", "Windows", "window", "windows"),
+         E("switch.model_y_sentry_mode", "Sentry mode", "", "vehicle_state_sentry_mode"),
+         E("sensor.model_y_tire_pressure_front_left", "Tire pressure front left", "pressure", "vehicle_state_tpms_pressure_fl", "bar"),
+         E("sensor.model_y_tire_pressure_front_right", "Tire pressure front right", "pressure", "vehicle_state_tpms_pressure_fr", "bar"),
+         E("sensor.model_y_tire_pressure_rear_left", "Tire pressure rear left", "pressure", "vehicle_state_tpms_pressure_rl", "bar"),
+         E("sensor.model_y_tire_pressure_rear_right", "Tire pressure rear right", "pressure", "vehicle_state_tpms_pressure_rr", "bar"),
+         E("sensor.model_y_shift_state", "Shift state", "enum", "drive_state_shift_state"),
+         E("sensor.model_y_odometer", "Odometer", "distance", "vehicle_state_odometer", "km"),
+         E("binary_sensor.model_y_front_driver_door", "Front driver door", "door", "vehicle_state_df")]
+
+
+def test_suggest_car():
+    g = S.suggest_car(TESLA)
+    want = {"battery": "sensor.model_y_battery_level", "limit": "number.model_y_charge_limit",
+            "range": "sensor.model_y_battery_range", "power": "sensor.model_y_charger_power",
+            "charging": "sensor.model_y_charging", "plugged": "binary_sensor.model_y_charge_cable",
+            "inside": "sensor.model_y_inside_temperature", "outside": "sensor.model_y_outside_temperature",
+            "climate": "climate.model_y_climate", "locked": "lock.model_y_lock",
+            "trunk": "cover.model_y_trunk", "frunk": "cover.model_y_frunk", "windows": "cover.model_y_windows",
+            "sentry": "switch.model_y_sentry_mode", "tyre_fl": "sensor.model_y_tire_pressure_front_left",
+            "tyre_fr": "sensor.model_y_tire_pressure_front_right", "tyre_rl": "sensor.model_y_tire_pressure_rear_left",
+            "tyre_rr": "sensor.model_y_tire_pressure_rear_right", "state": "sensor.model_y_shift_state",
+            "doors": "binary_sensor.model_y_front_driver_door"}
+    for k, v in want.items():
+        check(g.get(k) == v, f"car: {k} is {v} (got {g.get(k)})")
+    hue = [E("light.hal", "Hal", "", ""), E("sensor.hal_temperature", "Temperature", "temperature", "", "°C"),
+           E("sensor.hal_battery", "Battery", "battery", "", "%")]
+    check(S.car_likeness(TESLA) > 3 * S.car_likeness(hue), "car: a car looks more like one than a motion sensor")
+    check(S.suggest_wish([E("input_boolean.laadwens", "Laadwens"), E("switch.tv")]) == "input_boolean.laadwens",
+          "car: the charge wish by its name")
+
+
+def test_suggest_rooms():
+    check(S.scene_in_room({"group_name": "Living room"}, "Living Room"), "scene: Hue room, case and spaces aside")
+    check(S.scene_in_room({"group_name": "Woonkamer"}, "Living Room", ["Woonkamer"]), "scene: by an area's alias")
+    check(not S.scene_in_room({"group_name": "Hall"}, "Living Room"), "scene: another room's")
+    check(S.room_order(["scene.a", "cover.b", "light.c", "climate.d"]) == ["light.c", "cover.b", "climate.d", "scene.a"],
+          "room: lights first, scenes last")
+    t = ["light.a", "light.b", "cover.c", "light.d"]
+    room = {"light.a": "Hall", "light.b": "Kitchen", "cover.c": "Kitchen", "light.d": "Den"}
+    check(S.place_room(t, room, "kitchen", ["light.x", "scene.y"]) == ["light.a", "light.x", "scene.y", "light.d"],
+          "room: replaced in its place")
+    check(S.place_room(t, room, "Attic", ["light.z"]) == t + ["light.z"], "room: a new one at the end")
+    check(S.place_room(t, room, "Hall", ["cover.c", "cover.e"], domain="cover")
+          == ["light.a", "cover.c", "cover.e", "light.b", "light.d"], "curtains: after the room's last device")
+    check(S.place_room(t, room, "Kitchen", ["cover.e"], domain="cover") == ["light.a", "light.b", "cover.e", "light.d"],
+          "curtains: in the group's place, the room's lights kept")
+
+
+def test_suggest_presets():
+    pr = [{"name": "Open", "position": 100}, {"name": "Default", "position": {"default": 60, "cover.old": 20}},
+          {"name": "Closed", "position": 0}]
+    out = S.preset_positions(pr, ["cover.a", "cover.b"], {"Open": None, "Default": 40, "Closed": ""}, drop=["cover.old"])
+    check(out[0]["position"] == 100 and out[2]["position"] == 0, "presets: empty keeps the preset's own")
+    check(out[1]["position"] == {"default": 60, "cover.a": 40, "cover.b": 40}, f"presets: per cover {out[1]}")
+    check(S.group_position(out[1], ["cover.a", "cover.b"]) == 40, "presets: the group's shared position")
+    out = S.preset_positions(out, ["cover.a", "cover.b"], {}, drop=[])
+    check(out[1]["position"] == 60, "presets: back to one number when no cover differs")
+
+
+def test_suggest_energy():
+    prefs = {"energy_sources": [
+        {"type": "grid", "flow_from": [{"stat_energy_from": "sensor.t1_in"}, {"stat_energy_from": "sensor.t2_in"}],
+         "flow_to": [{"stat_energy_to": "sensor.t1_out"}],
+         "power": [{"stat_rate": "sensor.p1", "power_config": {"stat_rate_inverted": "sensor.grid_net"}}]},
+        {"type": "solar", "stat_energy_from": "sensor.pv_total", "stat_rate": "sensor.pv_power"},
+        {"type": "battery", "stat_energy_from": "sensor.bat_out", "stat_energy_to": "sensor.bat_in",
+         "power_config": {"stat_rate_from": "sensor.a", "stat_rate_to": "sensor.b"}},
+        {"type": "gas", "stat_energy_from": "sensor.gas"}]}
+    d = S.energy_from_dashboard(prefs)
+    check(d["energy_grid"] == "sensor.grid_net" and d["grid_invert"] is True, "energy: inverted grid power")
+    check(d["energy_solar"] == "sensor.pv_power", "energy: solar power")
+    check("energy_battery" not in d, "energy: a from/to pair can't be one field")
+    check(d["meters"]["day_in"] == ["sensor.t1_in", "sensor.t2_in"] and d["meters"]["gas_day"] == ["sensor.gas"],
+          "energy: both tariffs' meters")
+    check(S.energy_from_dashboard(None) == {"meters": {}}, "energy: no dashboard")
+    v = S.day_values({"day_in": 4.0, "day_out": 1.0, "day_solar": 6.0, "bat_in": 2.0, "bat_out": 0.5})
+    check(v == {"day_in": 4.0, "day_out": 1.0, "day_solar": 6.0, "day_home": 7.5}, f"energy: the house today {v}")
+
+
 if __name__ == "__main__":
-    for t in [test_parity, test_packing, test_only_changes, test_sleep_holds, test_knob_says, test_config]:
+    for t in [test_parity, test_packing, test_only_changes, test_sleep_holds, test_knob_says, test_config,
+              test_rooms_override, test_dashboard_energy, test_resync, test_suggest_car, test_suggest_rooms,
+              test_suggest_presets, test_suggest_energy]:
         t()
     print(f"{len(bt.FAILED)} failed")
     sys.exit(1 if bt.FAILED else 0)

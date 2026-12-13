@@ -35,6 +35,8 @@ class World(_Protocol):
     def area(self, entity_id: str) -> str | None: ...
     def home(self) -> tuple[float, float] | None: ...
     def day_of_month(self) -> int: ...
+    # optional: the energy dashboard's daily values, (state, unit) per key (see knob.HassWorld)
+    # def dashboard(self, key: str) -> tuple[str, str] | None: ...
 
 
 # ------------------------------------------------------------------ numbers like Jinja's ----
@@ -65,6 +67,8 @@ class Config:
     car: dict[str, str] = field(default_factory=dict)          # CAR_KEYS -> entity
     car_state: str = ""
     chargers: list[dict[str, Any]] = field(default_factory=list)  # entity, name, spots
+    rooms: dict[str, str] = field(default_factory=dict)        # entity -> its room, over its area
+    energy_dashboard: bool = False                              # the rest from the energy dashboard
 
     @classmethod
     def from_options(cls, o: dict[str, Any]) -> "Config":
@@ -78,11 +82,13 @@ class Config:
             car={k: o.get(f"car_{k}") or "" for k in CAR_KEYS},
             car_state=o.get("car_state") or "",
             chargers=chargers[:2],
+            rooms={e: str(r) for e, r in (o.get("rooms") or {}).items() if r},
+            energy_dashboard=bool(o.get("energy_dashboard")),
         )
 
     @property
     def has_energy(self) -> bool:
-        return bool(self.energy.get("grid") or self.energy.get("gas_day"))
+        return bool(self.energy.get("grid") or self.energy.get("gas_day") or self.energy_dashboard)
 
     @property
     def has_car(self) -> bool:
@@ -231,7 +237,7 @@ class Renderer:
             out.append(f"N {k} " + str(p.get("name", "?"))[:16].strip())
         for i, e in enumerate(self.c.targets):
             st, a = self._st(e)
-            out += describe_lines(i, e, st, a, self.w.area(e), self.c.presets)
+            out += describe_lines(i, e, st, a, self.c.rooms.get(e) or self.w.area(e), self.c.presets)
             out += now_lines(i, e.split(".")[0], st, a)
         out += self.energy()
         out += self.car()
@@ -241,14 +247,26 @@ class Renderer:
         if not self.c.has_energy:
             return []
         out = []
+        dash = getattr(self.w, "dashboard", None) if self.c.energy_dashboard else None
+        power: dict[str, float] = {}
         for key in ENERGY_KEYS:
             e = self.c.energy.get(key)
-            if not e:
+            if e:
+                st, a = self._st(e)
+                unit = a.get("unit_of_measurement") or ""
+            elif key == "home" and dash and "grid" in power:   # the house: what comes in from all sides
+                st, unit = _s(max(power["grid"] + power.get("solar", 0) + power.get("battery", 0), 0)), "W"
+            elif dash and dash(key):
+                st, unit = dash(key)
+            else:
                 continue
-            st, a = self._st(e)
             invert = (key == "grid" and self.c.grid_invert) or (key == "battery" and self.c.battery_invert)
-            out.append(f"E {key} " + energy_value(key, st, a.get("unit_of_measurement") or "", invert,
-                                                  self.w.day_of_month()))
+            v = energy_value(key, st, unit, invert, self.w.day_of_month())
+            if key in ("grid", "solar", "battery") and v != "-":
+                power[key] = int(v)
+            out.append(f"E {key} " + v)
+        if not any(l.startswith(("E grid", "E gas_day")) for l in out):
+            return []                                       # the dashboard had nothing the knob shows
         return out
 
     def car(self) -> list[str]:
@@ -385,6 +403,14 @@ class Session:
         lines = self.r.sync()
         self.sent = {_key(l): l for l in lines}
         self.held.clear()
+        return self._out(lines)
+
+    def resync(self) -> list[str]:
+        """A sync if the knob's lines would differ (an area renamed, say), else nothing."""
+        lines = self.r.sync()
+        if {_key(l): l for l in lines} == self.sent:
+            return []
+        self.sent = {_key(l): l for l in lines}
         return self._out(lines)
 
     def car_lines(self) -> list[str]:

@@ -258,3 +258,55 @@ async def test_write_failure_reconnects(hass, ble):
     assert len(ble) >= 2 and ble[-1].is_connected, "and connected again"
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert "write failed" in [h["what"] for h in diag["connection_history"]]
+
+
+async def test_options_on_the_fly(hass, ble):
+    """New options: no reload, no reconnect; the knob gets a fresh sync, new devices are followed."""
+    entry, c = await setup(hass, ble)
+    c.say("sync")
+    await settle(hass)
+    c.lines()
+    hass.states.async_set("light.desk", "on", {"brightness": 255, "friendly_name": "Desk"})
+    hass.config_entries.async_update_entry(entry, options={**OPTIONS, "targets": ["light.ceiling", "light.desk"],
+                                                           "rooms": {"light.desk": "Study"}})
+    await settle(hass)
+    lines = c.lines()
+    assert lines[:2] == ["V 2", "L 2"] and "R 1 light Study" in lines
+    assert len(ble) == 1 and c.is_connected, "the same connection"
+    hass.states.async_set("light.desk", "on", {"brightness": 128, "friendly_name": "Desk"})
+    await settle(hass)
+    assert c.lines() == ["S 1 50"], "the new device is followed"
+
+
+async def test_area_renamed_resyncs(hass, ble):
+    from homeassistant.helpers import area_registry as ar, entity_registry as er
+    reg = er.async_get(hass)
+    e = reg.async_get_or_create("light", "test", "ceiling", suggested_object_id="ceiling")
+    area = ar.async_get(hass).async_create("Hall")
+    reg.async_update_entity(e.entity_id, area_id=area.id)
+    entry, c = await setup(hass, ble)
+    c.say("sync")
+    await settle(hass)
+    assert "R 0 light Hall" in c.lines()
+    with patch("custom_components.round_knob.knob.REGISTRY_SETTLE", 0.01):
+        ar.async_get(hass).async_update(area.id, name="Kitchen")
+        await settle(hass, 0.1)
+    assert "R 0 light Kitchen" in c.lines()
+
+
+async def test_dashboard_today(hass, ble):
+    async def today(hass_, meters):
+        assert meters == {"day_in": ["sensor.in"]}
+        return {"day_in": ("3.5", "kWh")}
+    prefs = {"energy_sources": [{"type": "grid", "flow_from": [{"stat_energy_from": "sensor.in"}], "flow_to": []}]}
+    with patch("custom_components.round_knob.knob.async_prefs", return_value=prefs), \
+         patch("custom_components.round_knob.knob.async_today", side_effect=today):
+        entry, c = await setup(hass, ble)
+        hass.states.async_set("sensor.grid", "500", {"unit_of_measurement": "W"})
+        hass.config_entries.async_update_entry(entry, options={**OPTIONS, "energy_dashboard": True,
+                                                               "energy_grid": "sensor.grid"})
+        await settle(hass)
+        c.lines()
+        c.say("energy")
+        await settle(hass)
+        assert c.lines() == ["E grid 500", "E home 500", "E day_in 3.5"], "the house's power and today's totals"

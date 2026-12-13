@@ -12,9 +12,10 @@
         "description": "Set up {name} ({address})? If it is set up with the blueprint and knob_proxy.yaml, remove those afterwards: the proxy's connection keeps the knob from being found."
       },
       "devices": {
-        "description": "The devices the knob controls, in the order it shows them. Each device's area is a room on the knob. More (energy, the car) under Configure later.",
+        "description": "The rooms and devices the knob controls. Pick whole areas: their lights, curtains, climate, fans, speakers and scenes (Hue scenes too, by their Hue room) come along, each area a room on the knob. Or pick devices one by one, in the order the knob shows them. Energy is taken from the energy dashboard, and a car that is plainly there is filled in; change any of it under Configure.",
         "data": {
-          "targets": "Devices"
+          "areas": "Rooms (areas)",
+          "targets": "More devices"
         }
       }
     },
@@ -26,10 +27,13 @@
   "options": {
     "step": {
       "init": {
+        "description": "The knob's rooms now: {rooms}. Changes go to the knob as soon as you save, without reconnecting.",
         "menu_options": {
-          "devices": "Devices and curtain presets",
-          "energy": "Energy",
+          "room": "Add or change a room",
+          "curtains": "Curtain groups",
           "car": "Car and chargers",
+          "energy": "Energy",
+          "devices": "All devices, order and curtain presets",
           "save": "Save"
         }
       },
@@ -40,10 +44,11 @@
         },
         "data_description": {
           "presets": "A name and a position (0-100) each, at most 6. A position can differ per cover: {default: 60, cover.far_side: 30}."
-        }
+        },
+        "description": "Every device on the knob, in order. Rooms and curtain groups fill this for you."
       },
       "energy": {
-        "description": "With a grid power sensor the knob gets an Energy page; with a daily gas meter, a gas page. Sent only when the knob asks for it.",
+        "description": "Filled in from the energy dashboard where it has power sensors. With grid power (or a gas meter, or the dashboard's meters) the knob gets an Energy page. Dashboard meters found: {meters}. Sent only when the knob asks for it.",
         "data": {
           "energy_grid": "Grid power",
           "energy_solar": "Solar power",
@@ -57,11 +62,46 @@
           "energy_gas_avg": "Gas this month",
           "energy_gas_rate": "Gas flow",
           "grid_invert": "Grid power is negative when drawing",
-          "battery_invert": "Battery power is negative when charging"
+          "battery_invert": "Battery power is negative when charging",
+          "energy_dashboard": "Take what's left empty from the energy dashboard"
+        },
+        "data_description": {
+          "energy_dashboard": "Today's totals (grid in and out, solar, house, gas) from the dashboard's meters, and the house's power from grid, solar and battery."
+        }
+      },
+      "room": {
+        "description": "Pick the area. Its devices and scenes are found for you, Hue scenes by their Hue room or zone of the same name. Rooms now: {rooms}.",
+        "data": {
+          "area": "Area"
+        }
+      },
+      "room_devices": {
+        "description": "{room} on the knob: take away what it shouldn't control, add anything from elsewhere (it shows in {room} too). Found in the area but not on the knob: {more}.",
+        "data": {
+          "targets": "Devices and scenes"
+        }
+      },
+      "curtains": {
+        "description": "Covers from any area can be one curtain group: the knob shows a room's covers together, turns them as one and opens them to its presets. Pick a group, an area, or type a new name.",
+        "data": {
+          "group": "Group"
+        }
+      },
+      "curtain_group": {
+        "description": "The curtains of {group}, and where they go for each preset ({presets}). A position left empty: the preset's own. Take every cover away to remove the group.",
+        "data": {
+          "name": "Name (a room's name puts them in that room)",
+          "covers": "Curtains"
         }
       },
       "car": {
-        "description": "The car's pages (battery, climate, locks, tyres) and the chargers page with the charge-wish bell. A page shows once its entities are set. Sent only when the knob asks for it.",
+        "description": "Pick the car: its entities are filled in on the next page. A car is suggested if Home Assistant has one. Leave it empty to fill them in yourself.",
+        "data": {
+          "car_device": "Car"
+        }
+      },
+      "car_entities": {
+        "description": "Suggested from the car's device where a field is empty; check them. The car's pages (battery, climate, locks, tyres) and the chargers page with the charge-wish bell. A page shows once its entities are set. Sent only when the knob asks for it.",
         "data": {
           "car_battery": "Car battery (%)",
           "car_limit": "Charge limit (%)",

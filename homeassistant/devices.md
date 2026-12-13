@@ -44,6 +44,18 @@ leave the room). A position is one number for every cover, or one per cover:
 A cover that a preset doesn't name (and that has no `default`) stays where it is. With an empty
 list there are no presets: turning moves no curtains until you tap a ring.
 
+**Curtain groups** (*Configure → Curtain groups*, integration only). The knob groups covers by
+room, so curtains in different areas are separate screens. A curtain group puts covers from any
+area on one screen: pick a group (a room with covers, an area, or a new name), choose the covers,
+and set where they go for each preset. The positions are stored per cover in the presets above.
+A group named after a room joins that room; with any other name it is a room of its own. Remove
+every cover to remove the group.
+
+**Rooms** (*Configure → Add or change a room*). Pick an area: its lights, covers, climate, fans,
+speakers and scenes are filled in, and so are the Hue scenes of the Hue room or zone with the
+area's name (or one of its aliases). Hue scenes usually have no area, so the knob keeps the
+room's name for them. When you first add the knob you can pick whole areas the same way.
+
 **Energy.** Fill in the optional *Energy* sensors (at least grid power, or a gas
 meter) and the knob's menu gets an Energy item, next to Settings. Its pages are below, and the
 knob turns between them:
@@ -61,12 +73,23 @@ knob turns between them:
 
 Grid power is positive when it comes from the grid, and battery power is positive when the
 battery discharges. Use the switches if your sensors count the other way. The daily values
-need meters that start at 0 each day, such as daily utility meters. Home Assistant sends the
+need meters that start at 0 each day, such as daily utility meters.
+
+**From the energy dashboard** (integration only). If Home Assistant's energy dashboard is set up,
+its grid, solar and battery power sensors are filled in for you, with the switches set the way
+the dashboard counts. (A battery with two power sensors, one per direction, can't be one field.)
+With *Take what's left empty from the energy dashboard* on, the knob also gets what has no sensor
+of its own: today's totals from the dashboard's meters (grid in and out over all tariffs, solar,
+the house, gas today and this month), updated every 5 minutes, and the house's power as grid +
+solar + battery. No daily utility meters needed. Home Assistant sends the
 values only when the knob asks: when it connects, when its screen wakes, and every 10 seconds
 while an Energy page is open. A power sensor that updates every second doesn't fill the
 Bluetooth link, and nothing is sent while the screen is off.
 
-**Car and chargers.** Fill in the optional *Car and chargers* entities (any of the car's, or a
+**Car and chargers.** First pick the car's device: the one that looks most like a car is
+suggested, and its battery, charge limit, range, cable, climate, lock, trunk, frunk, tyres and
+so on are filled in on the next page for you to check. A charge-wish switch named *wish* or
+*laadwens* is filled in as well. Fill in the optional *Car and chargers* entities (any of the car's, or a
 public charger's free spots) and the menu gets a Car item, next to Energy. Turning goes through
 its pages, each shown only once its entities are set:
 

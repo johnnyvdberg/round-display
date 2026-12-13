@@ -20,12 +20,18 @@ More: [supported devices, energy and car pages](devices.md) · [how it works](pr
 3. **Bluetooth in range:** an adapter on the Home Assistant machine, or an ESPHome Bluetooth proxy
    with `bluetooth_proxy: active: true`.
 4. **Add the knob:** *Settings → Devices & services*, **Discovered → Round knob → Add** (or *Add
-   integration → Round knob*). Pick the devices in the order the knob should show them.
-5. **Areas:** give the devices areas; each area is a room on the knob, in the order of its first
-   device. Devices without an area share a room. A device name that starts with its area's name is
-   shortened ("Living Room Lamp" shows as "Lamp").
-6. **More, optional:** *Configure* on the integration: devices and curtain presets, energy sensors,
-   the car (battery, climate, locks, tyres) and chargers with the charge-wish bell.
+   integration → Round knob*). Pick whole areas (their lights, curtains, climate, speakers and
+   scenes, Hue scenes too, come along), or devices one by one in the order the knob should show
+   them. Energy is taken from the energy dashboard, and a car Home Assistant plainly has is
+   filled in.
+5. **Areas:** each area is a room on the knob, in the order of its first device. Devices without
+   an area share a room (a Hue scene: its Hue room's). A device name that starts with its area's
+   name is shortened ("Living Room Lamp" shows as "Lamp").
+6. **More, optional:** *Configure* on the integration: add or change a room, curtain groups
+   (covers from several areas as one, a position per preset), the car (picked by its device, its
+   entities suggested) and chargers with the charge-wish bell, energy (from the energy dashboard),
+   and the full device list. Saved changes reach the knob at once, over the same connection; so do
+   renamed areas and devices moved between them.
 
 **Coming from the blueprint?** Remove the `knob` package from the proxy's YAML and install it, and
 delete the blueprint's automation. While the package is there the proxy holds the knob's

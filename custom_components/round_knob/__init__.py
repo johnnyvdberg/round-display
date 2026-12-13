@@ -56,7 +56,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def _options_changed(hass: HomeAssistant, entry: KnobConfigEntry) -> None:
-    await hass.config_entries.async_reload(entry.entry_id)
+    """New options take effect at once, over the same connection: no reload, no reconnect."""
+    await entry.runtime_data.async_reconfigure()
 
 
 def _takes_msg(svc) -> bool:
