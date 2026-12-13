@@ -16,7 +16,7 @@ More: [supported devices, energy and car pages](devices.md) · [how it works](pr
 2. **The integration.** With HACS: *HACS → ⋮ → Custom repositories*, add
    `https://github.com/johnnyvdberg/round-display` as an *Integration*, download **Round knob**,
    restart Home Assistant. Without HACS: copy `custom_components/round_knob` into
-   `config/custom_components/` and restart. Needs Home Assistant 2024.12 or later.
+   `config/custom_components/` and restart. Needs Home Assistant 2024.12 or later (its icon shows from 2026.3 on; before that, a placeholder).
 3. **Bluetooth in range:** an adapter on the Home Assistant machine, or an ESPHome Bluetooth proxy
    with `bluetooth_proxy: active: true`.
 4. **Add the knob:** *Settings → Devices & services*, **Discovered → Round knob → Add** (or *Add
