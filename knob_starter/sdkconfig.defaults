@@ -99,7 +99,8 @@ CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
 CONFIG_SPIRAM_MEMTEST=n
 # The bootloader no longer reads the whole 3.5 MB app back to check its SHA-256 at every start
 # (most of the second before the screen lights). An update is still checked in full before it is
-# made the boot app (esp_ota_end), and a new version that fails is still rolled back.
+# made the boot app (esp_ota_end), and a new version that fails is still rolled back. The app reads
+# itself back in the background instead, 15 s after each start (ota.c, self-check).
 CONFIG_BOOTLOADER_SKIP_VALIDATE_ALWAYS=y
 CONFIG_LWIP_DHCP_RESTORE_LAST_IP=y
 CONFIG_LWIP_DHCP_DOES_ARP_CHECK=n

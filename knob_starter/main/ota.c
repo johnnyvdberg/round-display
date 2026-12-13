@@ -13,6 +13,7 @@
 #include "esp_event.h"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
+#include "esp_image_format.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
@@ -123,9 +124,82 @@ void ota_health_start(void)
         ESP_LOGW(TAG, "%s in %s did not start and was undone", d.version, bad->label);
 }
 
+/* ----------------------------------------------------------- self-check ----
+ * The bootloader starts the app without reading it back (BOOTLOADER_SKIP_VALIDATE_ALWAYS: most
+ * of a second at every start). So the app checks itself, once, a while after the start: the
+ * whole image against its SHA-256, at the lowest priority. Damaged: the other slot, if it holds a
+ * good version that was never undone, becomes the boot app (the next start, any restart, runs
+ * it), and the status line says to reflash over USB. Damage in code that runs before this check
+ * shows as a knob that keeps restarting: reflash over USB (hold BOOT if it isn't seen). */
+#define CHECK_AFTER_MS     15000
+#define NOTICE_EVERY_US    (5LL * 60 * 1000000)
+
+static const char *volatile s_check = "waiting";   /* the console's word */
+static const char *volatile s_notice;              /* the status line's, while damaged */
+static bool s_notify;
+
+static bool image_ok(const esp_partition_t *p)
+{
+    if (!p) return false;
+    const esp_partition_pos_t pos = { .offset = p->address, .size = p->size };
+    esp_image_metadata_t md;
+    return esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) == ESP_OK;
+}
+
+static void boot_job(void *arg)
+{
+    esp_err_t *e = arg;
+    *e = esp_ota_set_boot_partition(esp_ota_get_next_update_partition(NULL));
+}
+
+static void check_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(CHECK_AFTER_MS));
+    s_check = "checking";
+    int64_t t0 = esp_timer_get_time();
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    if (image_ok(run)) {
+        s_check = "ok";
+        ESP_LOGI(TAG, "self-check: %s is whole (%lld ms)", run->label, (esp_timer_get_time() - t0) / 1000);
+        vTaskDelete(NULL);
+    }
+    ESP_LOGE(TAG, "self-check: %s is damaged", run ? run->label : "the running app");
+    const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    bool undone = other && esp_ota_get_state_partition(other, &st) == ESP_OK &&
+                  (st == ESP_OTA_IMG_INVALID || st == ESP_OTA_IMG_ABORTED);
+    esp_err_t e = ESP_FAIL;
+    if (other && !undone && image_ok(other)) flash_safe_run(boot_job, &e);
+    if (e == ESP_OK) {
+        esp_app_desc_t d;
+        bool named = esp_ota_get_partition_description(other, &d) == ESP_OK;
+        ESP_LOGW(TAG, "self-check: the next start runs %s from %s", named ? d.version : "the other copy", other->label);
+        s_check = "damaged: the next start runs the other copy";
+        s_notice = "App damaged: reflash over USB";
+    } else {
+        s_check = "damaged: no good copy to fall back on";
+        s_notice = "App damaged: reflash over USB";
+    }
+    vTaskDelete(NULL);
+}
+
+void ota_selfcheck_start(bool notify)
+{
+    s_notify = notify;
+    /* internal-RAM stack: setting the boot app writes flash; priority 1, above idle only */
+    xTaskCreate(check_task, "selfcheck", 5120, NULL, 1, NULL);
+}
+
 void ota_health_service(void)
 {
     if (s_pending && esp_timer_get_time() > GOOD_AFTER_US) mark_good("ran 30 s");
+    static int64_t shown_us = -NOTICE_EVERY_US;
+    int64_t now = esp_timer_get_time();
+    if (s_notify && s_notice && now - shown_us >= NOTICE_EVERY_US && display_lock(20)) {
+        ui_set_status(s_notice);       /* again every few minutes, until it is reflashed */
+        display_unlock();
+        shown_us = now;
+    }
 }
 
 /* ---------------------------------------------------------------- screen ---- */
@@ -506,6 +580,7 @@ const char *ota_console(int argc, char **argv)
     const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
     if (bad) print_slot("undone", bad);
     printf("repo %s  trial %s\n", CONFIG_KNOB_OTA_REPO, s_pending ? "yes" : "no");
+    printf("self-check %s\n", s_check);
     if (s_on) {
         char text[sizeof s_text];
         portENTER_CRITICAL(&s_lock);

@@ -455,6 +455,7 @@ void app_main(void)
     display_set_rotation(set.rotation);        /* before the first frame: the backlight is still off */
     palette_set(set.palette);                  /* before any screen is built */
     if (!s_ota) ota_health_start();            /* a new version on trial: it has 30 s to prove itself */
+    if (!s_ota) ota_selfcheck_start(!s_radar); /* the image, read back in the background */
     if (s_ota) {
         ESP_LOGI(TAG, "update mode");
         ota_start(s_ota == OTA_BOOT_INSTALL);

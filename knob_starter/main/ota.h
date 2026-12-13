@@ -28,5 +28,8 @@ bool        ota_active(void);           /* in update mode */
 
 void        ota_health_start(void);     /* normal and radar mode, early: a new version on trial? */
 void        ota_health_service(void);   /* the app task, every loop: marks it good after 30 s */
+/* normal and radar mode: the app checks its own image in the background after 15 s (the
+ * bootloader doesn't); damaged: the other copy boots next, and (notify) the status line says so */
+void        ota_selfcheck_start(bool notify);
 
 const char *ota_console(int argc, char **argv);   /* the console's ota command: NULL or an error */

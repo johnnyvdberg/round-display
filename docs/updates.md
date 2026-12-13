@@ -21,6 +21,13 @@ writing the other slot); `main/ota.c` adds what makes it hard to get wrong:
   on purpose after 5 s (opening the radar, say). A crash, watchdog or reset before that, and the next
   start runs the previous version again. The update screen then says that release failed to
   start here, and doesn't install it by itself again.
+- **Checked again in the background.** To start faster, the bootloader doesn't read the app back
+  at each start (`CONFIG_BOOTLOADER_SKIP_VALIDATE_ALWAYS`). The app does that itself instead,
+  15 s after each start, at the lowest priority. If its image is damaged, the other slot boots
+  next time, if it holds a good version that was never undone. The status line says *App damaged:
+  reflash over USB* every few minutes, and the console's `ota status` prints `self-check`. If the
+  damage is in code that runs before the check, the knob keeps restarting: flash it over USB
+  (hold BOOT while plugging it in if it isn't seen). Settings are kept.
 - **Only forward.** A dev build (anything but a `vX.Y.Z` tag, as `git describe` makes) can take
   the latest release. A knob running something newer than the latest release is left alone.
 - **Not on a low battery** unless USB power is in.
