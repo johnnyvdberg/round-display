@@ -496,7 +496,7 @@ measured on its own and turned off if it breaks something.
 | `BOARD_TOUCH_INT_WAKE` | 1 | Screen off: wake on the CST816's INT line (GPIO9) instead of polling it over I2C every 100 ms. Its deep-sleep command isn't used: leaving it needs TP_RST, which we don't drive. |
 | `BOARD_SLEEP_POLL_MS` | 5000 | Screen off: the app task otherwise only wakes for the knob, touch, or a line from Home Assistant. |
 | `BOARD_BATT_REST_SAMPLE_S` | 60 | Screen off: battery reading interval (was 10 s). |
-| `BOARD_BLE_SLEEP_LATENCY` | 4 | Screen off: BLE slave latency on the 0.5–1 s interval, so the radio wakes every few seconds while Home Assistant pushes nothing. |
+| `BOARD_BLE_SLEEP_LATENCY` | 9 | Screen off: BLE slave latency on the 0.5–1 s interval, so the radio wakes about every 10 s while Home Assistant pushes nothing (22 s supervision timeout). |
 | `BOARD_BACKLIGHT_DUTY` / `BOARD_DIM_AFTER_S` | 200 / 15 | Dimmer default backlight, and a dim step (`BOARD_BACKLIGHT_DIM_DUTY`) before the screen turns off. |
 | `BOARD_COPRO_EN_DRIVE` | 0 | Hold the classic ESP32 in reset with GPIO41 (→ R65 → ESP32_EN). Only if `rev_probe` printed `GPIO41 -> ESP32_EN: connected`; it then also prints the line to paste. While held, the ESP32 can't be flashed. `knob-flash coproc-sleep` gets the same saving without the wiring. |
 | `BOARD_HAPTIC_EN_DRIVE` | from `rev_probe` | If set, the DRV2605 is also shut down (EN low) while the screen is off; otherwise it idles in standby (~4 µA) as before. |
