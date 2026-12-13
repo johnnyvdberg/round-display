@@ -84,10 +84,20 @@ def test_parity():
     bt.put("sensor.grid", "1.25", {"unit_of_measurement": "kW"})
     bt.put("sensor.car_range", "unknown", {})
     bt.put("sensor.laadpaal_jan_vrij", "0", {"friendly_name": "Jan"})
+    bt.put("binary_sensor.car_locked", "off", {"device_class": "lock"})   # TeslaMate, locked: off
     for verb in ["sync", "energy", "car"]:
         mine, theirs = s.handle(verb).lines, first_pass(verb)
         check(mine == theirs, f"{verb} with odd states: the blueprint's lines" + ("" if mine == theirs else
               f"\n  mine:   {mine}\n  theirs: {theirs}"))
+
+
+def test_lock_states():
+    v = P.car_value
+    check(v("locked", "off", "", "lock") == "1", "a lock-class binary sensor off (Home Assistant: Locked): locked")
+    check(v("locked", "on", "", "lock") == "0", "a lock-class binary sensor on (Unlocked): unlocked")
+    check(v("locked", "on", "") == "1" and v("locked", "off", "") == "0", "a plain binary sensor: on is locked")
+    check(v("locked", "locked", "") == "1" and v("locked", "unlocked", "") == "0", "a lock entity")
+    check(v("locked", "unavailable", "", "lock") == "-", "unavailable: no lock shown")
 
 
 def test_packing():
@@ -359,7 +369,7 @@ def test_suggest_energy():
 
 
 if __name__ == "__main__":
-    for t in [test_parity, test_packing, test_only_changes, test_sleep_holds, test_knob_says, test_config,
+    for t in [test_parity, test_lock_states, test_packing, test_only_changes, test_sleep_holds, test_knob_says, test_config,
               test_rooms_override, test_dashboard_energy, test_resync, test_suggest_car, test_suggest_rooms,
               test_suggest_presets, test_suggest_energy]:
         t()

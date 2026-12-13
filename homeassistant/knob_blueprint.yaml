@@ -729,6 +729,8 @@ action:
                     {%- set v = 0 if st | lower in ['off', 'false', 'no'] else 1 -%}
                   {%- elif key == 'locked' and st | lower in ['on', 'true'] -%}
                     {%- set v = 0 if state_attr(e, 'device_class') == 'lock' else 1 -%}
+                  {%- elif key == 'locked' and st | lower in ['off', 'false'] -%}
+                    {%- set v = 1 if state_attr(e, 'device_class') == 'lock' else 0 -%}
                   {%- elif key == 'locked' -%}
                     {%- set v = 1 if st | lower in ['locked', 'locking'] else 0 -%}
                   {%- elif key in ['charging', 'plugged', 'wish', 'doors', 'windows', 'trunk', 'frunk', 'sentry'] -%}

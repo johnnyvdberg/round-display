@@ -197,6 +197,8 @@ def car_value(key: str, st: str | None, unit: str, dc: str = "") -> str:
     if key == "locked":                     # a lock; a binary sensor of class lock is on when unlocked
         if low in ("on", "true"):
             return "0" if dc == "lock" else "1"
+        if low in ("off", "false"):         # TeslaMate's: off, which Home Assistant shows as Locked
+            return "1" if dc == "lock" else "0"
         return "1" if low in ("locked", "locking") else "0"
     if key in ("charging", "plugged", "wish", "doors", "windows", "trunk", "frunk", "sentry"):
         return "1" if low in CAR_ON else "0"
