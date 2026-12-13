@@ -16,6 +16,7 @@ LV_FONT_DECLARE(jost_medium_14)
 LV_FONT_DECLARE(jost_light_26)
 LV_FONT_DECLARE(jost_light_44)
 LV_FONT_DECLARE(jost_light_84)
+LV_FONT_DECLARE(jost_light_64)
 LV_FONT_DECLARE(icons_16)
 LV_FONT_DECLARE(icons_26)
 LV_FONT_DECLARE(icons_56)
@@ -38,6 +39,9 @@ LV_FONT_DECLARE(icons_56)
 #define ICON_METER      "\xEE\xB0\x9B"   /* U+EC1B electric_meter */
 #define ICON_BATTERY_V  ICON_BATTERY      /* U+E1A4, also in icons_26 */
 #define ICON_RADAR      "\xEF\x81\x8E"   /* U+F04E radar */
+#define ICON_CAR        "\xEE\xAC\x9C"   /* U+EB1C electric_car */
+#define ICON_BELL_ON    "\xEE\x9F\xB7"   /* U+E7F7 notifications_active */
+#define ICON_BELL_OFF   "\xEE\x9F\xB6"   /* U+E7F6 notifications_off */
 
 /* Palette: the housing is bright red, so the screen stays black with warm whites and greys
  * and a single cool accent, teal, the complement of the red. */
@@ -55,7 +59,7 @@ LV_FONT_DECLARE(icons_56)
 #define COLOR_DIM     lv_color_mix(COLOR_ACCENT, lv_color_black(), 90)   /* ~35 % intensity */
 
 static const ui_cb_t *s_cb;
-static lv_obj_t *s_main_scr, *s_body, *s_home, *s_dialview, *s_enview;
+static lv_obj_t *s_main_scr, *s_body, *s_home, *s_dialview, *s_enview, *s_carview;
 static bool s_stress;
 static bool s_dbg_fps;                   /* Debug > FPS counter */
 static lv_obj_t *s_set_scr;              /* settings screen, if open */
@@ -670,6 +674,7 @@ static void show_view(lv_obj_t *v)
     lv_obj_set_hidden(s_dialview, v != s_dialview);
     lv_obj_set_hidden(s_covview, v != s_covview);
     lv_obj_set_hidden(s_enview, v != s_enview);
+    lv_obj_set_hidden(s_carview, v != s_carview);
     en_timer_update();
     info_update();
 }
@@ -1169,6 +1174,187 @@ void ui_show_energy(int page)
     en_timer_update();
 }
 
+/* ------------------------------------------------------------------- car ----
+ * Two pages on one ring object: the car (its picture, the battery as the dial's stripes: bright
+ * to the charge, dim to the charge limit) and the public chargers (a ring each, a piece per
+ * spot: thick and lit when free, thin and grey in use). The bell is drawn by objects, its tap
+ * is found by tap_cb. */
+LV_IMAGE_DECLARE(car);
+
+#define CAR_RING_W    10                  /* a free spot */
+#define CAR_RING_W_USED 4                 /* a spot in use */
+#define CAR_RING_R0   162                 /* the first charger's ring, centre of the stroke */
+#define CAR_RING_STEP 18
+#define CAR_BELL      56
+#define CAR_BELL_Y    84                  /* below the middle */
+
+static lv_obj_t *s_car_ring, *s_car_box, *s_chg_box;
+static lv_obj_t *s_car_num, *s_car_pct, *s_car_line, *s_car_range;
+static lv_obj_t *s_chg_value, *s_chg_unit, *s_chg_name, *s_bell, *s_bell_icon;
+static int s_car_page;
+static ui_car_t s_car;
+static lv_point_t s_cr_in[DIAL_TICKS], s_cr_out[DIAL_TICKS];
+
+static void car_ring_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(s_car_ring, &c);
+    const ui_car_t *k = &s_car;
+    if (s_car_page == UI_CAR_CAR) {
+        lv_draw_line_dsc_t d;
+        lv_draw_line_dsc_init(&d);
+        d.width = DIAL_W;
+        d.round_start = d.round_end = 1;
+        for (int i = 0; i < DIAL_TICKS; i++) {
+            int pct = i * 100 / (DIAL_TICKS - 1);
+            d.color = k->has_battery && k->battery > 0 && pct <= k->battery ? COLOR_ACCENT
+                    : k->has_battery && k->has_limit && pct <= k->limit ? COLOR_DIM : COLOR_OFF;
+            d.p1.x = c.x1 + s_cr_in[i].x;  d.p1.y = c.y1 + s_cr_in[i].y;
+            d.p2.x = c.x1 + s_cr_out[i].x; d.p2.y = c.y1 + s_cr_out[i].y;
+            lv_draw_line(layer, &d);
+        }
+        return;
+    }
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.center.x = (c.x1 + c.x2) / 2;
+    d.center.y = (c.y1 + c.y2) / 2;
+    d.rounded = 1;
+    for (int ch = 0; ch < k->chargers; ch++) {
+        int n = LV_CLAMP(1, k->charger[ch].total, UI_SPOTS), fr = k->charger[ch].free;
+        int r = CAR_RING_R0 - ch * CAR_RING_STEP;
+        for (int s = 0; s < n; s++) {
+            int a0 = DIAL_START + DIAL_SPAN * s / n + (s ? 5 : 2);
+            int a1 = DIAL_START + DIAL_SPAN * (s + 1) / n - (s < n - 1 ? 5 : 2);
+            bool open = fr > s;
+            d.width = open ? CAR_RING_W : CAR_RING_W_USED;
+            d.radius = (uint16_t)(r + d.width / 2);
+            d.color = open ? COLOR_ACCENT : fr < 0 ? COLOR_LINE : COLOR_OFF;
+            d.start_angle = a0 % 360;
+            d.end_angle = a1 % 360;
+            lv_draw_arc(layer, &d);
+        }
+    }
+}
+
+static void car_create(lv_obj_t *parent)
+{
+    s_carview = container(parent);
+    lv_obj_set_size(s_carview, LV_PCT(100), LV_PCT(100));
+
+    s_car_ring = container(s_carview);
+    lv_obj_set_size(s_car_ring, 360, 360);
+    lv_obj_center(s_car_ring);
+    lv_obj_add_event_cb(s_car_ring, car_ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    for (int i = 0; i < DIAL_TICKS; i++) {
+        float a = (DIAL_START + (float)DIAL_SPAN * i / (DIAL_TICKS - 1)) * (float)M_PI / 180.0f;
+        s_cr_in[i]  = (lv_point_t){ (int32_t)lroundf(180 + DIAL_R_IN * cosf(a)),  (int32_t)lroundf(180 + DIAL_R_IN * sinf(a)) };
+        s_cr_out[i] = (lv_point_t){ (int32_t)lroundf(180 + DIAL_R_OUT * cosf(a)), (int32_t)lroundf(180 + DIAL_R_OUT * sinf(a)) };
+    }
+
+    /* the car: its picture, the battery, a line, the range */
+    s_car_box = container(s_carview);
+    lv_obj_set_size(s_car_box, LV_PCT(100), LV_PCT(100));
+    lv_obj_t *img = lv_image_create(s_car_box);
+    lv_image_set_src(img, &car);
+    lv_obj_align(img, LV_ALIGN_CENTER, 0, -62);
+    lv_obj_t *row = container(s_car_box);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(row, 4, 0);
+    lv_obj_align(row, LV_ALIGN_CENTER, 0, 21);
+    s_car_num = lv_label_create(row);
+    lv_obj_set_style_text_font(s_car_num, &jost_light_64, 0);
+    lv_obj_set_style_text_color(s_car_num, COLOR_TEXT, 0);
+    lv_obj_set_style_text_letter_space(s_car_num, -2, 0);
+    lv_label_set_text(s_car_num, "");
+    s_car_pct = lv_label_create(row);
+    lv_obj_set_style_text_font(s_car_pct, &jost_light_26, 0);
+    lv_obj_set_style_text_color(s_car_pct, COLOR_MUTED, 0);
+    lv_obj_set_style_pad_top(s_car_pct, 14, 0);
+    lv_label_set_text(s_car_pct, "%");
+    s_car_line = dots_label(s_car_box, &jost_16, COLOR_ACCENT, 71, 220);
+    s_car_range = dots_label(s_car_box, &jost_16, COLOR_MUTED, 97, 160);
+
+    /* the chargers: the first one's free spots and name, the bell */
+    s_chg_box = container(s_carview);
+    lv_obj_set_size(s_chg_box, LV_PCT(100), LV_PCT(100));
+    set_caps(caps_label(s_chg_box, -104, 140), "Chargers");
+    number_row(s_chg_box, -54, &s_chg_value, &s_chg_unit);
+    s_chg_name = dots_label(s_chg_box, &jost_16, COLOR_ACCENT, -2, 220);
+    s_bell = container(s_chg_box);
+    lv_obj_set_size(s_bell, CAR_BELL, CAR_BELL);
+    lv_obj_align(s_bell, LV_ALIGN_CENTER, 0, CAR_BELL_Y);
+    lv_obj_set_style_radius(s_bell, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(s_bell, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_bell, lv_color_black(), 0);
+    lv_obj_set_style_border_width(s_bell, 2, 0);
+    lv_obj_set_style_border_color(s_bell, COLOR_FAINT, 0);
+    s_bell_icon = label(s_bell, &icons_26, COLOR_MUTED, 0);
+    lv_label_set_text(s_bell_icon, ICON_BELL_OFF);
+
+    lv_obj_set_hidden(s_carview, true);
+    lv_obj_set_hidden(s_chg_box, true);
+}
+
+static void car_update(void)
+{
+    const ui_car_t *k = &s_car;
+    char buf[24];
+    if (k->has_battery) lv_snprintf(buf, sizeof buf, "%d", k->battery);
+    else lv_strlcpy(buf, "-", sizeof buf);
+    set_text(s_car_num, buf);
+    set_text(s_car_line, k->line);
+    if (k->has_range) lv_snprintf(buf, sizeof buf, "%d km", k->range);
+    else buf[0] = 0;
+    set_text(s_car_range, buf);
+
+    int fr = k->chargers ? k->charger[0].free : -1;
+    if (fr >= 0) lv_snprintf(buf, sizeof buf, "%d", fr);
+    else lv_strlcpy(buf, "-", sizeof buf);
+    set_text(s_chg_value, buf);
+    set_text(s_chg_name, k->name);
+    lv_obj_set_hidden(s_bell, !k->has_wish);
+    bool on = k->has_wish && k->wish;
+    lv_obj_set_style_bg_color(s_bell, on ? COLOR_ACCENT : lv_color_black(), 0);
+    lv_obj_set_style_border_color(s_bell, on ? COLOR_ACCENT : COLOR_FAINT, 0);
+    set_color(s_bell_icon, on ? COLOR_ON_ACC : COLOR_MUTED);
+    set_text(s_bell_icon, on ? ICON_BELL_ON : ICON_BELL_OFF);
+}
+
+void ui_set_car(const ui_car_t *c)
+{
+    bool ring = s_car.battery != c->battery || s_car.limit != c->limit
+             || s_car.has_battery != c->has_battery || s_car.has_limit != c->has_limit
+             || s_car.chargers != c->chargers || memcmp(s_car.charger, c->charger, sizeof c->charger);
+    s_car = *c;
+    car_update();
+    if (ring) lv_obj_invalidate(s_car_ring);
+}
+
+void ui_show_car(int page)
+{
+    page = LV_CLAMP(0, page, UI_CAR_PAGES - 1);
+    if (page != s_car_page) lv_obj_invalidate(s_car_ring);
+    s_car_page = page;
+    lv_obj_set_hidden(s_car_box, page != UI_CAR_CAR);
+    lv_obj_set_hidden(s_chg_box, page != UI_CAR_CHARGERS);
+    if (lv_obj_is_hidden(s_carview)) show_view(s_carview);
+    car_update();
+}
+
+/* the bell, if it is on screen and p is on it */
+static bool bell_hit(const lv_point_t *p)
+{
+    if (lv_obj_is_hidden(s_carview) || s_car_page != UI_CAR_CHARGERS || lv_obj_is_hidden(s_bell)) return false;
+    lv_area_t a;
+    lv_obj_get_coords(s_bell, &a);
+    int dx = p->x - (a.x1 + a.x2) / 2, dy = p->y - (a.y1 + a.y2) / 2, r = CAR_BELL / 2 + 12;   /* a finger's slack */
+    return dx * dx + dy * dy <= r * r;
+}
+
 /* ------------------------------------------------------------ radial menu ----
  * Opened by a long press anywhere on home or the dial. While the same finger stays down, the
  * segment under it lights up and the middle shows what it is; lifting picks it. Settings is
@@ -1297,6 +1483,7 @@ static const char *icon_text(uint8_t icon)
     case UI_ICON_SETTINGS: return ICON_SETTINGS;
     case UI_ICON_ENERGY:   return ICON_BOLT;
     case UI_ICON_RADAR:    return ICON_RADAR;
+    case UI_ICON_CAR:      return ICON_CAR;
     default:               return ICON_HOME;
     }
 }
@@ -1389,7 +1576,8 @@ static lv_timer_t *s_status_timer;
 static void info_update(void)
 {
     bool status = lv_label_get_text(s_status)[0] != 0;
-    lv_obj_set_hidden(s_info, status || !lv_obj_is_hidden(s_covview) || !lv_obj_is_hidden(s_enview));
+    lv_obj_set_hidden(s_info, status || !lv_obj_is_hidden(s_covview) || !lv_obj_is_hidden(s_enview)
+                             || !lv_obj_is_hidden(s_carview));
     lv_obj_set_hidden(s_c_pills, status);
 }
 
@@ -1474,6 +1662,11 @@ static void tap_cb(lv_event_t *e)
         int k = ring_hit(&p);
         if (k >= 0) { s_cb->on_ring(k); return; }
     }
+    if (s_cb->on_wish) {
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_active(), &p);
+        if (bell_hit(&p)) { s_cb->on_wish(); return; }
+    }
     if (s_cb->on_tap) s_cb->on_tap();
 }
 
@@ -1534,6 +1727,7 @@ ui_view_t ui_view(void)
     if (s_menu) return UI_VIEW_MENU;
     if (!lv_obj_is_hidden(s_dialview)) return UI_VIEW_DIAL;
     if (!lv_obj_is_hidden(s_enview)) return UI_VIEW_ENERGY;
+    if (!lv_obj_is_hidden(s_carview)) return UI_VIEW_CAR;
     return lv_obj_is_hidden(s_covview) ? UI_VIEW_HOME : UI_VIEW_COVERS;
 }
 
@@ -1564,6 +1758,7 @@ void ui_create(const ui_cb_t *cb)
     lv_obj_set_hidden(s_dialview, true);
     covers_create(s_body);
     energy_create(s_body);
+    car_create(s_body);
 
     status_create(s_body);
 
@@ -2155,7 +2350,7 @@ const char *ui_screen_name(void)
     if (s_net_scr) return "wifi";
     if (s_disp_scr) return "display";
     if (s_set_scr) return s_list_name;
-    static const char *const names[] = { "home", "dial", "covers", "energy", "menu", "other" };
+    static const char *const names[] = { "home", "dial", "covers", "energy", "car", "menu", "other" };
     return names[ui_view()];
 }
 

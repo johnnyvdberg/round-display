@@ -21,6 +21,12 @@
  *                                               day_in, day_out (grid), day_solar, day_home;
  *                                               gas in litres: gas_day (today), gas_rate (per
  *                                               hour now), gas_avg (an average day this month)
+ *   K <key> <value>                             the car ("-" = unknown): battery, limit (charge
+ *                                               limit) in %, range in km, power (charging) in kW,
+ *                                               charging, plugged, wish (the charge wish) 0 or 1
+ *   T <word>                                    the car's state: asleep, online, driving, ...
+ *   J <k> <free> <total> [<name>]               public charger k (0..CHARGERS_MAX-1): free spots
+ *                                               of total ("-" = unknown), its name
  *
  *   D 0 0 100 1 % Living room Lamp
  *   R 0 light Living room
@@ -37,7 +43,8 @@
  * The blueprint and the firmware go together: every device gets D, R, S and X (climate also
  * C), and the cover presets come as N and P. Areas only group devices into rooms (devices
  * without one share a room); no screen shows them. The knob
- * sends "sync" (send me everything, "V" first), "energy" (the E lines, please) and "set <slot> <value>",
+ * sends "sync" (send me everything, "V" first), "energy" (the E lines, please), "car" (K, T and J),
+ * "wish <0|1>" (switch the charge wish; the answer is the car's lines) and "set <slot> <value>",
  * also "set <slot>,<slot>,... <value>" (link.h). Until the first list arrives there are two local demo rooms.
  * The list grows to what Home Assistant sends (TARGETS_LIMIT). Only the app task (app.c,
  * group.c) reads and changes it; the menu is built there too.
@@ -74,7 +81,7 @@ typedef struct {
     int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */
 } target_t;
 
-typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY, TGT_VERSION, TGT_HOME } tgt_change_t;   /* R, N, P: TGT_DEF */
+typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY, TGT_VERSION, TGT_HOME, TGT_CAR } tgt_change_t;   /* R, N, P: TGT_DEF */
 
 /* The protocol this firmware speaks. A sync starts with "V <version>" from the blueprint; a
  * different number (or none) means the blueprint and the firmware don't go together. */
@@ -84,6 +91,14 @@ typedef enum { EN_GRID, EN_SOLAR, EN_BATTERY, EN_HOME,            /* W */
                EN_DAY_IN, EN_DAY_OUT, EN_DAY_SOLAR, EN_DAY_HOME,  /* kWh */
                EN_GAS_DAY, EN_GAS_RATE, EN_GAS_AVG,               /* litres, litres per hour */
                EN_COUNT } energy_key_t;
+
+/* The car (K, T) and public chargers near home (J). Numbers in tenths, like the energy. */
+typedef enum { CAR_BATTERY, CAR_LIMIT, CAR_RANGE, CAR_POWER, CAR_CHARGING, CAR_PLUGGED, CAR_WISH,
+               CAR_COUNT } car_key_t;
+#define CHARGERS_MAX     2
+#define CHARGER_SPOTS    4       /* spots drawn per charger */
+#define CAR_STATE_MAX    12
+typedef struct { bool known; int free, total; char name[TARGET_NAME_MAX + 1]; } charger_t;
 
 void         targets_demo(void);
 bool         targets_from_ha(void);     /* false while the demo device is shown */
@@ -101,6 +116,12 @@ int          target_preset_pos(const target_t *t, int k);   /* 0-100, -1 = stays
 /* The house's energy, in tenths of W or kWh. False if Home Assistant hasn't sent it. */
 bool         targets_energy(energy_key_t k, int *tenths);
 bool         targets_has_energy(void);  /* grid power or gas known: the energy screens make sense */
+
+bool         targets_car(car_key_t k, int *tenths);   /* false if Home Assistant hasn't sent it */
+void         targets_car_set(car_key_t k, int tenths);  /* the knob's own guess (a wish just sent) */
+const char  *targets_car_state(void);   /* "" = not sent */
+const charger_t *targets_charger(int k);  /* NULL if out of range or not sent */
+bool         targets_has_car(void);     /* the car's battery or a charger known: the car screens make sense */
 
 /* Home Assistant's home ("H <lat> <lon>", degrees): where the radar is centred. False if none. */
 bool         targets_home(double *lat, double *lon);

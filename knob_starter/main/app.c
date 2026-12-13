@@ -1,5 +1,5 @@
 /*
- * app.c — home, the dial, energy, the menu, and the traffic with Home Assistant. The curtains
+ * app.c — home, the dial, energy, the car, the menu, and the traffic with Home Assistant. The curtains
  * and lights screens are in group.c (app_int.h).
  */
 #include "app.h"
@@ -26,6 +26,13 @@ static uint32_t s_energy_ms;     /* last "energy" request */
 static bool s_energy_ask;        /* ask Home Assistant for the energy at the next tick */
 #define ENERGY_EVERY_MS 10000    /* while an energy page is up */
 #define ENERGY_STALE_MS 60000    /* on waking, if older than this */
+static int s_car_page;           /* car page (ui_car_page_t) */
+static uint32_t s_car_ms;        /* last "car" request */
+static bool s_car_ask;           /* ask Home Assistant for the car at the next tick */
+static bool s_wish_due;          /* "wish <s_wish>" waits to go out */
+static int s_wish;
+#define CAR_EVERY_MS 10000       /* while a car page is up */
+#define CAR_STALE_MS 60000       /* on waking, if older than this */
 static uint32_t s_sync_ms;       /* last "sync" */
 static bool s_sync_ask;          /* ask for the whole list at the next tick */
 static bool s_version_ok;        /* this sync started with our TARGETS_PROTOCOL */
@@ -46,6 +53,7 @@ static uint32_t s_stale_seq;     /* requests before this one name slots of an ol
 #define REQ_RING  2000           /* + k: a tap on ring k */
 #define REQ_MENU  (-6)           /* a long press: build the menu */
 #define REQ_HOME  (-7)           /* the serial console: back to the room */
+#define REQ_WISH  (-10)          /* the bell: switch the charge wish */
 #define REQ_Q     8
 
 static volatile int s_req_q[REQ_Q];
@@ -485,6 +493,7 @@ void app_init(void)
 }
 
 static void energy_refresh(void);
+static void car_refresh(void);
 
 /* back to the screen it showed (the menu closed), drawn again from what is known now */
 void app_wake(void)
@@ -494,6 +503,7 @@ void app_wake(void)
     while (req_take(&r, &seq)) {}            /* taps before the screen woke */
     uint32_t now = plat_ms();
     if (now - s_energy_ms > ENERGY_STALE_MS) s_energy_ask = true;   /* for the menu and the page */
+    if (now - s_car_ms > CAR_STALE_MS) s_car_ask = true;
     if (targets_from_ha() && now - s_sync_ms > RESYNC_MS) s_sync_ask = true;
     app_flush_send();
     if (plat_lock()) { ui_wake(); plat_unlock(); }
@@ -502,6 +512,7 @@ void app_wake(void)
     case UI_VIEW_DIAL:   if (targets_get(app_sel)) show_target(); else show_home(); break;
     case UI_VIEW_COVERS: group_update(); break;
     case UI_VIEW_ENERGY: energy_refresh(); break;
+    case UI_VIEW_CAR:    car_refresh(); break;
     default: break;
     }
     show_mismatch();
@@ -569,6 +580,92 @@ static void open_energy(void)
     if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
 }
 
+/* ----------------------------------------------------------------- car ---- */
+/* "Charging · 11 kW", "Plugged in", "Driving", "Parked"; menu: lower case, no power */
+static void car_line(bool brief, char *buf, size_t n)
+{
+    int v;
+    const char *st = targets_car_state();
+    buf[0] = 0;
+    if (targets_car(CAR_CHARGING, &v) && v > 0) {
+        int kw;
+        if (!brief && targets_car(CAR_POWER, &kw) && kw > 0) {
+            if (kw % 10) snprintf(buf, n, "Charging \xC2\xB7 %d.%d kW", kw / 10, kw % 10);
+            else snprintf(buf, n, "Charging \xC2\xB7 %d kW", kw / 10);
+        } else snprintf(buf, n, "Charging");
+    } else if (targets_car(CAR_PLUGGED, &v) && v > 0) snprintf(buf, n, "Plugged in");
+    else if (!strcmp(st, "driving")) snprintf(buf, n, "Driving");
+    else if (!strcmp(st, "asleep") || !strcmp(st, "suspended")) snprintf(buf, n, "Asleep");
+    else if (!strcmp(st, "offline")) snprintf(buf, n, "Offline");
+    else if (!strcmp(st, "updating")) snprintf(buf, n, "Updating");
+    else if (st[0]) snprintf(buf, n, "Parked");
+    if (brief && buf[0] >= 'A' && buf[0] <= 'Z') buf[0] = (char)(buf[0] + 32);
+}
+
+static void car_get(ui_car_t *c)
+{
+    int v;
+    memset(c, 0, sizeof *c);
+    if ((c->has_battery = targets_car(CAR_BATTERY, &v))) c->battery = MAX2(0, MIN2(100, v / 10));
+    if ((c->has_limit = targets_car(CAR_LIMIT, &v))) c->limit = MAX2(0, MIN2(100, v / 10));
+    if ((c->has_range = targets_car(CAR_RANGE, &v))) c->range = MAX2(0, (v + 5) / 10);
+    if ((c->has_wish = targets_car(CAR_WISH, &v))) c->wish = v > 0;
+    car_line(false, c->line, sizeof c->line);
+    for (int k = 0; k < CHARGERS_MAX && c->chargers < UI_CHARGERS; k++) {
+        const charger_t *ch = targets_charger(k);
+        if (!ch) continue;
+        if (!c->chargers) copy_utf8(c->name, ch->name, sizeof c->name);
+        c->charger[c->chargers].free = ch->free;
+        c->charger[c->chargers].total = ch->total;
+        c->chargers++;
+    }
+}
+
+/* the pages there is data for, in order */
+static int car_pages(int page[UI_CAR_PAGES])
+{
+    int n = 0, v;
+    if (targets_car(CAR_BATTERY, &v)) page[n++] = UI_CAR_CAR;
+    if (targets_charger(0) || targets_charger(1) || targets_car(CAR_WISH, &v)) page[n++] = UI_CAR_CHARGERS;
+    return n;
+}
+
+static int car_page(void)
+{
+    int page[UI_CAR_PAGES], n = car_pages(page);
+    for (int i = 0; i < n; i++) if (page[i] == s_car_page) return s_car_page;
+    return n ? page[0] : UI_CAR_CAR;
+}
+
+static void car_refresh(void)
+{
+    ui_car_t c;
+    car_get(&c);
+    if (plat_lock()) { ui_set_car(&c); plat_unlock(); }
+}
+
+static void open_car(void)
+{
+    app_flush_send();
+    app_at_limit = false;
+    s_car_ask = true;
+    car_refresh();
+    s_car_page = car_page();
+    if (plat_lock()) { ui_show_car(s_car_page); plat_unlock(); }
+}
+
+/* the bell: the knob shows the new wish at once, Home Assistant answers with the car's lines */
+static void toggle_wish(void)
+{
+    int v;
+    if (app_view() != UI_VIEW_CAR || !targets_car(CAR_WISH, &v)) return;
+    s_wish = v > 0 ? 0 : 1;
+    targets_car_set(CAR_WISH, s_wish * 10);
+    s_wish_due = targets_from_ha();
+    plat_haptic(PLAT_SELECT);
+    car_refresh();
+}
+
 /* ------------------------------------------------------------------ knob ---- */
 void app_knob(int delta, uint32_t dt_ms)
 {
@@ -599,6 +696,20 @@ void app_knob(int delta, uint32_t dt_ms)
         if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
         return;
     }
+    if (v == UI_VIEW_CAR) {                               /* the car <-> the chargers */
+        int page[UI_CAR_PAGES], n = car_pages(page), at = 0;
+        if (n < 2) {
+            plat_haptic(PLAT_LIMIT_AGAIN);
+            return;
+        }
+        while (at < n && page[at] != s_car_page) at++;
+        if (at == n) at = 0;
+        app_at_limit = false;
+        s_car_page = page[(at + (delta > 0 ? 1 : n - 1)) % n];
+        plat_haptic(PLAT_NAV);
+        if (plat_lock()) { ui_show_car(s_car_page); plat_unlock(); }
+        return;
+    }
     if (v == UI_VIEW_COVERS) { group_knob(delta, dt_ms); return; }
     if (v == UI_VIEW_OTHER) {                /* a full screen: the Display screen takes turns */
         ui_knob_t r = UI_KNOB_NONE;
@@ -617,7 +728,11 @@ void app_knob(int delta, uint32_t dt_ms)
 /* ------------------------------------------------------ ui callbacks ---- */
 void app_on_tap(void) { req_post(REQ_TAP); }
 void app_on_ring(int k) { req_post(REQ_RING + k); }
-static bool menu_view(ui_view_t v) { return v == UI_VIEW_HOME || v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY; }
+void app_on_wish(void) { req_post(REQ_WISH); }
+static bool menu_view(ui_view_t v)
+{
+    return v == UI_VIEW_HOME || v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY || v == UI_VIEW_CAR;
+}
 
 /* felt at the long press, not when the app task gets to it; only where a menu opens */
 void app_on_menu(void)
@@ -649,6 +764,31 @@ static void energy_item(ui_menu_item_t *it)
     }
 }
 
+/* the car's battery and what it does; without a car, the first charger's free spots */
+static void car_item(ui_menu_item_t *it)
+{
+    int v;
+    memset(it, 0, sizeof *it);
+    it->id = APP_MENU_CAR;
+    it->icon = UI_ICON_CAR;
+    if (targets_car(CAR_BATTERY, &v)) {
+        copy_utf8(it->label, "Car", sizeof it->label);
+        snprintf(it->value, sizeof it->value, "%d", MAX2(0, MIN2(100, v / 10)));
+        copy_utf8(it->unit, "%", sizeof it->unit);
+        char st[32];
+        car_line(true, st, sizeof st);
+        copy_utf8(it->state, st, sizeof it->state);
+        return;
+    }
+    copy_utf8(it->label, "Chargers", sizeof it->label);
+    const charger_t *ch = targets_charger(0) ? targets_charger(0) : targets_charger(1);
+    if (ch && ch->free >= 0) {
+        snprintf(it->value, sizeof it->value, "%d", ch->free);
+        copy_utf8(it->unit, " free", sizeof it->unit);
+    }
+    if (ch) copy_utf8(it->state, ch->name, sizeof it->state);
+}
+
 static void radar_item(ui_menu_item_t *it)
 {
     memset(it, 0, sizeof *it);
@@ -658,12 +798,12 @@ static void radar_item(ui_menu_item_t *it)
     copy_utf8(it->state, "air traffic", sizeof it->state);
 }
 
-/* The room's devices (lights and curtains one item each), Energy, then Radar, next to Settings. */
+/* The room's devices (lights and curtains one item each), Energy, Car, then Radar, next to Settings. */
 static void open_menu(void)
 {
     static ui_menu_item_t items[UI_MENU_LIMIT];
     int count = 0;
-    int room_for = UI_MENU_LIMIT - 2 - targets_has_energy();   /* Energy and Radar keep their places */
+    int room_for = UI_MENU_LIMIT - 2 - targets_has_energy() - targets_has_car();   /* Energy, Car and Radar keep their places */
     uint32_t grouped = 0;
     for (int i = 0; i < targets_count() && count < room_for; i++) {
         target_t *t = targets_get(i);
@@ -688,6 +828,7 @@ static void open_menu(void)
         copy_utf8(it->state, st, sizeof it->state);
     }
     if (targets_has_energy() && count < UI_MENU_LIMIT - 1) energy_item(&items[count++]);
+    if (targets_has_car() && count < UI_MENU_LIMIT - 1) car_item(&items[count++]);
     if (count < UI_MENU_LIMIT - 1) radar_item(&items[count++]);
     if (plat_lock()) {
         ui_menu_show(items, count);          /* felt already: app_on_menu */
@@ -731,6 +872,8 @@ static void handle_request(int req)
         return;
     }
     if (req == APP_MENU_ENERGY) { open_energy(); return; }
+    if (req == APP_MENU_CAR) { open_car(); return; }
+    if (req == REQ_WISH) { toggle_wish(); return; }
     if (req == APP_MENU_COVERS) { group_open(DOM_COVER, app_room, -1); return; }
     if (req == APP_MENU_LIGHTS) { group_open(DOM_LIGHT, app_room, -1); return; }
     if (req == APP_MENU_RADAR) { plat_radar(); return; }
@@ -740,7 +883,7 @@ static void handle_request(int req)
     }
     if (req == REQ_TAP) {
         if (v == UI_VIEW_COVERS && group_tap()) return;
-        if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY) { app_flush_send(); show_home(); return; }
+        if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY || v == UI_VIEW_CAR) { app_flush_send(); show_home(); return; }
         int slot = v == UI_VIEW_HOME ? first_in_room(app_room) : -1;
         if (slot < 0) return;
         plat_haptic(PLAT_SELECT);
@@ -757,6 +900,7 @@ static void receive(uint32_t now)
 {
     char line[LINK_LINE_MAX];
     bool refresh = false, home_dirty = false, group_dirty = false, energy_dirty = false, dial_dirty = false;
+    bool car_dirty = false;
     bool list_new = false;
     bool locked = plat_lock();               /* the device list doesn't change mid-frame */
     while (link_recv(line, sizeof line)) {
@@ -802,6 +946,9 @@ static void receive(uint32_t now)
         case TGT_ENERGY:
             energy_dirty = true;
             break;
+        case TGT_CAR:
+            car_dirty = true;
+            break;
         default:
             break;
         }
@@ -821,6 +968,13 @@ static void receive(uint32_t now)
         if (energy_page() != s_en_page) {                /* its data went away */
             s_en_page = energy_page();
             if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
+        }
+    }
+    if (car_dirty && app_view() == UI_VIEW_CAR) {
+        car_refresh();
+        if (car_page() != s_car_page) {                  /* its data went away */
+            s_car_page = car_page();
+            if (plat_lock()) { ui_show_car(s_car_page); plat_unlock(); }
         }
     }
     if (refresh) show_target();
@@ -853,6 +1007,7 @@ void app_tick(void)
         /* a turn made while offline is dropped: by the time the link is back it is stale,
          * and the device list may have changed */
         s_send_pending = false;
+        s_wish_due = false;                   /* stale too: the bell shows HA's answer to the sync */
         repeat_forget();
         s_sync_ask = up;                      /* HA answers with the list, all states, the energy */
         show_link();
@@ -868,15 +1023,19 @@ void app_tick(void)
     } else if (s_sync_ask) {
         if (app_send("sync", 0)) {
             repeat_forget();                  /* its slots may mean other devices soon */
-            s_sync_ask = s_energy_ask = false;
-            s_sync_ms = s_energy_ms = now;
+            s_sync_ask = s_energy_ask = s_car_ask = false;
+            s_sync_ms = s_energy_ms = s_car_ms = now;
         }
     } else if (s_send_pending && settled) {
         if (send_cmd()) s_send_pending = false;
     } else if (group_busy(true)) {
         group_send(now);
+    } else if (s_wish_due) {
+        if (app_send(s_wish ? "wish 1" : "wish 0", 0)) { s_wish_due = false; s_car_ask = false; s_car_ms = now; }
     } else if (s_energy_ask && targets_has_energy()) {
         if (app_send("energy", 0)) { s_energy_ask = false; s_energy_ms = now; }
+    } else if (s_car_ask && targets_has_car()) {
+        if (app_send("car", 0)) { s_car_ask = false; s_car_ms = now; }
     } else if (!s_send_pending) {             /* not while a newer turn waits to settle */
         repeat_send(now);
     }
@@ -886,6 +1045,11 @@ void app_tick(void)
         else s_energy_ms = now;              /* look again in 10 s, not every tick */
     }
     if (s_energy_ask && !targets_has_energy()) s_energy_ask = false;   /* none configured */
+    if (up && now - s_car_ms >= CAR_EVERY_MS && targets_has_car()) {
+        if (app_view() == UI_VIEW_CAR) s_car_ask = true;
+        else s_car_ms = now;
+    }
+    if (s_car_ask && !targets_has_car()) s_car_ask = false;
 
     if (!targets_from_ha()) { demo_follow(now); group_demo(now); }
 }
@@ -893,6 +1057,6 @@ void app_tick(void)
 bool app_busy(void)
 {
     target_t *t = targets_get(app_sel);
-    return ((s_send_pending || group_busy(true) || s_sync_ask) && link_connected())
+    return ((s_send_pending || group_busy(true) || s_sync_ask || s_wish_due) && link_connected())
         || (!targets_from_ha() && ((t && t->actual != app_cmd) || group_busy(false)));
 }

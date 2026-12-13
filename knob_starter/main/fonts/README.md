@@ -12,8 +12,9 @@ after changing a size or a character range; it downloads the sources from npm.
 | `jost_light_26.c` | Jost Light | 26 | units next to the big numbers |
 | `jost_light_44.c` | Jost Light | 44 | value in the middle of the menu |
 | `jost_light_84.c` | Jost Light | 84 | the big numbers (digits, `.`, `-`, `°`, "Off") |
+| `jost_light_64.c` | Jost Light | 64 | the car's battery under its picture (digits, `-`) |
 | `icons_16.c` | Material Symbols Rounded 400 | 16 | Bluetooth, battery, charging |
-| `icons_26.c` | Material Symbols Rounded 300 | 26 | menu icons |
+| `icons_26.c` | Material Symbols Rounded 300 | 26 | menu icons, the chargers' bell |
 | `icons_56.c` | Material Symbols Rounded 200 | 56 | USB drive screen |
 
 The text fonts cover Latin-1 and Latin Extended-A (`jost_14`, `jost_16`, `jost_20`), so

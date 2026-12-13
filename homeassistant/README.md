@@ -107,19 +107,40 @@ values only when the knob asks: when it connects, when its screen wakes, and eve
 while an Energy page is open. A power sensor that updates every second doesn't fill the
 Bluetooth link, and nothing is sent while the screen is off.
 
+**Car and chargers.** Fill in the blueprint's optional *Car and chargers* entities (the car's
+battery, or a public charger's free spots) and the menu gets a Car item, next to Energy. Turning
+goes between its two pages:
+
+- **Car:** your car's picture, its battery (the ring: bright up to the charge, dim up to the
+  charge limit), what it does (*Charging · 11 kW*, *Plugged in*, *Driving*, *Parked*, *Asleep*)
+  and its range. TeslaMate's MQTT discovery entities fit (battery level, charge limit, range,
+  charger power, charging state, plugged in, state); any others do too. Range in km or mi,
+  power in kW or W.
+- **Chargers:** a ring per charger, outer the first, inner the second, a piece per spot: thick
+  and teal when free, thin and grey in use. The big number is the first charger's free spots.
+  The bell is the charge wish (an `input_boolean` or switch): lit and ringing when on, crossed
+  out when off. A tap on it switches the wish; anywhere else goes home. A free-spots sensor can
+  report more than there are spots: the knob clamps it.
+
+Like the energy, the car goes out only when the knob asks: when it connects, when its screen
+wakes, and every 10 seconds while a car page is open. The picture is built into the firmware:
+`knob_starter/main/images/car.c`, made with `tools/make_image.py` (another car: run it on
+your own picture, transparent background, and build).
+
 ## How it works
 
 - **Knob:** a BLE peripheral with one service, `a988a8ea-ea25-4f5c-a89e-c591c9246a80`.
 - **Proxy:** connects to it with ESPHome's `ble_client`.
 - **Messages:** short text lines, defined in `knob_starter/main/targets.h` and `link.h`.
-  - **Knob → Home Assistant:** the knob sends `sync`, `energy` and `set <slot> <value>` as
+  - **Knob → Home Assistant:** the knob sends `sync`, `energy`, `car`, `wish <0|1>` and `set <slot> <value>` as
     notifications; devices going to the same value share one, `set 0,1,2 40` (one service call,
     a room's lights dimmed together). The proxy forwards them as `esphome.knob_command` events.
   - **Home Assistant → knob:** the blueprint answers with `V <protocol>` (first: the knob checks
     it against its own), `L <count>`, `D <slot> <min> <max> <step> <unit> <name>`,
     `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>`, for climate
     `C <slot> <room temperature>`, and for the curtain presets `N <k> <name>` and
-    `P <slot> <position per preset>`, and the house's energy as `E <key> <value>`, through the
+    `P <slot> <position per preset>`, the house's energy as `E <key> <value>`, and the car and
+    chargers as `K <key> <value>`, `T <state word>` and `J <k> <free> <spots> <name>`, through the
     proxy's `<proxy>_<knob_id>_send` action. The blueprint and the knob's firmware go together:
     after flashing a new firmware, re-import the blueprint (*Settings → Automations & scenes →
     Blueprints*, the knob's blueprint, *Re-import*).

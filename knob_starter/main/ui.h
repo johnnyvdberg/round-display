@@ -11,7 +11,8 @@
 
 /* Menu items: the devices of a room and Settings. */
 typedef enum { UI_ICON_LIGHT, UI_ICON_COVER, UI_ICON_FAN, UI_ICON_MEDIA, UI_ICON_CLIMATE,
-               UI_ICON_NUMBER, UI_ICON_OTHER, UI_ICON_ENERGY, UI_ICON_SETTINGS, UI_ICON_RADAR } ui_icon_t;
+               UI_ICON_NUMBER, UI_ICON_OTHER, UI_ICON_ENERGY, UI_ICON_SETTINGS, UI_ICON_RADAR,
+               UI_ICON_CAR } ui_icon_t;
 #define UI_MENU_LIMIT    16         /* segments on the ring, Settings included: past 8 they
                                        show only their icon (the middle names the one lit) */
 #define UI_MENU_SETTINGS (-2)       /* id of the Settings item: ui.c opens the settings itself */
@@ -28,6 +29,7 @@ typedef struct {
 typedef struct {
     void (*on_tap)(void);             /* tap on home: open a device; on the dial: home */
     void (*on_ring)(int k);           /* curtains: tap on ring k */
+    void (*on_wish)(void);            /* chargers: tap on the bell (the charge wish) */
     void (*on_menu)(void);            /* long press: the app answers with ui_menu_show(),
                                          from its own task, while the finger stays down */
     void (*on_menu_hover)(int id);    /* the finger moved onto an item (haptic tick) */
@@ -59,7 +61,7 @@ void ui_show_home(void);
 void ui_set_room(const ui_room_t *r);   /* also while hidden: it shows when switched to */
 
 /* What has the user's attention: the knob and a tap act on HOME or DIAL only. */
-typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_COVERS, UI_VIEW_ENERGY, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;
+typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_COVERS, UI_VIEW_ENERGY, UI_VIEW_CAR, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;
 ui_view_t ui_view(void);
 /* The screen woke up: close the menu and settings (setup and USB drive stay), show home. */
 void ui_wake(void);              /* the screen woke: the menu closes, the rest stays as it was */
@@ -119,6 +121,30 @@ void ui_set_energy(const ui_energy_t *e);
 /* "640 W", "1.24 kW", "12.5 kW"; num and unit apart for the big number */
 void ui_format_power(int w, char *num, size_t n, const char **unit);
 
+/* -------------------------------------------------------------- car ----
+ * The car and the public chargers near home, two pages the knob turns between:
+ *   UI_CAR_CAR       the car's picture, its battery (ring: bright to the charge, dim to the
+ *                    charge limit), a line ("Charging · 11 kW") and the range
+ *   UI_CAR_CHARGERS  a ring per charger (outer first), a piece per spot: thick and lit when
+ *                    free, thin and grey in use; the big number is the first charger's free
+ *                    spots; the bell is the charge wish (lit and ringing: on; crossed out: off)
+ * A tap on the bell calls on_wish, anywhere else on_tap. */
+typedef enum { UI_CAR_CAR, UI_CAR_CHARGERS, UI_CAR_PAGES } ui_car_page_t;
+#define UI_CHARGERS 2
+#define UI_SPOTS    4
+typedef struct {
+    bool has_battery, has_limit, has_range, has_wish;
+    int battery, limit;               /* % */
+    int range;                        /* km */
+    bool wish;
+    char line[32];                    /* "Charging · 11 kW", "Parked" */
+    int chargers;                     /* 0..UI_CHARGERS */
+    struct { int free, total; } charger[UI_CHARGERS];   /* free -1: unknown */
+    char name[24];                    /* the first charger's name */
+} ui_car_t;
+void ui_show_car(int page);
+void ui_set_car(const ui_car_t *c);
+
 /* ------------------------------------------------------------- menu ----
  * The answer to on_menu (the long press), up to UI_MENU_LIMIT - 1 items besides Settings.
  * False, and nothing shown, if the finger has let go meanwhile. The item under the finger is
@@ -139,7 +165,7 @@ bool ui_fps_wanted(void);             /* either is on: worth counting and loggin
 bool ui_stress_running(void);
 void ui_stress_set(bool on);
 
-/* The serial console (console.c): the screen's name ("home", "energy", "settings", "wifi",
+/* The serial console (console.c): the screen's name ("home", "energy", "car", "settings", "wifi",
  * ...), and closing the full screens (settings, Wi-Fi: that turns Wi-Fi off). Lock held. */
 const char *ui_screen_name(void);
 const char *ui_list_lit(void);        /* Settings, Debug: the lit row's text; else NULL */

@@ -192,6 +192,119 @@ blueprint:
               filter:
                 - domain: sensor
                   device_class: volume_flow_rate
+    car:
+      name: Car and chargers
+      description: >-
+        Optional. With the car's battery, or a public charger, the knob gets a Car item in its
+        menu: the car (battery, charge limit, range, what it does) and the chargers near home,
+        with a bell for your charge wish. TeslaMate's MQTT discovery entities fit, as do any
+        others. Sent only when the knob asks: on waking, and every 10 seconds while a car page
+        is open.
+      collapsed: true
+      input:
+        car_battery:
+          name: Battery
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_limit:
+          name: Charge limit
+          description: In %.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [sensor, number]
+        car_range:
+          name: Range
+          description: In km or mi.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_power:
+          name: Charging power
+          description: In kW or W.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_charging:
+          name: Charging
+          description: >-
+            On while charging: a binary sensor, or a sensor whose state is "charging"
+            (TeslaMate's charging state).
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, sensor]
+        car_plugged:
+          name: Plugged in
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, sensor]
+        car_state:
+          name: State
+          description: >-
+            What the car does: asleep, online, driving, charging... (TeslaMate's state).
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        charge_wish:
+          name: Charge wish
+          description: >-
+            An input boolean (or switch) the knob's bell turns on and off.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [input_boolean, switch]
+        charger_1:
+          name: First charger
+          description: >-
+            Its free spots, a number. The knob's big number on the chargers page.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        charger_1_name:
+          name: First charger's name
+          description: Leave empty for the sensor's name.
+          default: ""
+          selector:
+            text: {}
+        charger_1_spots:
+          name: First charger's spots
+          default: 2
+          selector:
+            number: {min: 1, max: 4, mode: box}
+        charger_2:
+          name: Second charger
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        charger_2_name:
+          name: Second charger's name
+          default: ""
+          selector:
+            text: {}
+        charger_2_spots:
+          name: Second charger's spots
+          default: 2
+          selector:
+            number: {min: 1, max: 4, mode: box}
 
 # parallel: a turn of the knob doesn't wait behind state updates. A run sends the states as
 # they are when it renders (not as its trigger saw them), so a run that ends late is not stale.
@@ -216,6 +329,22 @@ variables:
     gas_day: !input gas_today
     gas_avg: !input gas_month
     gas_rate: !input gas_rate
+  car_in:
+    battery: !input car_battery
+    limit: !input car_limit
+    range: !input car_range
+    power: !input car_power
+    charging: !input car_charging
+    plugged: !input car_plugged
+    wish: !input charge_wish
+  car_state: !input car_state
+  chargers:
+    - entity: !input charger_1
+      name: !input charger_1_name
+      spots: !input charger_1_spots
+    - entity: !input charger_2
+      name: !input charger_2_name
+      spots: !input charger_2_spots
   grid_invert: !input grid_power_invert
   battery_invert: !input battery_power_invert
   knob_id: !input knob_id
@@ -312,7 +441,13 @@ action:
                 data: { value: "{{ v }}" }
       - stop: Done
 
-  - if: "{{ verb not in ['sync', 'energy'] and trigger.id not in ['state', 'resync', 'start', 'catchup'] }}"
+  # ---- the knob's bell: "wish 1" or "wish 0"; the answer is the car's lines ----
+  - if: "{{ verb == 'wish' and words | count >= 2 and car_in.wish }}"
+    then:
+      - action: "homeassistant.turn_{{ 'on' if words[1] == '1' else 'off' }}"
+        target: { entity_id: "{{ car_in.wish }}" }
+
+  - if: "{{ verb not in ['sync', 'energy', 'car', 'wish'] and trigger.id not in ['state', 'resync', 'start', 'catchup'] }}"
     then:
       - stop: Nothing to send
 
@@ -448,6 +583,38 @@ action:
                     {%- set v = v | round(0) | int -%}
                   {%- endif -%}
                   {%- set ns.out = ns.out + ['E ' ~ key ~ ' ' ~ v] -%}
+                {%- endfor -%}
+              {%- endif -%}
+              {#- the car and the chargers: on sync, and when the knob asks ("car", "wish") -#}
+              {%- set has_chargers = chargers | selectattr('entity') | list | count > 0 -%}
+              {%- if (car_in.battery or car_in.wish or has_chargers) and (full or verb in ['car', 'wish']) -%}
+                {%- for key, e in car_in.items() if e -%}
+                  {%- set st = states(e) -%}
+                  {%- set u = state_attr(e, 'unit_of_measurement') or '' -%}
+                  {%- if st in ['unavailable', 'unknown', 'none', ''] -%}
+                    {%- set v = '-' -%}
+                  {%- elif key in ['charging', 'plugged', 'wish'] -%}
+                    {%- set v = 1 if st | lower in ['on', 'true', 'charging', 'starting', 'yes'] else 0 -%}
+                  {%- elif states(e) | float(none) is none -%}
+                    {%- set v = '-' -%}
+                  {%- elif key == 'range' -%}
+                    {%- set v = (st | float * (1.609344 if u == 'mi' else 1)) | round(1) -%}
+                  {%- elif key == 'power' -%}
+                    {%- set v = (st | float / (1000 if u == 'W' else 1)) | round(1) -%}
+                  {%- else -%}
+                    {%- set v = st | float | round(0) | int -%}
+                  {%- endif -%}
+                  {%- set ns.out = ns.out + ['K ' ~ key ~ ' ' ~ v] -%}
+                {%- endfor -%}
+                {%- if car_state -%}
+                  {%- set st = states(car_state) | lower | replace(' ', '_') -%}
+                  {%- set ns.out = ns.out + ['T ' ~ (st[:12] if st not in ['unavailable', 'unknown'] else '-')] -%}
+                {%- endif -%}
+                {%- for c in chargers if c.entity -%}
+                  {%- set n = states(c.entity) | float(-1) -%}
+                  {%- set name = (c.name | trim or state_attr(c.entity, 'friendly_name') or c.entity)[:24] | trim -%}
+                  {%- set ns.out = ns.out + ['J ' ~ loop.index0 ~ ' ' ~ ((n | round(0) | int) if n >= 0 else '-')
+                                             ~ ' ' ~ (c.spots | int(2)) ~ ' ' ~ name] -%}
                 {%- endfor -%}
               {%- endif -%}
               {{ ns.out }}

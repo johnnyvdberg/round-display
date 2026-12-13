@@ -1,5 +1,5 @@
 /*
- * app_int.h — what app.c (home, dial, energy, menu, link) and group.c (the curtains and lights
+ * app_int.h — what app.c (home, dial, energy, car, menu, link) and group.c (the curtains and lights
  * screens) share. App task only, like everything in app.h but the app_on_* callbacks.
  */
 #pragma once
@@ -26,6 +26,7 @@
 #define APP_MENU_COVERS (-4)
 #define APP_MENU_LIGHTS (-5)
 #define APP_MENU_RADAR  (-8)
+#define APP_MENU_CAR    (-9)
 
 /* app.c */
 extern int app_room;                 /* room on the home screen */

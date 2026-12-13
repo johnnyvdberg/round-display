@@ -127,6 +127,7 @@ static void welcome_done(void) {}
 static const ui_cb_t s_ui_cb = {
     .on_tap = app_on_tap,
     .on_ring = app_on_ring,
+    .on_wish = app_on_wish,
     .on_menu = app_on_menu,
     .on_menu_hover = app_on_menu_hover,
     .on_menu_pick = app_on_menu_pick,
@@ -332,6 +333,33 @@ static void ha_energy(void)
     lv_snprintf(m, sizeof m, "E gas_avg %d", GAS_AVG);     ha_send(m);
 }
 
+/* The car charges slowly at home; the chargers' spots come and go; the bell is the charge wish. */
+static int s_car_batt = 520, s_car_wish, s_chg_free[2] = { 1, 0 };
+static uint32_t s_car_sim_ms;
+
+static void ha_car(void)
+{
+    char m[48];
+    lv_snprintf(m, sizeof m, "K battery %d", s_car_batt / 10); ha_send(m);
+    ha_send("K limit 80");
+    lv_snprintf(m, sizeof m, "K range %d", s_car_batt * 49 / 100); ha_send(m);
+    ha_send(s_car_batt < 800 ? "K power 11" : "K power 0");
+    ha_send(s_car_batt < 800 ? "K charging 1" : "K charging 0");
+    ha_send("K plugged 1");
+    lv_snprintf(m, sizeof m, "K wish %d", s_car_wish); ha_send(m);
+    ha_send(s_car_batt < 800 ? "T charging" : "T online");
+    lv_snprintf(m, sizeof m, "J 0 %d 2 Abtstraat", s_chg_free[0]); ha_send(m);
+    lv_snprintf(m, sizeof m, "J 1 %d 2 Jan v. Abbenbroek", s_chg_free[1]); ha_send(m);
+}
+
+static void car_sim(void)
+{
+    if (s_now - s_car_sim_ms < 7000) return;
+    s_car_sim_ms = s_now;
+    if (s_car_batt < 800) s_car_batt += 3;
+    s_chg_free[(s_now / 7000) % 2] = (int)((s_now / 3000) % 3);
+}
+
 static void energy_sim(void)
 {
     if (s_now - s_en_ms < 5000) return;
@@ -358,6 +386,11 @@ static void ha_handle(const char *cmd)
 {
     if (lv_strcmp(cmd, "energy") == 0) {           /* the knob asks; nothing is pushed */
         ha_energy();
+    } else if (lv_strcmp(cmd, "car") == 0) {
+        ha_car();
+    } else if (lv_strncmp(cmd, "wish ", 5) == 0) {
+        s_car_wish = cmd[5] == '1';
+        ha_car();
     } else if (lv_strncmp(cmd, "sync", 4) == 0) {
         char m[LINK_LINE_MAX], a[16], b[16], c[16];
         for (int i = 0; i < HA_N; i++) { s_sent_val[i] = s_sent_cur[i] = -99999; s_sent_word[i] = NULL; }
@@ -381,6 +414,7 @@ static void ha_handle(const char *cmd)
             ha_state(i);
         }
         ha_energy();
+        ha_car();
     } else if (lv_strncmp(cmd, "set ", 4) == 0) {
         /* "set <slot> <value>" or "set <slot>,<slot>,... <value>" */
         int slots[HA_N], n = 0;
@@ -586,6 +620,7 @@ EXPORT(frame) uint32_t frame(uint32_t now_ms)
     net_sim();
     ha_sim();
     energy_sim();
+    car_sim();
     s_tick_ms += dt;
     app_tick();
     lv_timer_handler();

@@ -107,6 +107,15 @@ def reset():
                                                            "group_name": "Living room"})
     put("sensor.grid", "640", {"unit_of_measurement": "W"})
     put("sensor.gas", "2.43", {"unit_of_measurement": "m³"})
+    put("sensor.car_battery", "64", {"unit_of_measurement": "%"})
+    put("sensor.car_range", "194", {"unit_of_measurement": "mi"})
+    put("sensor.car_power", "11000", {"unit_of_measurement": "W"})
+    put("sensor.car_charging_state", "Charging", {})
+    put("binary_sensor.car_plugged_in", "on", {})
+    put("sensor.car_state", "charging", {})
+    put("input_boolean.laadwens", "off", {})
+    put("sensor.laadpaal_abtstraat_vrij", "2", {"friendly_name": "Laadpaal Abtstraat vrij"})
+    put("sensor.laadpaal_jan_vrij", "unavailable", {})
     put("zone.home", "0", {"friendly_name": "Home", "latitude": 51.849176, "longitude": 4.243591})
     for e in ["light.living_room_ceiling", "light.living_room_floor", "cover.window_left", "climate.thermostat"]:
         AREA[e] = "Living Room"
@@ -116,7 +125,11 @@ TARGETS = ["light.living_room_ceiling", "light.living_room_floor", "cover.window
            "scene.living_room_relax"]
 ENERGY = {"grid": "sensor.grid", "solar": "", "battery": "", "home": "", "day_in": "", "day_out": "",
           "day_solar": "", "day_home": "", "gas_day": "sensor.gas", "gas_avg": "", "gas_rate": ""}
-BASE = dict(targets=TARGETS, energy_in=ENERGY, grid_invert=False, battery_invert=False,
+CAR = {"battery": "sensor.car_battery", "limit": "", "range": "sensor.car_range", "power": "sensor.car_power",
+       "charging": "sensor.car_charging_state", "plugged": "binary_sensor.car_plugged_in", "wish": "input_boolean.laadwens"}
+CHARGERS = [{"entity": "sensor.laadpaal_abtstraat_vrij", "name": "Abtstraat", "spots": 2},
+            {"entity": "sensor.laadpaal_jan_vrij", "name": "", "spots": 2}]
+BASE = dict(targets=TARGETS, energy_in=ENERGY, car_in=CAR, car_state="sensor.car_state", chargers=CHARGERS, grid_invert=False, battery_invert=False,
             presets=[{"name": "Open", "position": 100}, {"name": "Default", "position": {"default": 60}}])
 
 
@@ -234,6 +247,31 @@ def test_energy_and_set():
         check(es == entities and d == domain, f'"{payload}" -> {d} {es}')
 
 
+CAR_LINES = ["K battery 64", "K range 312.2", "K power 11.0", "K charging 1", "K plugged 1", "K wish 0",
+             "T charging", "J 0 2 2 Abtstraat", "J 1 - 2 sensor.laadpaal_jan_vrij"]
+
+
+def test_car():
+    reset()
+    lines = lines_of(run({"id": "command", "event": {"data": {"payload": "car"}}}))
+    check(lines == CAR_LINES, f"car: the K, T and J lines only ({lines})")
+    check(all(x in lines_of(run({"id": "command", "event": {"data": {"payload": "sync"}}})) for x in CAR_LINES),
+          "a sync sends the car too")
+    put("input_boolean.laadwens", "on", {})     # the bell's "wish 1" turned it on
+    lines = lines_of(run({"id": "command", "event": {"data": {"payload": "wish 1"}}}))
+    check("K wish 1" in lines, "wish: answered with the car's lines")
+    wish = next(a for a in ACTS if "if" in a and "'wish'" in a["if"] and "then" in a and "action" in a["then"][0])
+    act = wish["then"][0]
+    check(render(act["action"], dict(BASE, words=["wish", "1"])) == "homeassistant.turn_on"
+          and render(act["action"], dict(BASE, words=["wish", "0"])) == "homeassistant.turn_off", "wish switches it")
+    ctx = dict(BASE, car_in=dict(CAR, battery="", wish=""), chargers=[dict(c, entity="") for c in CHARGERS])
+    saved = dict(BASE)
+    BASE.update(ctx)
+    check(run({"id": "command", "event": {"data": {"payload": "car"}}}) == [], "no car configured: nothing sent")
+    BASE.clear()
+    BASE.update(saved)
+
+
 def test_catchup():
     reset()
     CLOCK[0] = T0 + datetime.timedelta(minutes=10)
@@ -253,7 +291,7 @@ def test_mode():
 
 
 if __name__ == "__main__":
-    for t in [test_sync, test_resync_trigger, test_late_pass, test_state_changes, test_energy_and_set, test_catchup, test_mode]:
+    for t in [test_sync, test_resync_trigger, test_late_pass, test_state_changes, test_energy_and_set, test_car, test_catchup, test_mode]:
         t()
     print(f"{len(FAILED)} failed")
     sys.exit(1 if FAILED else 0)

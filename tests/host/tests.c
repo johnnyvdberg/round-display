@@ -580,6 +580,106 @@ static void test_haptics(void)
     CHECK(felt() == PLAT_LIMIT_AGAIN);
 }
 
+/* -------------------------------------------------------------------- car ---- */
+static const char *const CAR =
+    "V 2\nL 1\nD 0 0 100 1 % Hall Lamp\nR 0 light Hall\nS 0 0\nX 0 off\n"
+    "K battery 64\nK limit 80\nK range 312.4\nK power 11\nK charging 1\nK plugged 1\nK wish 0\nT charging\n"
+    "J 0 3 2 Abtstraat\nJ 1 0 2 Jan v. Abbenbroek\n";
+
+static void test_car_lines(void)
+{
+    int v;
+    apply("L 1");
+    CHECK(!targets_has_car());
+    apply("K battery 64");
+    CHECK(targets_has_car() && targets_car(CAR_BATTERY, &v) && v == 640);
+    apply("K battery -");                    /* unknown */
+    CHECK(!targets_car(CAR_BATTERY, &v));
+    apply("T asleep");
+    CHECK_STR(targets_car_state(), "asleep");
+    apply("J 0 3 2 Abtstraat");               /* the feed can say more than there are */
+    const charger_t *c = targets_charger(0);
+    CHECK(c && c->free == 2 && c->total == 2);
+    CHECK_STR(c->name, "Abtstraat");
+    apply("J 1 - 2 Other");
+    CHECK(targets_charger(1)->free == -1);
+    CHECK(targets_charger(2) == NULL);
+    apply("L 1");                            /* a new list: the car comes again with it */
+    CHECK(!targets_has_car() && !targets_charger(0));
+}
+
+static void test_car_screens(void)
+{
+    connect(CAR);
+    fake_finger = true;
+    app_on_menu();
+    tick(10);
+    /* Lamp, Car, Radar */
+    CHECK(fake_menu_count == 3);
+    CHECK(fake_menu[1].id == APP_MENU_CAR && fake_menu[1].icon == UI_ICON_CAR);
+    CHECK_STR(fake_menu[1].value, "64");
+    CHECK_STR(fake_menu[1].state, "charging");
+    fake_finger = false;
+    fake_clear_sent();
+    app_on_menu_pick(APP_MENU_CAR);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_CAR && fake_car_page == UI_CAR_CAR);
+    CHECK_STR(fake_sent(), "car");           /* fresh values for the screen */
+    CHECK(fake_car.battery == 64 && fake_car.limit == 80 && fake_car.range == 312);
+    CHECK_STR(fake_car.line, "Charging \xC2\xB7 11 kW");
+    CHECK(fake_car.chargers == 2 && fake_car.charger[0].free == 2 && fake_car.charger[1].free == 0);
+    CHECK_STR(fake_car.name, "Abtstraat");
+
+    /* turning: the chargers, and round again */
+    app_knob(1, 200);
+    tick(10);
+    CHECK(fake_car_page == UI_CAR_CHARGERS && felt() == PLAT_NAV);
+    app_knob(1, 200);
+    tick(10);
+    CHECK(fake_car_page == UI_CAR_CAR);
+    app_knob(1, 200);
+    tick(10);
+
+    /* the bell: shown at once, sent, and Home Assistant's answer is followed */
+    fake_clear_sent();
+    app_on_wish();
+    tick(10);
+    CHECK(fake_car.has_wish && fake_car.wish);
+    tick(200);                               /* paced behind the "car" before it */
+    CHECK_STR(fake_sent(), "wish 1");
+    fake_ha("K wish 0\n");                   /* an automation turned it off again */
+    tick(10);
+    CHECK(!fake_car.wish);
+
+    /* while the page is up the knob asks every 10 s; elsewhere it doesn't */
+    fake_clear_sent();
+    tick(10000);
+    tick(200);
+    CHECK_STR(fake_sent(), "car");
+    app_on_tap();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
+    fake_clear_sent();
+    tick(10000);
+    tick(10000);
+    CHECK(fake_sent() == NULL);
+
+    /* chargers only, no car: one page, and the menu item says so */
+    connect("V 2\nL 1\nD 0 0 100 1 % Hall Lamp\nR 0 light Hall\nS 0 0\nX 0 off\nJ 0 1 2 Abtstraat\n");
+    fake_finger = true;
+    app_on_menu();
+    tick(10);
+    CHECK_STR(fake_menu[1].label, "Chargers");
+    CHECK_STR(fake_menu[1].value, "1");
+    fake_finger = false;
+    app_on_menu_pick(APP_MENU_CAR);
+    tick(10);
+    CHECK(fake_car_page == UI_CAR_CHARGERS && !fake_car.has_wish);
+    app_on_wish();                           /* no wish configured: the tap does nothing */
+    tick(10);
+    CHECK(!fake_car.has_wish);
+}
+
 int main(void)
 {
     struct { const char *name; void (*fn)(void); } tests[] = {
@@ -603,6 +703,8 @@ int main(void)
         { "repeat per slot", test_repeat_overlap },
         { "menu closed on a new list", test_menu_closed_on_new_list },
         { "haptics", test_haptics },
+        { "car lines", test_car_lines },
+        { "car screens", test_car_screens },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
         int before = s_failed;

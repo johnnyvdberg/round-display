@@ -362,6 +362,7 @@ static const char *cmd_open(int argc, char **argv)
         app_on_menu();
     }
     else if (!strcmp(what, "energy")) app_on_menu_pick(APP_MENU_ENERGY);
+    else if (!strcmp(what, "car")) app_on_menu_pick(APP_MENU_CAR);
     else if (!strcmp(what, "covers")) app_on_menu_pick(APP_MENU_COVERS);
     else if (!strcmp(what, "lights")) app_on_menu_pick(APP_MENU_LIGHTS);
     else if (!strcmp(what, "device")) app_on_menu_pick(arg_int(argc, argv, 2, 0));
@@ -378,7 +379,7 @@ static const char *cmd_open(int argc, char **argv)
         else ui_open_network(false);
         display_unlock();
     } else {
-        return "open <home|menu|energy|covers|lights|device N|settings|debug|display|wifi|radar>";
+        return "open <home|menu|energy|car|covers|lights|device N|settings|debug|display|wifi|radar>";
     }
     vTaskDelay(pdMS_TO_TICKS(150));                 /* the app task has drawn it */
     printf("screen %s\n", view_name());
@@ -838,7 +839,7 @@ static const cmd_t CMDS[] = {
     { "touchlog", "<on|off>",          "log every touch reading and menu hover change",     cmd_touchlog },
     { "wake",   "",                    "screen on, as a knob turn would",                   cmd_wake },
     { "sleep",  "",                    "screen off now",                                    cmd_sleep },
-    { "open",   "<screen>",            "home, menu, energy, covers, lights, device N, settings, debug, display, wifi, radar", cmd_open },
+    { "open",   "<screen>",            "home, menu, energy, car, covers, lights, device N, settings, debug, display, wifi, radar", cmd_open },
     { "wifi",   "<status|setup|on|off|tcp|selftest>", "Wi-Fi: state, start (setup = access point), stop, TCP sockets, setup page check", cmd_wifi },
     { "ota",    "[status|check|install]", "firmware slots and versions; restart into update mode (install: without asking)", ota_console },
     { "haptic", "[effect]",            "play a DRV2605 effect (1 = strong click)",          cmd_haptic },

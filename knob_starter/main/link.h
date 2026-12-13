@@ -4,15 +4,15 @@
  * The knob is a BLE peripheral with one service. The proxy (homeassistant/knob_proxy.yaml)
  * connects to it with ble_client and relays both ways:
  *
- *   command characteristic (notify)  knob -> HA   "sync", "energy", "set <slot> <value>",
- *                                                 "set <slot>,<slot>,... <value>"
+ *   command characteristic (notify)  knob -> HA   "sync", "energy", "car", "wish <0|1>",
+ *                                                 "set <slot> <value>", "set <slot>,<slot>,... <value>"
  *   state characteristic (write)     HA -> knob   "L ...", "D ...", "S ..." (targets.h), one or
  *                                                 more lines per write, '\n' between them
  *
  * Few, full writes: each one costs a connection event (30-50 ms awake, up to a second
  * asleep), so Home Assistant packs lines up to LINK_WRITE_MAX bytes, sends only the lines a
  * state change altered, and sends the house's energy only when asked ("energy": on waking,
- * and every 10 s while an energy page is up). "set" with several slots puts devices at one
+ * and every 10 s while an energy page is up; the car likewise, "car"). "set" with several slots puts devices at one
  * value with one message (one service call in Home Assistant): a room's lights, dimmed.
  *
  * Service   a988a8ea-ea25-4f5c-a89e-c591c9246a80

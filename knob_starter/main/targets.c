@@ -18,6 +18,21 @@ static const char *const ENERGY_KEY[EN_COUNT] = {
     "gas_day", "gas_rate", "gas_avg",
 };
 
+static int s_car[CAR_COUNT];
+static uint16_t s_car_has;            /* bit per car_key_t */
+static char s_car_state[CAR_STATE_MAX + 1];
+static charger_t s_chargers[CHARGERS_MAX];
+static const char *const CAR_KEY[CAR_COUNT] = {
+    "battery", "limit", "range", "power", "charging", "plugged", "wish",
+};
+
+static void car_forget(void)
+{
+    s_car_has = 0;
+    s_car_state[0] = 0;
+    memset(s_chargers, 0, sizeof s_chargers);
+}
+
 static void set_default(target_t *t, const char *name)
 {
     memset(t, 0, sizeof *t);
@@ -111,6 +126,12 @@ void targets_demo(void)
     s_energy_has = (1u << EN_GRID) | (1u << EN_SOLAR) | (1u << EN_BATTERY)
                  | (1u << EN_DAY_IN) | (1u << EN_DAY_OUT) | (1u << EN_DAY_SOLAR)
                  | (1u << EN_GAS_DAY) | (1u << EN_GAS_RATE) | (1u << EN_GAS_AVG);
+    static const int car[CAR_COUNT] = { 640, 800, 3120, 110, 10, 10, 0 };
+    memcpy(s_car, car, sizeof s_car);
+    s_car_has = (1u << CAR_COUNT) - 1;
+    strcpy(s_car_state, "charging");
+    s_chargers[0] = (charger_t){ true, 2, 2, "Charger 1" };
+    s_chargers[1] = (charger_t){ true, 0, 2, "Charger 2" };
     target_t *h = &s_t[5];
     strcpy(h->unit, "°");
     h->min = 70; h->max = 300; h->step = 5;
@@ -161,6 +182,29 @@ bool targets_energy(energy_key_t k, int *tenths)
 }
 
 bool targets_has_energy(void) { return s_energy_has & ((1u << EN_GRID) | (1u << EN_GAS_DAY)); }
+
+bool targets_car(car_key_t k, int *tenths)
+{
+    if (k >= CAR_COUNT || !(s_car_has & (1u << k))) return false;
+    *tenths = s_car[k];
+    return true;
+}
+
+void targets_car_set(car_key_t k, int tenths)
+{
+    if (k >= CAR_COUNT) return;
+    s_car[k] = tenths;
+    s_car_has |= (uint16_t)(1u << k);
+}
+
+const char *targets_car_state(void) { return s_car_state; }
+
+const charger_t *targets_charger(int k)
+{
+    return k >= 0 && k < CHARGERS_MAX && s_chargers[k].known ? &s_chargers[k] : NULL;
+}
+
+bool targets_has_car(void) { return (s_car_has & (1u << CAR_BATTERY)) || s_chargers[0].known || s_chargers[1].known; }
 
 bool targets_from_ha(void) { return s_from_ha; }
 int targets_count(void) { return s_count; }
@@ -303,6 +347,7 @@ tgt_change_t targets_apply(const char *line, int *slot)
         s_from_ha = true;
         s_preset_count = 0;
         s_energy_has = 0;
+        car_forget();
         if (n == 0) targets_demo();            /* nothing picked in Home Assistant yet */
         else rooms_rebuild();
         return TGT_LIST;
@@ -403,6 +448,40 @@ tgt_change_t targets_apply(const char *line, int *slot)
             return TGT_ENERGY;
         }
         return TGT_NONE;
+    }
+    case 'K': {
+        char key[12];
+        int v;
+        word(&p, key, sizeof key);
+        for (int k = 0; k < CAR_COUNT; k++) {
+            if (strcmp(key, CAR_KEY[k])) continue;
+            if (parse_tenths(&p, &v)) { s_car[k] = v; s_car_has |= (uint16_t)(1u << k); }
+            else s_car_has &= (uint16_t)~(1u << k);
+            return TGT_CAR;
+        }
+        return TGT_NONE;
+    }
+    case 'T': {
+        char st[CAR_STATE_MAX * 2];
+        word(&p, st, sizeof st);
+        copy_utf8(s_car_state, strcmp(st, "-") ? st : "", sizeof s_car_state);
+        return TGT_CAR;
+    }
+    case 'J': {
+        int k, fr = 0, tot;
+        if (!parse_int(&p, &k) || k < 0 || k >= CHARGERS_MAX) return TGT_NONE;
+        charger_t *c = &s_chargers[k];
+        skip_ws(&p);
+        bool unknown = *p == '-' && (p[1] == ' ' || !p[1]);
+        if (unknown) p++;
+        else if (!parse_int(&p, &fr)) return TGT_NONE;
+        if (!parse_int(&p, &tot) || tot < 1) tot = 2;
+        skip_ws(&p);
+        c->known = true;
+        c->total = tot > CHARGER_SPOTS ? CHARGER_SPOTS : tot;
+        c->free = unknown ? -1 : fr < 0 ? 0 : fr > c->total ? c->total : fr;   /* the feed can say more than total */
+        copy_utf8(c->name, *p ? p : "", sizeof c->name);
+        return TGT_CAR;
     }
     default:
         return TGT_NONE;

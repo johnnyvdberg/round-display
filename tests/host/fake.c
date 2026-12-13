@@ -106,6 +106,10 @@ void ui_covers_presets(const char *const *names, int count, int current) { LOCKE
 void ui_covers_fill(bool from_left) { LOCKED(); (void)from_left; }
 void ui_show_energy(int page) { LOCKED(); (void)page; fake_view = UI_VIEW_ENERGY; }
 void ui_set_energy(const ui_energy_t *e) { LOCKED(); (void)e; }
+ui_car_t fake_car;
+int fake_car_page = -1;
+void ui_show_car(int page) { LOCKED(); fake_car_page = page; fake_view = UI_VIEW_CAR; }
+void ui_set_car(const ui_car_t *c) { LOCKED(); fake_car = *c; }
 void ui_format_power(int w, char *num, size_t n, const char **unit) { snprintf(num, n, "%d", w); *unit = "W"; }
 void ui_set_link(ui_link_t state) { LOCKED(); (void)state; }
 void ui_set_status(const char *text) { LOCKED(); snprintf(fake_status, sizeof fake_status, "%s", text); }
