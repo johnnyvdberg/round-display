@@ -1,7 +1,10 @@
 # Radar
 
-The Radar menu item restarts the knob into the radar, an app of its own; **Exit** (in its layer
-menu) restarts it back. While it runs, the knob runs nothing else: no Bluetooth link to Home
+The Radar cover on home (or the menu item) restarts the knob into the radar, an app of its own;
+**Exit** (in its layer menu) restarts it back, onto the Radar cover. It opens on the cover's
+picture and shows the scope as soon as the map is in, *Waiting for traffic* until the first
+answer; the Wi-Fi, Map and Traffic rows come up only when one of them fails before then (after
+it, trouble shows in the status line). While it runs, the knob runs nothing else: no Bluetooth link to Home
 Assistant (the radar doesn't use it), no Home Assistant screens. Its map, aircraft and screens are
 allocated in PSRAM when it opens and are gone when it exits; it fetches nothing in the background,
 and nothing at all while the screen is off. A crash in the radar boots back into normal mode.
@@ -91,6 +94,10 @@ page can't read the feed directly) or airplanes.live (with an API key).
   moved a whole pixel or turned to the next of 36 pre-rotated symbols, so a frame redraws a few
   small areas, not the scope. See [performance.md](performance.md#the-radar) for what keeps that true in busy traffic.
 
+**The cover** (`main/images/radar_cover.c`, the Radar cover's still and the radar's first
+picture) is baked from the map's own water by `tools/make_radar_cover.py`, home at 47.6 NM to the
+edge, out to the Dutch coast: run it after `make_radar_map.py`.
+
 **The map** (`main/radar/radar_map.bin`, ~1.5 MB in flash) is made by `tools/make_radar_map.py`
 for home, Abbenbroek by default, and the airports in `--centres` (the list above): airports and
 runways from OurAirports (public domain), large and medium ones within 175 NM of any centre and
@@ -111,5 +118,5 @@ the water with it, and far away there is none.
 
 Map data © [OpenMapTiles](https://openmaptiles.org/) ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), served by
-OpenFreeMap, shown on the radar's loading screen; airports from
+OpenFreeMap, shown on the Radar cover, while the radar opens and on its status rows; airports from
 [OurAirports](https://ourairports.com/data/).

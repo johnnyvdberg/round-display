@@ -146,6 +146,7 @@ static const ui_cb_t s_ui_cb = {
     .on_tap = app_on_tap,
     .on_ring = app_on_ring,
     .on_wish = app_on_wish,
+    .on_swipe = app_on_swipe,
     .on_menu = app_on_menu,
     .on_menu_hover = app_on_menu_hover,
     .on_menu_pick = app_on_menu_pick,
@@ -276,7 +277,10 @@ static void app_task(void *arg)
     QueueHandle_t q = knob_queue();
     int64_t last_knob_us = esp_timer_get_time();
     int64_t ignore_turns_until_us = 0;
-    if (!S_MODE_OTHER) app_init();
+    if (!S_MODE_OTHER) {
+        app_init();
+        if (radar_came_back()) app_home_radar();   /* the radar's Exit: back on its cover */
+    }
     for (;;) {
         knob_event_t ev;
         /* Awake: 10 ms while something moves on screen or waits to be sent, so it is smooth;

@@ -1,6 +1,8 @@
 /*
- * app.h — what the knob does. Home is a summary of one room: turn to go through the rooms,
- * tap to open the room's device. On a device: turn to set it, tap to go home. A long press
+ * app.h — what the knob does. Home is a row of covers, one per category (the room's lights,
+ * climate, curtains and other devices, then Energy, the car, the radar, the settings): turn to
+ * go through them, tap to open one, swipe sideways for the next room. Inside: turn to set it
+ * or to page, tap to come back to its cover. A long press
  * on either opens the radial menu (the room's devices and Settings) under the finger.
  * Values go to and from Home Assistant (link.h, targets.h). Shared by the firmware (main.c)
  * and the web preview (preview/port.c), which provide the plat_* functions.
@@ -20,10 +22,12 @@ bool app_busy(void);                          /* something is moving: poll faste
 bool app_sending(void);                       /* something waits to go to Home Assistant */
 void app_wake(void);                          /* the screen woke up: the screen it showed, redrawn */
 void app_sleep(void);                         /* the screen went off: Home Assistant may hold its news */
+void app_home_radar(void);                    /* back from the radar: home on the Radar cover */
 
 void app_on_tap(void);
 void app_on_ring(int k);
 void app_on_wish(void);                       /* the chargers page's bell: the charge wish */
+void app_on_swipe(int dir);                   /* home: +1 the next room, -1 the one before */
 void app_on_menu(void);
 void app_on_menu_hover(int id);
 void app_on_menu_pick(int id);

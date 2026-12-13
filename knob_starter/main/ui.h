@@ -1,4 +1,4 @@
-/* ui.h — the knob's screens: the room summary (home), the value dial for one device, the
+/* ui.h — the knob's screens: the covers (home), the value dial for one device, the
  * radial menu (a long press anywhere on either, slide to an item, lift), and the settings,
  * Wi-Fi setup (QR code) and USB drive screens. Call ui_* only while holding display_lock().
  *
@@ -27,7 +27,8 @@ typedef struct {
 } ui_menu_item_t;
 
 typedef struct {
-    void (*on_tap)(void);             /* tap on home: open a device; on the dial: home */
+    void (*on_tap)(void);             /* tap on home: open the cover's category; elsewhere: home */
+    void (*on_swipe)(int dir);        /* a swipe sideways: +1 to the left (the next room), -1 right */
     void (*on_ring)(int k);           /* curtains: tap on ring k */
     void (*on_wish)(void);            /* chargers: tap on the bell (the charge wish) */
     void (*on_menu)(void);            /* long press: the app answers with ui_menu_show(),
@@ -47,18 +48,32 @@ typedef struct {
 void ui_create(const ui_cb_t *cb);
 
 /* ------------------------------------------------------------- home ----
- * One big number (a room temperature, or how many devices are on; the room is not named) and up to
- * UI_ROWS lines "Lights   2 of 3 on". */
-#define UI_ROWS 3
+ * Covers, one per category, the knob turning through them (app.c): the room's lights, its
+ * thermostat, its curtains, each of its other devices, then Energy, the car, the radar and the
+ * settings. A cover is the category's first glance: a caps title ("LIVING ROOM · LIGHTS"), one
+ * big number, a line under it, and the dial's ring of stripes; the dots in the ring's gap say
+ * which cover of how many. The radar's cover is a still of the scope (images/radar_cover.c),
+ * the settings' the knob itself (battery, firmware, debugging), neither with a ring. */
+typedef enum { UI_COVER_RING, UI_COVER_RADAR, UI_COVER_KNOB } ui_cover_look_t;
+typedef enum { UI_LINE_MUTED, UI_LINE_ACCENT, UI_LINE_LIMIT } ui_line_color_t;
+#define UI_COVER_DOTS 12            /* past this many covers the dots stop at the last */
 typedef struct {
-    char value[12], unit[12];
-    char sub[40];                     /* accent line under the number: "heating to 22°" */
-    int  rows;
-    struct { char key[20]; char val[40]; } row[UI_ROWS];
-} ui_room_t;
+    uint8_t look;                     /* ui_cover_look_t */
+    char title[40];                   /* shown in caps */
+    char value[12], unit[12];         /* the big number: "60" "%", "Off", "21.5" "°" */
+    char line[40];                    /* under it: "3 of 4 on", "heating to 22°" */
+    uint8_t line_color;               /* ui_line_color_t */
+    char sub[40];                     /* a second, muted line: "Firmware v1.4.0" */
+    /* UI_COVER_RING: stripes lit to on (0-1000), dim to dim (>= on), the rest grey; mark: one
+     * white stripe (0-1000, -1 none); limit: the lit stripes coral, not teal */
+    int16_t on, dim, mark;
+    bool limit;
+    uint8_t dots, dot;                /* how many covers, and which this is */
+} ui_cover_t;
 
 void ui_show_home(void);
-void ui_set_room(const ui_room_t *r);   /* also while hidden: it shows when switched to */
+void ui_set_cover(const ui_cover_t *c);   /* also while hidden: it shows when switched to. The
+                                             knob's cover fills in the battery and debugging itself */
 
 /* What has the user's attention: the knob and a tap act on HOME or DIAL only. */
 typedef enum { UI_VIEW_HOME, UI_VIEW_DIAL, UI_VIEW_COVERS, UI_VIEW_ENERGY, UI_VIEW_CAR, UI_VIEW_MENU, UI_VIEW_OTHER } ui_view_t;

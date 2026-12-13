@@ -132,6 +132,7 @@ static const ui_cb_t s_ui_cb = {
     .on_tap = app_on_tap,
     .on_ring = app_on_ring,
     .on_wish = app_on_wish,
+    .on_swipe = app_on_swipe,
     .on_menu = app_on_menu,
     .on_menu_hover = app_on_menu_hover,
     .on_menu_pick = app_on_menu_pick,
@@ -574,6 +575,7 @@ EXPORT(init) void init(uint32_t now_ms)
 static uint8_t *s_map;
 
 EXPORT(restart_wanted) int restart_wanted(void) { return s_restart; }
+EXPORT(radar_back) void radar_back(void) { app_home_radar(); }   /* after the radar's Exit */
 EXPORT(map_buffer) uint8_t *map_buffer(uint32_t size) { return s_map = malloc(size); }
 EXPORT(init_radar) int init_radar(uint32_t now_ms, uint32_t map_size, int simulated)
 {

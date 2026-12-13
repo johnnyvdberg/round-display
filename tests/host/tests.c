@@ -576,10 +576,10 @@ static void test_haptics(void)
     app_knob(1, 200);                        /* 30.0, the top: the end-stop's, not a landmark */
     CHECK(felt() == PLAT_TICK);
 
-    /* one room only: nothing to turn through, a soft bump and no end-stop */
+    /* home: the covers, round and round, no end-stop */
     fake_view = UI_VIEW_HOME;
     app_knob(1, 200);
-    CHECK(felt() == PLAT_LIMIT_AGAIN);
+    CHECK(felt() == PLAT_NAV);
 }
 
 /* -------------------------------------------------------------------- car ---- */
@@ -658,9 +658,20 @@ static void test_car_screens(void)
     tick(10000);
     tick(200);
     CHECK_STR(fake_sent(), "car");
-    app_on_tap();
+    app_on_tap();                            /* back on the Car cover: it keeps asking */
     tick(10);
     CHECK(fake_view == UI_VIEW_HOME);
+    CHECK_STR(fake_cover.title, "Car");
+    CHECK_STR(fake_cover.value, "64");
+    CHECK_STR(fake_cover.line, "Charging \xC2\xB7 11 kW");
+    CHECK(fake_cover.on == 640 && fake_cover.dim == 800);
+    fake_clear_sent();
+    tick(10000);
+    tick(200);
+    CHECK_STR(fake_sent(), "car");
+    app_knob(1, 200);                        /* the Radar cover: no more */
+    tick(10);
+    CHECK(fake_cover.look == UI_COVER_RADAR);
     fake_clear_sent();
     tick(10000);
     tick(10000);
@@ -726,6 +737,129 @@ static void test_car_more(void)
     CHECK(fake_car_page == UI_CAR_CAR);
     app_on_tap();
     tick(10);
+}
+
+/* ---------------------------------------------------------------- covers ---- */
+static void turn(int d)
+{
+    app_knob(d, 200);
+    tick(10);
+}
+
+static void test_covers(void)
+{
+    connect(LIVING);
+    /* Living: Lights, Curtains, the speaker, then Radar and Settings */
+    CHECK(fake_view == UI_VIEW_HOME);
+    CHECK(fake_cover.look == UI_COVER_RING && fake_cover.dots == 5 && fake_cover.dot == 0);
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Lights");
+    CHECK_STR(fake_cover.value, "33");
+    CHECK_STR(fake_cover.unit, "%");
+    CHECK_STR(fake_cover.line, "2 of 3 on");
+    CHECK(fake_cover.on == 330 && fake_cover.line_color == UI_LINE_ACCENT);
+    felt();
+    turn(1);
+    CHECK(felt() == PLAT_NAV && fake_cover.dot == 1);
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Curtains");
+    CHECK_STR(fake_cover.value, "Closed");
+    CHECK_STR(fake_cover.line, "all closed");
+    CHECK(fake_cover.on == 0);
+    turn(1);
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Speaker");
+    CHECK_STR(fake_cover.value, "20");
+    CHECK_STR(fake_cover.line, "paused");
+    CHECK(fake_cover.on == 200);
+    turn(1);
+    CHECK(fake_cover.look == UI_COVER_RADAR);
+    CHECK_STR(fake_cover.title, "Radar");
+    turn(1);
+    CHECK(fake_cover.look == UI_COVER_KNOB && fake_cover.dot == 4);
+    CHECK_STR(fake_cover.title, "Settings");
+    CHECK_STR(fake_cover.line, "Firmware v1.2.3");
+    turn(1);                                 /* round to the start */
+    CHECK(fake_cover.dot == 0);
+
+    /* a tap opens the cover's category; tapping back lands on its cover */
+    int radar0 = fake_radar;
+    turn(-1);
+    app_on_tap();
+    tick(10);
+    CHECK(fake_settings == 1);
+    turn(-1);
+    app_on_tap();
+    tick(10);
+    CHECK(fake_radar == radar0 + 1);
+    turn(-1);
+    app_on_tap();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL && app_sel == 6);
+    app_on_tap();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Speaker");
+    turn(-1);
+    turn(-1);
+    app_on_tap();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_COVERS);
+    app_on_tap();                            /* the middle: back */
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Lights");
+
+    /* the menu's Curtains: coming back lands on the Curtains cover */
+    app_on_menu_pick(APP_MENU_COVERS);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_COVERS);
+    app_on_tap();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Curtains");
+
+    /* a swipe: the next room, on the same kind of cover if it has one, else its first */
+    turn(-1);
+    felt();
+    app_on_swipe(1);
+    tick(10);
+    CHECK(felt() == PLAT_NAV && app_room == 1 && fake_cover.dots == 3);
+    CHECK_STR(fake_cover.title, "Kitchen \xC2\xB7 Lamp");
+    CHECK_STR(fake_cover.value, "Off");
+    app_on_swipe(1);
+    tick(10);
+    CHECK_STR(fake_cover.title, "Bedroom \xC2\xB7 Fan");
+    app_on_swipe(1);                         /* round to Living, on its device */
+    tick(10);
+    CHECK(app_room == 0);
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Speaker");
+    app_on_swipe(-1);
+    tick(10);
+    CHECK(app_room == 2);
+    app_on_menu_pick(8);                     /* not on home: a swipe changes nothing */
+    tick(10);
+    app_on_swipe(1);
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL && app_room == 2);
+
+    /* back from the radar: its cover */
+    app_on_tap();
+    tick(10);
+    app_home_radar();
+    CHECK(fake_cover.look == UI_COVER_RADAR);
+    app_on_swipe(1);                         /* off a cover of no room: the room's first */
+    tick(10);
+    CHECK(app_room == 0);
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Lights");
+
+    /* a thermostat: the room temperature, coral while heating, the target a white stripe */
+    connect("V 2\nL 1\nD 0 15 30 0.5 \xC2\xB0" "C Hall Thermostat\nR 0 climate Hall\nS 0 21\nC 0 20.5\nX 0 heating\n");
+    CHECK_STR(fake_cover.title, "Hall \xC2\xB7 Climate");
+    CHECK_STR(fake_cover.value, "20.5");
+    CHECK_STR(fake_cover.line, "heating to 21\xC2\xB0" "C");
+    CHECK(fake_cover.limit && fake_cover.line_color == UI_LINE_LIMIT);
+    CHECK(fake_cover.mark == 400 && fake_cover.on == 366);
+    app_on_tap();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL && app_sel == 0);
 }
 
 /* ---------------------------------------------------------- integration ---- */
@@ -849,6 +983,7 @@ int main(void)
         { "car lines", test_car_lines },
         { "car screens", test_car_screens },
         { "car climate, security, tyres", test_car_more },
+        { "home covers", test_covers },
         { "integration", test_integration },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {

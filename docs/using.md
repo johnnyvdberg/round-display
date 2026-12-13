@@ -3,11 +3,17 @@
 ## Screens
 
 The screens carry no gesture hints; this is the whole vocabulary.
-- **Home:** a summary of one room: its temperature if it has a thermostat (else how many devices
-  are on) and a line per kind of device. No screen shows the room's name. Waking the screen
-  comes back to the screen it showed (the menu, if open, is closed).
-  **Turn:** the next room. **Tap:** the room's last-used device.
-- **Device:** the dial. **Turn:** set it. **Tap:** back to the room.
+- **Home:** covers, one per category of the room, each a summary with the dial's ring: *Lights*
+  (the room's brightness), *Climate* (the room temperature; the target a white stripe, coral while
+  heating), *Curtains*, then each other device. After them, the house's: *Energy* and *Car* (when
+  Home Assistant sends them), *Radar* (a still of the map around home, no ring) and *Settings*
+  (no ring: the firmware version, the battery, and a coral note when anything in Debug is on).
+  The dots under the cover show where you are. Waking the screen comes back to the screen it
+  showed (the menu, if open, is closed).
+  **Turn:** the next cover, round and round. **Tap:** open it (the room's lights, the dial, the
+  Energy or Car pages, the radar, Settings); coming back lands on the same cover.
+  **Swipe** left or right: the next or previous room, on the same cover if it has one.
+- **Device:** the dial. **Turn:** set it. **Tap:** back to its cover.
 - **Curtains** (a room's covers): one ring each, nested, the first outermost; a ring is lit as far
   as its cover is open. **Turn left:** all of them to the next more open preset (Closed →
   Default → Open), **right:** the next more closed one; the presets show in the gap at the
@@ -29,7 +35,7 @@ The screens carry no gesture hints; this is the whole vocabulary.
 - **Long press** anywhere: the radial menu, the room's devices around the edge (7 at most) and
   Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.
-- **Radar** (in the menu, last before Settings): local air traffic. See [radar.md](radar.md).
+- **Radar** (its cover on home, or the menu, last before Settings): local air traffic. See [radar.md](radar.md).
 - **Settings:** Wi-Fi & setup, display (brightness and rotation: tap one, turn the knob), USB drive, haptics, update, and
   *Debug* (fps counter, full-screen stress test, touch log; all off at every start). Turn the knob to light a row (it
   scrolls to the middle) and tap it; a finger scrolls the list too.

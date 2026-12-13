@@ -20,6 +20,7 @@
 static const char *TAG = "radar";
 
 #define BOOT_RADAR   0x52414452u      /* "RADR" */
+#define BOOT_BACK    0x4241434Bu      /* "BACK": Exit, back to the knob's Radar cover */
 #define START_ZOOM   12               /* 20 NM */
 #define BATCH        1200             /* aircraft read from one answer, before the nearest are kept */
 #define ASK_MARGIN   1.15f            /* ask for a little past the edge: aircraft coming in */
@@ -36,9 +37,12 @@ static int s_nb;
 static double s_lat, s_lon;          /* home */
 static double s_clat, s_clon;        /* the centre: home, or an airport (s_map.centre) */
 
+static bool s_back;
+
 bool radar_boot_requested(void)
 {
     bool r = s_boot == BOOT_RADAR;
+    s_back = s_boot == BOOT_BACK;
     s_boot = 0;                       /* once: a crash in the radar comes back to normal */
     s_on = r;                         /* from the start: the console never takes it for the knob's screens */
     return r;
@@ -51,8 +55,13 @@ void radar_request(void)
 }
 
 bool radar_active(void) { return s_on; }
+bool radar_came_back(void) { return s_back; }
 
-static void exit_cb(void) { esp_restart(); }
+static void exit_cb(void)
+{
+    s_boot = BOOT_BACK;
+    esp_restart();
+}
 static void zoomed_cb(float range) { radar_net_area(s_clat, s_clon, range * ASK_MARGIN + 1); }
 
 static void centre_at(int k, double *lat, double *lon)

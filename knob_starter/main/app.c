@@ -62,6 +62,8 @@ static uint32_t s_stale_seq;     /* requests before this one name slots of an ol
 #define REQ_MENU  (-6)           /* a long press: build the menu */
 #define REQ_HOME  (-7)           /* the serial console: back to the room */
 #define REQ_WISH  (-10)          /* the bell: switch the charge wish */
+#define REQ_SWIPE_L (-11)        /* a swipe to the left: the next room */
+#define REQ_SWIPE_R (-12)
 #define REQ_Q     8
 
 static volatile int s_req_q[REQ_Q];
@@ -270,25 +272,6 @@ static void climate_sub(const target_t *t, int index, char *buf, size_t n)
         snprintf(buf, n, "set to %s", v);
 }
 
-/* the value column of a home row: "60%", "off", "70% open", "paused" */
-static void row_value(int slot, const target_t *t, char *buf, size_t n)
-{
-    int idx = shown_index(slot, t);
-    char v[16];
-    if (idx < 0) { snprintf(buf, n, "%s", t->state[0] ? t->state : "unavailable"); return; }
-    target_format(t, idx, true, v, sizeof v);
-    switch (t->dom) {
-    case DOM_LIGHT:
-    case DOM_FAN:     snprintf(buf, n, "%s", target_is_on(t) ? v : "off"); break;
-    case DOM_COVER:   if (target_is_on(t)) snprintf(buf, n, "%s %s", v, app_cover_word(t));
-                      else snprintf(buf, n, "%s", app_cover_word(t));
-                      break;
-    case DOM_MEDIA:   snprintf(buf, n, "%s", t->state); break;
-    case DOM_CLIMATE: climate_sub(t, idx, buf, n); break;
-    default:          snprintf(buf, n, "%s", v); break;
-    }
-}
-
 /* The line under a device's number when nothing is moving. brief: for the menu's middle,
  * without the room temperature. */
 static void state_word(const target_t *t, bool brief, char *buf, size_t n)
@@ -319,66 +302,283 @@ void app_count_text(int on, int n, int dom, char *buf, size_t size)
 }
 
 /* ------------------------------------------------------------ home ---- */
-static void build_room(int room, ui_room_t *r)
+/* The covers (ui.h): the room's lights, thermostat, curtains and each of its other devices,
+ * then Energy, the car, the radar and the settings. The knob turns through them, round and
+ * round; a tap opens the category, and coming back from it lands on its cover again. A swipe
+ * sideways changes the room, on the same kind of cover if the new room has one. */
+typedef enum { COV_LIGHTS, COV_CLIMATE, COV_CURTAINS, COV_DEVICE, COV_ENERGY, COV_CAR, COV_RADAR,
+               COV_KNOB } cov_kind_t;
+typedef struct { uint8_t kind; int16_t slot; } cov_t;   /* slot: the device, COV_CLIMATE and COV_DEVICE */
+#define COVERS_MAX 32
+static cov_t s_cov[COVERS_MAX];
+static int s_cov_n;
+static cov_t s_cov_cur = { COV_LIGHTS, -1 };   /* the one home shows: kept by kind */
+
+static void energy_item(ui_menu_item_t *it);
+static void energy_get(ui_energy_t *e);
+static void car_item(ui_menu_item_t *it);
+static void car_get(ui_car_t *c);
+static void open_energy(void);
+static void open_car(void);
+static void car_refresh(void);
+
+/* the room's thermostat: its first climate device with a room temperature */
+static int room_thermostat(int room)
 {
-    memset(r, 0, sizeof *r);
-    int n = targets_count(), on = 0, total = 0, climate = -1;
-    int count[DOM_COUNT] = { 0 }, count_on[DOM_COUNT] = { 0 };
+    for (int i = 0; i < targets_count(); i++) {
+        const target_t *t = targets_get(i);
+        if (t->room == room && t->dom == DOM_CLIMATE && t->has_current) return i;
+    }
+    return -1;
+}
+
+static void covers_build(void)
+{
+    int n = targets_count(), therm = room_thermostat(app_room);
+    bool lights = false, curtains = false;
     for (int i = 0; i < n; i++) {
-        target_t *t = targets_get(i);
-        if (t->room != room || !is_device(t)) continue;
-        if (t->dom == DOM_CLIMATE && climate < 0 && t->has_current) { climate = i; continue; }
-        total += t->dom != DOM_CLIMATE;
-        on += t->dom != DOM_CLIMATE && target_is_on(t);
-        count[t->dom]++;
-        count_on[t->dom] += target_is_on(t);
+        const target_t *t = targets_get(i);
+        if (t->room != app_room) continue;
+        lights |= t->dom == DOM_LIGHT;
+        curtains |= t->dom == DOM_COVER;
     }
-
-    /* the big number: the room's temperature, else how many devices are on */
-    if (climate >= 0) {
-        target_t *t = targets_get(climate);
-        target_format_tenths(t->current, "", r->value, sizeof r->value);
-        copy_utf8(r->unit, t->unit, sizeof r->unit);
-        if (shown_index(climate, t) >= 0) climate_sub(t, shown_index(climate, t), r->sub, sizeof r->sub);
-    } else if (on == 0) {
-        snprintf(r->value, sizeof r->value, "Off");
-    } else {
-        snprintf(r->value, sizeof r->value, "%d", on);
-        snprintf(r->sub, sizeof r->sub, on == total ? (total == 1 ? "on" : "all on") : "of %d on", total);
+    s_cov_n = 0;
+    if (lights) s_cov[s_cov_n++] = (cov_t){ COV_LIGHTS, -1 };
+    if (therm >= 0) s_cov[s_cov_n++] = (cov_t){ COV_CLIMATE, (int16_t)therm };
+    if (curtains) s_cov[s_cov_n++] = (cov_t){ COV_CURTAINS, -1 };
+    for (int i = 0; i < n && s_cov_n < COVERS_MAX - 4; i++) {    /* room for the house's four */
+        const target_t *t = targets_get(i);
+        if (t->room != app_room || !is_device(t) || i == therm || t->dom == DOM_LIGHT || t->dom == DOM_COVER)
+            continue;
+        s_cov[s_cov_n++] = (cov_t){ COV_DEVICE, (int16_t)i };
     }
+    if (targets_has_energy()) s_cov[s_cov_n++] = (cov_t){ COV_ENERGY, -1 };
+    if (targets_has_car()) s_cov[s_cov_n++] = (cov_t){ COV_CAR, -1 };
+    s_cov[s_cov_n++] = (cov_t){ COV_RADAR, -1 };
+    s_cov[s_cov_n++] = (cov_t){ COV_KNOB, -1 };
+}
 
-    /* rows in list order: a kind with several devices gets one row ("Lights  1 of 2 on"),
-     * a single device (or one without a kind) shows its own name */
-    uint32_t grouped = 0;
-    for (int i = 0; i < n && r->rows < UI_ROWS; i++) {
-        target_t *t = targets_get(i);
-        if (t->room != room || i == climate || !is_device(t)) continue;
-        if (count[t->dom] > 1 && APP_KIND[t->dom].group) {
-            if (grouped & (1u << t->dom)) continue;
-            grouped |= 1u << t->dom;
-            copy_utf8(r->row[r->rows].key, APP_KIND[t->dom].group, sizeof r->row[0].key);
-            app_count_text(count_on[t->dom], count[t->dom], t->dom, r->row[r->rows].val, sizeof r->row[0].val);
-        } else {
-            copy_utf8(r->row[r->rows].key, target_short_name(t), sizeof r->row[0].key);
-            row_value(i, t, r->row[r->rows].val, sizeof r->row[0].val);
+/* where s_cov_cur is now: the same device, else the same kind, else the first */
+static int cover_at(void)
+{
+    for (int i = 0; i < s_cov_n; i++)
+        if (s_cov[i].kind == s_cov_cur.kind && (s_cov_cur.kind != COV_DEVICE || s_cov[i].slot == s_cov_cur.slot))
+            return i;
+    for (int i = 0; i < s_cov_n; i++) if (s_cov[i].kind == s_cov_cur.kind) return i;
+    return 0;
+}
+
+/* coming back from a category lands on its cover */
+static void cover_follow(int kind, int slot) { s_cov_cur = (cov_t){ (uint8_t)kind, (int16_t)slot }; }
+
+static void cover_follow_device(int slot)
+{
+    const target_t *t = targets_get(slot);
+    if (!t) return;
+    if (t->dom == DOM_LIGHT || t->dom == DOM_SCENE) cover_follow(COV_LIGHTS, -1);
+    else if (t->dom == DOM_COVER) cover_follow(COV_CURTAINS, -1);
+    else if (slot == room_thermostat(t->room)) cover_follow(COV_CLIMATE, slot);
+    else cover_follow(COV_DEVICE, slot);
+}
+
+static const char *room_name(int room)
+{
+    for (int i = 0; i < targets_count(); i++) {
+        const target_t *t = targets_get(i);
+        if (t->room == room && t->area[0]) return t->area;
+    }
+    return "";
+}
+
+static void cover_title(ui_cover_t *c, const char *what)
+{
+    char buf[80];
+    const char *room = room_name(app_room);
+    if (room[0]) snprintf(buf, sizeof buf, "%s \xC2\xB7 %s", room, what);
+    else snprintf(buf, sizeof buf, "%s", what);
+    copy_utf8(c->title, buf, sizeof c->title);
+}
+
+static int permille(int v, int lo, int hi)
+{
+    if (hi <= lo) return 0;
+    return MAX2(0, MIN2(1000, (v - lo) * 1000 / (hi - lo)));
+}
+
+static void cover_fill(const cov_t *cv, ui_cover_t *c)
+{
+    memset(c, 0, sizeof *c);
+    c->look = UI_COVER_RING;
+    c->mark = -1;
+    ui_menu_item_t it;
+    switch (cv->kind) {
+    case COV_LIGHTS:
+    case COV_CURTAINS: {
+        int dom = cv->kind == COV_LIGHTS ? DOM_LIGHT : DOM_COVER;
+        group_menu_item(dom, &it);           /* "60" "%" "3 of 4 on", or "Off" / "Closed" */
+        cover_title(c, it.label);
+        copy_utf8(c->value, it.value, sizeof c->value);
+        copy_utf8(c->unit, it.unit, sizeof c->unit);
+        copy_utf8(c->line, it.state, sizeof c->line);
+        if (!c->line[0] && !it.unit[0] && !strcmp(it.label, APP_KIND[dom].group))   /* all of them */
+            copy_utf8(c->line, dom == DOM_LIGHT ? "all off" : "all closed", sizeof c->line);
+        if (it.unit[0] == '%') c->on = (int16_t)MIN2(1000, atoi(it.value) * 10);
+        c->line_color = c->on > 0 ? UI_LINE_ACCENT : UI_LINE_MUTED;
+        break;
+    }
+    case COV_CLIMATE: {
+        const target_t *t = targets_get(cv->slot);
+        cover_title(c, "Climate");
+        target_format_tenths(t->current, "", c->value, sizeof c->value);
+        copy_utf8(c->unit, t->unit, sizeof c->unit);
+        int idx = shown_index(cv->slot, t);
+        if (idx >= 0) {
+            climate_sub(t, idx, c->line, sizeof c->line);
+            c->mark = (int16_t)permille(target_value(t, idx), t->min, t->max);
         }
-        r->rows++;
+        bool heating = !strcmp(t->state, "heating");
+        c->on = (int16_t)permille(t->current, t->min, t->max);
+        c->limit = heating;
+        c->line_color = heating ? UI_LINE_LIMIT : !strcmp(t->state, "off") ? UI_LINE_MUTED : UI_LINE_ACCENT;
+        break;
+    }
+    case COV_DEVICE: {
+        const target_t *t = targets_get(cv->slot);
+        cover_title(c, target_short_name(t));
+        int idx = shown_index(cv->slot, t);
+        if (idx >= 0) {
+            target_format(t, idx, false, c->value, sizeof c->value);
+            copy_utf8(c->unit, t->unit, sizeof c->unit);
+            c->on = (int16_t)(target_steps(t) > 0 ? idx * 1000 / target_steps(t) : 0);
+        } else {
+            copy_utf8(c->value, "-", sizeof c->value);
+        }
+        state_word(t, false, c->line, sizeof c->line);
+        c->line_color = target_is_on(t) ? UI_LINE_ACCENT : UI_LINE_MUTED;
+        break;
+    }
+    case COV_ENERGY: {
+        ui_energy_t e;
+        energy_item(&it);                    /* what the house uses now, "from the grid" */
+        energy_get(&e);
+        copy_utf8(c->title, "Energy", sizeof c->title);
+        copy_utf8(c->value, it.value, sizeof c->value);
+        copy_utf8(c->unit, it.unit[0] == ' ' ? it.unit + 1 : it.unit, sizeof c->unit);
+        copy_utf8(c->line, it.state, sizeof c->line);
+        if (e.has_power && e.has_solar && e.home > 0) c->on = (int16_t)MIN2(1000, e.solar * 1000 / e.home);
+        c->line_color = c->on > 0 ? UI_LINE_ACCENT : UI_LINE_MUTED;
+        break;
+    }
+    case COV_CAR: {
+        ui_car_t k;
+        car_item(&it);                       /* "Car" 64 %, or "Chargers" 2 free */
+        car_get(&k);
+        copy_utf8(c->title, it.label, sizeof c->title);
+        copy_utf8(c->value, it.value[0] ? it.value : "-", sizeof c->value);
+        copy_utf8(c->unit, it.unit[0] == ' ' ? it.unit + 1 : it.unit, sizeof c->unit);
+        copy_utf8(c->line, k.has_battery && k.line[0] ? k.line : it.state, sizeof c->line);
+        if (k.has_battery) {                 /* bright to the charge, dim to the limit, as inside */
+            c->on = (int16_t)(k.battery * 10);
+            c->dim = (int16_t)(k.has_limit ? k.limit * 10 : 0);
+        }
+        int v;
+        c->line_color = targets_car(CAR_CHARGING, &v) && v > 0 ? UI_LINE_ACCENT : UI_LINE_MUTED;
+        break;
+    }
+    case COV_RADAR:
+        c->look = UI_COVER_RADAR;
+        copy_utf8(c->title, "Radar", sizeof c->title);
+        copy_utf8(c->sub, "\xC2\xA9 OpenStreetMap", sizeof c->sub);   /* the picture is its map */
+        break;
+    default: {                               /* COV_KNOB: ui.c adds the battery and Debug */
+        char buf[40];
+        c->look = UI_COVER_KNOB;
+        copy_utf8(c->title, "Settings", sizeof c->title);
+        snprintf(buf, sizeof buf, "Firmware %s", plat_version());
+        copy_utf8(c->line, buf, sizeof c->line);
+        break;
+    }
     }
 }
 
-/* The room's data; ui.c keeps it while the dial or the menu is up. */
+/* The cover's data; ui.c keeps it while a category, the dial or the menu is up. */
 void app_refresh_home(void)
 {
-    static ui_room_t r;
+    static ui_cover_t c;
     if (app_room >= targets_room_count()) app_room = 0;
-    build_room(app_room, &r);
-    if (plat_lock()) { ui_set_room(&r); plat_unlock(); }
+    covers_build();
+    int at = cover_at();
+    s_cov_cur = s_cov[at];
+    cover_fill(&s_cov_cur, &c);
+    c.dots = (uint8_t)s_cov_n;
+    c.dot = (uint8_t)at;
+    if (plat_lock()) { ui_set_cover(&c); plat_unlock(); }
 }
 
 static void show_home(void)
 {
     app_refresh_home();
+    plat_haptic(PLAT_SELECT);
+    car_refresh();
     if (plat_lock()) { ui_show_home(); plat_unlock(); }
+}
+
+/* the knob on home: the next cover, round and round; Energy and the car are asked for afresh */
+static void cover_turn(int delta)
+{
+    covers_build();
+    if (s_cov_n < 2) {
+        plat_haptic(PLAT_LIMIT_AGAIN);
+        return;
+    }
+    app_at_limit = false;
+    s_cov_cur = s_cov[(cover_at() + (delta > 0 ? 1 : s_cov_n - 1)) % s_cov_n];
+    uint32_t now = plat_ms();
+    if (s_cov_cur.kind == COV_ENERGY && now - s_energy_ms > ENERGY_EVERY_MS) s_energy_ask = true;
+    if (s_cov_cur.kind == COV_CAR && now - s_car_ms > CAR_EVERY_MS) s_car_ask = true;
+    plat_haptic(PLAT_NAV);
+    app_refresh_home();
+}
+
+/* a tap on home: into the cover's category */
+static void open_device(int slot);
+static void cover_open(void)
+{
+    covers_build();
+    cov_t cv = s_cov[cover_at()];
+    switch (cv.kind) {
+    case COV_LIGHTS:   plat_haptic(PLAT_SELECT); group_open(DOM_LIGHT, app_room, -1); break;
+    case COV_CURTAINS: plat_haptic(PLAT_SELECT); group_open(DOM_COVER, app_room, -1); break;
+    case COV_CLIMATE:
+    case COV_DEVICE:   plat_haptic(PLAT_SELECT); open_device(cv.slot); break;
+    case COV_ENERGY:   open_energy(); break;
+    case COV_CAR:      open_car(); break;
+    case COV_RADAR:    plat_haptic(PLAT_SELECT); plat_radar(); break;
+    default:                                 /* COV_KNOB */
+        plat_haptic(PLAT_SELECT);
+        if (plat_lock()) { ui_open_settings(); plat_unlock(); }
+        break;
+    }
+}
+
+/* a swipe on home: the next room (+1) or the one before */
+static void room_swipe(int dir)
+{
+    int n = targets_room_count();
+    if (n < 2) {
+        plat_haptic(PLAT_LIMIT_AGAIN);
+        return;
+    }
+    app_room = (app_room + (dir > 0 ? 1 : n - 1)) % n;
+    if (s_cov_cur.kind >= COV_ENERGY) cover_follow(COV_LIGHTS, -1);   /* not a room's: show the room */
+    plat_haptic(PLAT_NAV);
+    app_refresh_home();
+}
+
+void app_home_radar(void)
+{
+    cover_follow(COV_RADAR, -1);
+    app_refresh_home();
 }
 
 /* --------------------------------------------------------------- dial ---- */
@@ -468,6 +668,7 @@ static void open_device(int slot)
     target_t *t = targets_get(slot);
     if (!t) return;
     app_remember(slot);
+    cover_follow_device(slot);
     if (t->dom == DOM_SCENE) { group_open(DOM_LIGHT, t->room, -1); return; }
     if (group_has(t->dom)) { group_open(t->dom, t->room, slot); return; }
     app_flush_send();
@@ -478,19 +679,10 @@ static void open_device(int slot)
     if (plat_lock()) { ui_show_dial(); plat_unlock(); }
 }
 
-static int first_in_room(int room)
-{
-    int last = room >= 0 && room < s_last_n ? s_last[room] : -1;
-    target_t *t = targets_get(last);
-    if (t && t->room == room) return last;
-    for (int i = 0; i < targets_count(); i++)
-        if (targets_get(i)->room == room && is_device(targets_get(i))) return i;
-    return -1;
-}
-
 void app_init(void)
 {
     s_screen_on = true;
+    cover_follow(COV_LIGHTS, -1);
     targets_demo();
     list_changed();
     app_sel = 0;
@@ -584,6 +776,7 @@ static void energy_refresh(void)
 
 static void open_energy(void)
 {
+    cover_follow(COV_ENERGY, -1);
     app_flush_send();
     app_at_limit = false;
     s_energy_ask = true;
@@ -676,6 +869,7 @@ static void car_refresh(void)
 
 static void open_car(void)
 {
+    cover_follow(COV_CAR, -1);
     app_flush_send();
     app_at_limit = false;
     s_car_ask = true;
@@ -700,16 +894,8 @@ static void toggle_wish(void)
 void app_knob(int delta, uint32_t dt_ms)
 {
     ui_view_t v = app_view();
-    if (v == UI_VIEW_HOME) {                              /* through the rooms, round and round */
-        int n = targets_room_count();
-        if (n < 2) {                          /* nothing to turn through: no end-stop either */
-            plat_haptic(PLAT_LIMIT_AGAIN);
-            return;
-        }
-        app_at_limit = false;
-        app_room = (app_room + (delta > 0 ? 1 : n - 1)) % n;
-        plat_haptic(PLAT_NAV);
-        show_home();
+    if (v == UI_VIEW_HOME) {                              /* through the covers, round and round */
+        cover_turn(delta);
         return;
     }
     if (v == UI_VIEW_ENERGY) {                            /* through the pages, round and round */
@@ -759,6 +945,7 @@ void app_knob(int delta, uint32_t dt_ms)
 void app_on_tap(void) { req_post(REQ_TAP); }
 void app_on_ring(int k) { req_post(REQ_RING + k); }
 void app_on_wish(void) { req_post(REQ_WISH); }
+void app_on_swipe(int dir) { req_post(dir > 0 ? REQ_SWIPE_L : REQ_SWIPE_R); }
 static bool menu_view(ui_view_t v)
 {
     return v == UI_VIEW_HOME || v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY || v == UI_VIEW_CAR;
@@ -904,9 +1091,13 @@ static void handle_request(int req)
     if (req == APP_MENU_ENERGY) { open_energy(); return; }
     if (req == APP_MENU_CAR) { open_car(); return; }
     if (req == REQ_WISH) { toggle_wish(); return; }
-    if (req == APP_MENU_COVERS) { group_open(DOM_COVER, app_room, -1); return; }
-    if (req == APP_MENU_LIGHTS) { group_open(DOM_LIGHT, app_room, -1); return; }
+    if (req == APP_MENU_COVERS) { cover_follow(COV_CURTAINS, -1); group_open(DOM_COVER, app_room, -1); return; }
+    if (req == APP_MENU_LIGHTS) { cover_follow(COV_LIGHTS, -1); group_open(DOM_LIGHT, app_room, -1); return; }
     if (req == APP_MENU_RADAR) { plat_radar(); return; }
+    if (req == REQ_SWIPE_L || req == REQ_SWIPE_R) {
+        if (v == UI_VIEW_HOME) room_swipe(req == REQ_SWIPE_L ? 1 : -1);
+        return;
+    }
     if (req >= REQ_RING) {
         if (v == UI_VIEW_COVERS) group_ring(req - REQ_RING);
         return;
@@ -914,12 +1105,7 @@ static void handle_request(int req)
     if (req == REQ_TAP) {
         if (v == UI_VIEW_COVERS && group_tap()) return;
         if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY || v == UI_VIEW_CAR) { app_flush_send(); show_home(); return; }
-        int slot = v == UI_VIEW_HOME ? first_in_room(app_room) : -1;
-        if (slot < 0) return;
-        plat_haptic(PLAT_SELECT);
-        const target_t *t = targets_get(slot);
-        if (group_has(t->dom)) group_open(t->dom, app_room, -1);   /* the whole group */
-        else open_device(slot);
+        if (v == UI_VIEW_HOME) cover_open();
         return;
     }
     if (req >= 0 && req < targets_count()) open_device(req);
@@ -1060,7 +1246,7 @@ static void receive(uint32_t now)
         show_actual(targets_get(app_sel));
         plat_unlock();
     }
-    if (home_dirty) app_refresh_home();
+    if (home_dirty || energy_dirty || car_dirty) app_refresh_home();
     if (group_dirty && app_view() == UI_VIEW_COVERS) group_update();
 }
 
@@ -1128,12 +1314,14 @@ void app_tick(void)
     }
     /* The house's energy only when someone may look: Home Assistant doesn't push it. */
     if (up && now - s_energy_ms >= ENERGY_EVERY_MS && targets_has_energy()) {
-        if (app_view() == UI_VIEW_ENERGY) s_energy_ask = true;
+        if (app_view() == UI_VIEW_ENERGY || (app_view() == UI_VIEW_HOME && s_cov_cur.kind == COV_ENERGY))
+            s_energy_ask = true;
         else s_energy_ms = now;              /* look again in 10 s, not every tick */
     }
     if (s_energy_ask && !targets_has_energy()) s_energy_ask = false;   /* none configured */
     if (up && now - s_car_ms >= CAR_EVERY_MS && targets_has_car()) {
-        if (app_view() == UI_VIEW_CAR) s_car_ask = true;
+        if (app_view() == UI_VIEW_CAR || (app_view() == UI_VIEW_HOME && s_cov_cur.kind == COV_CAR))
+            s_car_ask = true;
         else s_car_ms = now;
     }
     if (s_car_ask && !targets_has_car()) s_car_ask = false;

@@ -16,4 +16,5 @@ void radar_fps(const char *text);
 void radar_sleep(void);            /* the screen went off: no Wi-Fi, no polls */
 void radar_wake(void);             /* back on: the scope as it was, polls again */
 bool radar_active(void);
+bool radar_came_back(void);        /* at boot: the radar's Exit restarted the knob (after radar_boot_requested) */
 const char *radar_console(int argc, char **argv);   /* the console's radar command: NULL or an error */

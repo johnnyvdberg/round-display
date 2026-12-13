@@ -33,9 +33,10 @@ void radar_ui_prefs(const radar_prefs_t *p);   /* before radar_ui_open: the kept
 bool radar_ui_fps_wanted(void);                /* Settings > FPS is on */
 void radar_ui_fps(const char *text);
 
-void radar_ui_loading(const radar_ui_cb_t *cb);                  /* the loading screen */
-void radar_ui_row(int row, int state, const char *text);         /* one of its rows */
-/* the scope, once map and model are loaded (it stays on the loading screen until the first poll);
+void radar_ui_loading(const radar_ui_cb_t *cb);   /* the cover's picture until radar_ui_open */
+/* a status row (Wi-Fi, Map, Traffic); a failure before the first poll brings them up over the scope */
+void radar_ui_row(int row, int state, const char *text);
+/* the scope, once map and model are loaded (shown at once, waiting for the first poll);
  * the model is centred on map centre `centre` already, and home is at lat, lon */
 bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double lat, double lon);
 void radar_ui_close(void);

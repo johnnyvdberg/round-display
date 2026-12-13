@@ -600,70 +600,157 @@ void ui_covers_presets(const char *const *names, int count, int current)
     }
 }
 
-/* ------------------------------------------------------------------ home ---- */
-#define ROW_W     204
-#define ROW_STEP  30
+/* ------------------------------------------------------------------ home ----
+ * The covers (ui.h). One view, filled again for each cover: the ring (the dial's stripes, drawn
+ * by its own object), the title, the number, a line and a second one, a coral flag (debugging
+ * on), and the dots in the ring's gap. The radar's cover puts its picture behind it all. */
+LV_IMAGE_DECLARE(radar_cover);
+#define COVER_TITLE_Y  (-72)
+#define COVER_NUM_Y    (-14)
+#define COVER_LINE_Y   44
+#define COVER_SUB_Y    70
+#define COVER_FLAG_Y   98
+#define COVER_DOTS_Y   118
 
-static lv_obj_t *s_h_numrow, *s_h_value, *s_h_unit, *s_h_sub;
-static lv_obj_t *s_h_row[UI_ROWS], *s_h_key[UI_ROWS], *s_h_val[UI_ROWS], *s_h_div[UI_ROWS - 1];
-static int s_h_rows = -1;
+static lv_obj_t *s_cv_ring, *s_cv_map, *s_cv_title, *s_cv_numrow, *s_cv_value, *s_cv_unit;
+static lv_obj_t *s_cv_line, *s_cv_sub, *s_cv_flag, *s_cv_dots, *s_cv_dot[UI_COVER_DOTS];
+static ui_cover_t s_cv;
+static int s_cv_soc = -1;                 /* the knob's battery, for its cover (ui_set_battery) */
 
-/* Everything moves down by half a row for each row missing, so the block stays centred. */
-static void home_layout(int rows)
+static int cover_ticks(int permille)      /* how many stripes 0-1000 fills */
 {
-    if (rows == s_h_rows) return;
-    s_h_rows = rows;
-    int dy = (UI_ROWS - rows) * ROW_STEP / 2 - 10;    /* - 10: centred without a title line */
-    lv_obj_align(s_h_numrow, LV_ALIGN_CENTER, 0, -48 + dy);
-    lv_obj_align(s_h_sub, LV_ALIGN_CENTER, 0, 4 + dy);
-    for (int i = 0; i < UI_ROWS; i++) {
-        lv_obj_align(s_h_row[i], LV_ALIGN_CENTER, 0, 40 + i * ROW_STEP + dy);
-        lv_obj_set_hidden(s_h_row[i], i >= rows);
+    if (permille <= 0) return 0;
+    if (permille >= 1000) return DIAL_TICKS;
+    return (permille * DIAL_TICKS + 500) / 1000;
+}
+
+static void cover_ring_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(s_cv_ring, &c);
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.width = DIAL_W;
+    d.round_start = d.round_end = 1;
+    int on = cover_ticks(s_cv.on), dim = cover_ticks(LV_MAX(s_cv.on, s_cv.dim));
+    int mark = s_cv.mark < 0 ? -1 : LV_MIN(DIAL_TICKS - 1, (s_cv.mark * (DIAL_TICKS - 1) + 500) / 1000);
+    for (int i = 0; i < DIAL_TICKS; i++) {           /* the same stripes as the dial (same size) */
+        d.color = i == mark ? COLOR_TEXT : i < on ? (s_cv.limit ? COLOR_LIMIT : COLOR_ACCENT)
+                : i < dim ? COLOR_DIM : COLOR_OFF;
+        d.p1.x = c.x1 + s_tick_in[i].x;  d.p1.y = c.y1 + s_tick_in[i].y;
+        d.p2.x = c.x1 + s_tick_out[i].x; d.p2.y = c.y1 + s_tick_out[i].y;
+        lv_draw_line(layer, &d);
     }
-    for (int i = 0; i < UI_ROWS - 1; i++) {
-        lv_obj_align(s_h_div[i], LV_ALIGN_CENTER, 0, 40 + i * ROW_STEP + ROW_STEP / 2 + dy);
-        lv_obj_set_hidden(s_h_div[i], i + 1 >= rows);
+}
+
+/* the knob's own cover: its battery, and what of Debug is on (nothing: no flag) */
+static void cover_knob_update(void)
+{
+    if (s_cv.look != UI_COVER_KNOB) return;
+    char buf[48] = "";
+    if (s_cv_soc >= 0) lv_snprintf(buf, sizeof buf, "%d", s_cv_soc > 100 ? 100 : s_cv_soc);
+    set_text(s_cv_value, s_cv_soc >= 0 ? buf : "-");
+    set_text(s_cv_unit, s_cv_soc >= 0 ? "%" : "");
+    const char *what[3];
+    int n = 0;
+    if (s_dbg_fps) what[n++] = "fps";
+    if (s_stress) what[n++] = "stress test";
+    if (s_cb && s_cb->touch_log && s_cb->touch_log(false)) what[n++] = "touch log";
+    buf[0] = 0;
+    if (n) {
+        lv_snprintf(buf, sizeof buf, "Debug on \xC2\xB7 %s", what[0]);
+        for (int i = 1; i < n; i++) {
+            size_t l = strlen(buf);
+            lv_snprintf(buf + l, sizeof buf - l, ", %s", what[i]);
+        }
     }
+    set_text(s_cv_flag, buf);
+    lv_obj_set_hidden(s_cv_flag, n == 0);
 }
 
 static void home_create(lv_obj_t *parent)
 {
     s_home = container(parent);
     lv_obj_set_size(s_home, LV_PCT(100), LV_PCT(100));
-    s_h_numrow = number_row(s_home, -48, &s_h_value, &s_h_unit);
-    s_h_sub = label(s_home, &jost_16, COLOR_ACCENT, 4);
-    for (int i = 0; i < UI_ROWS; i++) {
-        lv_obj_t *row = container(s_home);
-        lv_obj_set_size(row, ROW_W, 24);
-        s_h_key[i] = dots_label(row, &jost_16, COLOR_MUTED, 0, ROW_W / 2 - 4);
-        lv_obj_set_style_text_align(s_h_key[i], LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_align(s_h_key[i], LV_ALIGN_LEFT_MID, 0, 0);
-        s_h_val[i] = dots_label(row, &jost_16, COLOR_TEXT, 0, ROW_W / 2 + 20);
-        lv_obj_set_style_text_align(s_h_val[i], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_align(s_h_val[i], LV_ALIGN_RIGHT_MID, 0, 0);
-        s_h_row[i] = row;
-    }
-    for (int i = 0; i < UI_ROWS - 1; i++) {
-        lv_obj_t *d = container(s_home);
-        lv_obj_set_size(d, ROW_W, 1);
-        lv_obj_set_style_bg_color(d, COLOR_LINE, 0);
+    s_cv_map = lv_image_create(s_home);
+    lv_image_set_src(s_cv_map, &radar_cover);
+    lv_obj_center(s_cv_map);
+    lv_obj_set_hidden(s_cv_map, true);
+    s_cv_ring = lv_obj_create(s_home);
+    lv_obj_remove_style_all(s_cv_ring);
+    lv_obj_set_size(s_cv_ring, 2 * DIAL_R_OUT + DIAL_W + 4, 2 * DIAL_R_OUT + DIAL_W + 4);
+    lv_obj_center(s_cv_ring);
+    lv_obj_set_clickable(s_cv_ring, false);
+    lv_obj_set_scrollable(s_cv_ring, false);
+    lv_obj_add_event_cb(s_cv_ring, cover_ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    s_cv_title = caps_label(s_home, COVER_TITLE_Y, 230);
+    s_cv_numrow = number_row(s_home, COVER_NUM_Y, &s_cv_value, &s_cv_unit);
+    s_cv_line = dots_label(s_home, &jost_16, COLOR_MUTED, COVER_LINE_Y, 230);
+    s_cv_sub = dots_label(s_home, &jost_14, COLOR_MUTED, COVER_SUB_Y, 200);
+    s_cv_flag = dots_label(s_home, &jost_14, COLOR_LIMIT, COVER_FLAG_Y, 220);
+    lv_obj_set_style_border_color(s_cv_flag, COLOR_LIMIT, 0);
+    lv_obj_set_style_border_width(s_cv_flag, 1, 0);
+    lv_obj_set_style_radius(s_cv_flag, 12, 0);
+    lv_obj_set_style_pad_hor(s_cv_flag, 10, 0);
+    lv_obj_set_style_pad_ver(s_cv_flag, 2, 0);
+    lv_obj_set_width(s_cv_flag, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_width(s_cv_flag, 220, 0);
+    lv_obj_set_hidden(s_cv_flag, true);
+    s_cv_dots = container(s_home);
+    lv_obj_set_size(s_cv_dots, LV_SIZE_CONTENT, 6);
+    lv_obj_set_flex_flow(s_cv_dots, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_cv_dots, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_cv_dots, 6, 0);
+    lv_obj_align(s_cv_dots, LV_ALIGN_CENTER, 0, COVER_DOTS_Y);
+    for (int i = 0; i < UI_COVER_DOTS; i++) {
+        lv_obj_t *d = container(s_cv_dots);
+        lv_obj_set_size(d, 5, 5);
+        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
-        s_h_div[i] = d;
+        lv_obj_set_style_bg_color(d, COLOR_FAINT, 0);
+        lv_obj_set_hidden(d, true);
+        s_cv_dot[i] = d;
     }
-    home_layout(0);
 }
 
-void ui_set_room(const ui_room_t *r)
+/* the big digits have no letters: a word ("Closed", "Off") in the word size, level with them */
+static void cover_value(const char *v)
 {
-    set_text(s_h_value, r->value);
-    set_text(s_h_unit, r->unit);
-    set_text(s_h_sub, r->sub);
-    int rows = r->rows < 0 ? 0 : r->rows > UI_ROWS ? UI_ROWS : r->rows;
-    for (int i = 0; i < rows; i++) {
-        set_text(s_h_key[i], r->row[i].key);
-        set_text(s_h_val[i], r->row[i].val);
+    bool word = false;
+    for (const char *p = v; *p; p++)
+        if (!strchr("0123456789.,-:+ ", *p)) word = true;
+    lv_obj_set_style_text_font(s_cv_value, word ? &jost_light_44 : &jost_light_84, 0);
+    lv_obj_set_style_text_letter_space(s_cv_value, word ? 0 : -2, 0);
+    lv_obj_set_style_pad_top(s_cv_value, word ? 22 : 0, 0);
+    set_text(s_cv_value, v);
+}
+
+void ui_set_cover(const ui_cover_t *c)
+{
+    bool ring = c->look == UI_COVER_RING;
+    if (ring != (s_cv.look == UI_COVER_RING) || c->on != s_cv.on || c->dim != s_cv.dim
+        || c->mark != s_cv.mark || c->limit != s_cv.limit)
+        lv_obj_invalidate(s_cv_ring);
+    s_cv = *c;
+    lv_obj_set_hidden(s_cv_ring, !ring);
+    lv_obj_set_hidden(s_cv_map, c->look != UI_COVER_RADAR);
+    set_caps(s_cv_title, c->title);
+    cover_value(c->value);
+    set_text(s_cv_unit, c->unit);
+    lv_obj_set_hidden(s_cv_numrow, c->look == UI_COVER_RADAR);
+    set_text(s_cv_line, c->line);
+    set_color(s_cv_line, c->line_color == UI_LINE_ACCENT ? COLOR_ACCENT
+                         : c->line_color == UI_LINE_LIMIT ? COLOR_LIMIT : COLOR_MUTED);
+    set_text(s_cv_sub, c->sub);
+    lv_obj_set_hidden(s_cv_flag, true);
+    cover_knob_update();
+    int n = LV_MIN(c->dots, UI_COVER_DOTS), at = LV_MIN(c->dot, UI_COVER_DOTS - 1);
+    for (int i = 0; i < UI_COVER_DOTS; i++) {
+        lv_obj_set_hidden(s_cv_dot[i], i >= n || n < 2);
+        lv_obj_set_width(s_cv_dot[i], i == at ? 14 : 5);
+        lv_obj_set_style_bg_color(s_cv_dot[i], i == at ? COLOR_ACCENT : COLOR_FAINT, 0);
     }
-    home_layout(rows);
 }
 
 static void info_update(void);
@@ -997,6 +1084,7 @@ static void en_ring_gas(int today, int avg)
         en_ring_put(i, i < over ? EN_SRC_OVER : i < lit ? EN_SRC_SOLAR : EN_SRC_NONE);
 }
 
+#define ROW_STEP  30                     /* the energy pages' rows */
 static void en_page_create(en_page_t *pg, const char *title)
 {
     pg->box = container(s_enview);
@@ -1728,6 +1816,10 @@ void ui_set_link(ui_link_t state)
 
 void ui_set_battery(int soc, bool usb, bool charging)
 {
+    if (soc != s_cv_soc) {
+        s_cv_soc = soc;
+        cover_knob_update();
+    }
     if (soc < 0) {
         lv_obj_set_hidden(s_batt_icon, true);
         set_text(s_batt, "");
@@ -1769,9 +1861,15 @@ static void status_create(lv_obj_t *top)
 }
 
 /* ------------------------------------------------------------ main screen ---- */
+/* A swipe: the finger went sideways this far before the long press, and more sideways than up
+ * or down. It is no tap and opens no menu; on home it changes the room (on_swipe). */
+#define SWIPE_PX 48
+static lv_point_t s_press_at;
+static int s_swipe;                      /* this press: 0, or +1 (to the left) / -1 */
+
 static void tap_cb(lv_event_t *e)
 {
-    if (s_menu || !s_cb) return;
+    if (s_menu || !s_cb || s_swipe) return;
     if (!lv_obj_is_hidden(s_covview) && s_cb->on_ring) {
         lv_point_t p;
         lv_indev_get_point(lv_indev_active(), &p);
@@ -1789,8 +1887,23 @@ static void tap_cb(lv_event_t *e)
 static void press_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(lv_indev_active(), &s_press_at);
+        s_swipe = 0;
+        return;
+    }
+    if (code == LV_EVENT_PRESSING && !s_menu && !s_menu_wanted && !s_swipe) {
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_active(), &p);
+        int dx = p.x - s_press_at.x, dy = p.y - s_press_at.y;
+        if (LV_ABS(dx) >= SWIPE_PX && LV_ABS(dx) > 2 * LV_ABS(dy)) s_swipe = dx < 0 ? 1 : -1;
+    }
+    if (code == LV_EVENT_RELEASED && s_swipe && !s_menu) {
+        if (s_cb && s_cb->on_swipe) s_cb->on_swipe(s_swipe);
+        return;                              /* s_swipe stays set: the click after it is no tap */
+    }
     if (code == LV_EVENT_LONG_PRESSED) {
-        if (s_menu || !s_cb || !s_cb->on_menu) return;
+        if (s_menu || !s_cb || !s_cb->on_menu || s_swipe) return;
         s_menu_wanted = true;                /* the app task answers with ui_menu_show() */
         s_cb->on_menu();
         return;
@@ -1878,9 +1991,11 @@ void ui_create(const ui_cb_t *cb)
 
     status_create(s_body);
 
-    /* Tap: home <-> device; long press: the menu, which follows the same finger. */
+    /* Tap: home <-> a category; a swipe: the next room; long press: the menu, which follows the
+     * same finger. */
     lv_obj_set_clickable(scr, true);
     lv_obj_add_event_cb(scr, tap_cb, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(scr, press_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(scr, press_cb, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(scr, press_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(scr, press_cb, LV_EVENT_RELEASED, NULL);
@@ -1983,6 +2098,7 @@ static void list_click_cb(lv_event_t *e)
 
 static void list_close(void)
 {
+    cover_knob_update();                  /* Debug may have changed */
     s_list = NULL;
     s_list_items = NULL;
     s_list_n = 0;

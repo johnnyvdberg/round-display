@@ -21,6 +21,8 @@ extern int fake_haptic;                   /* the last plat_haptic_t felt, -1 = n
 
 extern double fake_home_lat, fake_home_lon;   /* plat_home() */
 extern int fake_radar;                    /* plat_radar() calls */
+extern ui_cover_t fake_cover;             /* the last ui_set_cover */
+extern int fake_settings;                 /* ui_open_settings() calls */
 
 void fake_reset(void);
 void fake_ha(const char *lines);          /* a write from Home Assistant, '\n' between lines */

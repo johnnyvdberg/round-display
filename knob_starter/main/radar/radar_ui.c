@@ -76,7 +76,8 @@ static bool s_layer[L_N] = { true, true, false, false, true };
 static const radar_ui_cb_t *s_cb;
 static const rmap_t *s_map;
 static rm_t *s_m;
-static lv_obj_t *s_scr, *s_load, *s_row_dot[RADAR_ROWS], *s_row_txt[RADAR_ROWS];
+LV_IMAGE_DECLARE(radar_cover);
+static lv_obj_t *s_scr, *s_pic, *s_load, *s_row_dot[RADAR_ROWS], *s_row_txt[RADAR_ROWS];
 static lv_obj_t *s_bg, *s_fg, *s_range, *s_status, *s_flash, *s_flash_n;
 static lv_obj_t *s_card, *s_card_cs, *s_card_sub, *s_card_v[3], *s_card_c[3];
 static lv_obj_t *s_det, *s_det_cs, *s_det_sub, *s_det_c[10], *s_det_v[10];
@@ -1225,6 +1226,8 @@ static void tick_cb(lv_timer_t *t)
 /* ---------------------------------------------------------- the screens ---- */
 static const char *const ROW_NAME[RADAR_ROWS] = { "Wi-Fi", "Map", "Traffic" };
 
+/* Opening shows the home cover's picture, then the scope as soon as the map is in; the rows
+ * (Wi-Fi, Map, Traffic) come up only when one of them fails before the first traffic. */
 void radar_ui_loading(const radar_ui_cb_t *cb)
 {
     s_cb = cb;
@@ -1232,6 +1235,12 @@ void radar_ui_loading(const radar_ui_cb_t *cb)
     plain(s_scr);
     lv_obj_set_style_bg_color(s_scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
+    s_pic = lv_image_create(s_scr);
+    lv_image_set_src(s_pic, &radar_cover);
+    lv_obj_center(s_pic);
+    lv_obj_t *pc = text(s_pic, &jost_12, C_MUTED);   /* the map's credit, as on the rows */
+    lv_label_set_text(pc, "\xC2\xA9 OpenMapTiles \xC2\xA9 OpenStreetMap contributors");
+    lv_obj_align(pc, LV_ALIGN_BOTTOM_MID, 0, -40);
     s_load = lv_obj_create(s_scr);
     plain(s_load);
     lv_obj_set_size(s_load, S, S);
@@ -1272,6 +1281,7 @@ void radar_ui_loading(const radar_ui_cb_t *cb)
     lv_obj_t *credit = text(s_load, &jost_12, C_FAINT);
     lv_label_set_text(credit, "\xC2\xA9 OpenMapTiles \xC2\xA9 OpenStreetMap contributors\nOurAirports \xC2\xB7 airplanes.live \xC2\xB7 adsb.lol");
     lv_obj_align(credit, LV_ALIGN_CENTER, 0, 96);
+    lv_obj_set_hidden(s_load, true);
     lv_screen_load(s_scr);
 }
 
@@ -1286,6 +1296,10 @@ void radar_ui_row(int row, int state, const char *txt)
     lv_obj_set_style_bg_opa(s_row_dot[row], state == RADAR_BUSY ? LV_OPA_60 : LV_OPA_COVER, 0);
     lv_label_set_text(s_row_txt[row], txt);
     lv_obj_set_style_text_color(s_row_txt[row], COL(state == RADAR_FAILED ? C_CORAL : C_MUTED), 0);
+    if (state == RADAR_FAILED) {                     /* no traffic yet and trouble: say what */
+        lv_obj_set_hidden(s_load, false);
+        lv_obj_move_foreground(s_load);
+    }
 }
 
 static void set_zoom(int z)
@@ -1444,6 +1458,10 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     apc_build();
     for (int k = 0; k < L_N; k++) s_layer[k] = (s_prefs.layers >> k) & 1;
     cull();
+    if (s_pic) {                                     /* the map is in: the scope from now */
+        lv_obj_delete(s_pic);
+        s_pic = NULL;
+    }
     if (s_load) lv_obj_move_foreground(s_load);
     set_zoom(zoom);
     redraw_all();
@@ -1565,8 +1583,8 @@ size_t radar_ui_describe(char *buf, size_t n, int what)
     size_t k = 0;
     buf[0] = 0;
     if (what == RADAR_DESCRIBE_STATE) {
-        bool scope = s_fg && !s_load;
-        k = put(buf, n, k, "radar %s", scope ? "scope" : "loading");
+        bool rows = s_load && !lv_obj_is_hidden(s_load);
+        k = put(buf, n, k, "radar %s", rows ? "status" : s_fg ? "scope" : "loading");
         if (s_fg) {
             const char *top = !lv_obj_is_hidden(s_det) ? "details" : s_ring ? RING_NAME[s_ring_kind]
                             : !lv_obj_is_hidden(s_apc) ? "airport" : !lv_obj_is_hidden(s_card) ? "card" : "-";

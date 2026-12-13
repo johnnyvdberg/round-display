@@ -94,7 +94,10 @@ ui_view_t ui_view(void) { LOCKED(); return fake_view; }
 void ui_wake(void) { LOCKED(); if (fake_view == UI_VIEW_MENU) fake_view = s_under_menu; }
 ui_knob_t ui_knob(int delta) { LOCKED(); (void)delta; return UI_KNOB_NONE; }
 void ui_show_home(void) { LOCKED(); fake_view = UI_VIEW_HOME; }
-void ui_set_room(const ui_room_t *r) { LOCKED(); (void)r; }
+ui_cover_t fake_cover;
+int fake_settings;
+void ui_set_cover(const ui_cover_t *c) { LOCKED(); fake_cover = *c; }
+void ui_open_settings(void) { LOCKED(); fake_settings++; }
 void ui_show_dial(void) { LOCKED(); fake_view = UI_VIEW_DIAL; }
 void ui_set_target(const char *name, const char *unit, int steps) { LOCKED(); (void)name; (void)unit; (void)steps; }
 void ui_set_value(int index, const char *text) { LOCKED(); (void)index; (void)text; }

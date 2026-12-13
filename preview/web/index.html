@@ -364,7 +364,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
       $('radarInfo').textContent = `No traffic: ${got.why}.`;
     }
   }
-  async function restart(intoRadar) {
+  async function restart(intoRadar, back) {
     restarting = true;
     try {
       const map = intoRadar ? await radarMap() : null;
@@ -374,6 +374,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
         X.init_radar(now(), map.length, source() === 'sim' ? 1 : 0);
       } else {
         X.init(now());
+        if (back) X.radar_back();           /* the radar's Exit: back on its cover */
         X.set_battery(...$('batt').value.split(',').map(Number));
         X.ha_connect($('ha').checked ? 1 : 0);
       }
@@ -459,7 +460,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
   function render() {
     if (restarting) { requestAnimationFrame(render); return; }
     const want = X.restart_wanted();
-    if (want) { restart(want === 1); requestAnimationFrame(render); return; }
+    if (want) { restart(want === 1, want === 2); requestAnimationFrame(render); return; }
     if (inRadar && source() !== 'sim' && !polling && performance.now() - lastPoll >= Math.max(POLL_MS, backoff)) pollFeed();
     const t0 = performance.now();
     const n = X.frame(now());

@@ -13,7 +13,7 @@ LVGL_DIR ?= ../../preview/.lvgl
 LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' 2>/dev/null)
 LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,build/lvgl/%.o,$(LV_SRCS))
 UI       := radar_ui_tests.c $(MAIN)/radar/radar_ui.c $(MAIN)/radar/radar_json.c $(MAIN)/radar/radar_model.c \
-            $(MAIN)/radar/radar_map.c $(MAIN)/radar/radar_gfx.c
+            $(MAIN)/radar/radar_map.c $(MAIN)/radar/radar_gfx.c $(MAIN)/images/radar_cover.c
 LV_FLAGS := -DLV_CONF_INCLUDE_SIMPLE -Iui -I$(LVGL_DIR)
 
 test: build/tests build/radar_tests build/battsim build/ota_tests

@@ -149,7 +149,7 @@ static void open_scope(int n, int zoom)
     traffic(n, zoom);
     radar_ui_loading(&CB);
     CHECK(radar_ui_open(&s_map, &s_model, zoom, 0, s_map.lat, s_map.lon));
-    CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar loading") != NULL);   /* until the first poll */
+    CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar scope") != NULL);     /* the map at once */
     radar_ui_polled(true, NULL);
     run(300);
 }
@@ -184,6 +184,27 @@ static bool airport_spot(const char *ident, int *x, int *y, bool *centre)
         }
     }
     return false;
+}
+
+/* opening: the map at once; the status rows only when something fails before the first traffic */
+static void test_opening(void)
+{
+    rm_init(&s_model, &s_map, s_map.lat, s_map.lon);
+    radar_ui_loading(&CB);
+    radar_ui_row(RADAR_ROW_MAP, RADAR_BUSY, "loading");
+    CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar loading") != NULL);   /* the cover's picture */
+    CHECK(radar_ui_open(&s_map, &s_model, 12, 0, s_map.lat, s_map.lon));
+    radar_ui_row(RADAR_ROW_WIFI, RADAR_BUSY, "joining");
+    CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar scope") != NULL);
+    radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_FAILED, "no answer");
+    radar_ui_polled(false, "no answer");
+    CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar status") != NULL);
+    radar_ui_polled(true, NULL);                     /* traffic after all: the scope */
+    CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar scope") != NULL);
+    radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_FAILED, "no answer");               /* later: the status line */
+    CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar scope") != NULL);
+    run(100);
+    close_scope();
 }
 
 static void test_airport_card(void)
@@ -381,6 +402,7 @@ int main(void)
     lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(in, read_cb);
 
+    test_opening();
     test_airport_card();
     test_aircraft_menu_list();
     test_settings();
