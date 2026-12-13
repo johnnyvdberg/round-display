@@ -178,6 +178,13 @@ void radar_start(void)
     for (int k = 1; ok && saved[0] && k < s_map.n_centre; k++)
         if (!strncmp(s_map.centre[k].ident, saved, 4)) centre = k;
     if (ok) centre_at(centre, &s_clat, &s_clon);
+    /* Wi-Fi joins while the scope is built: the first ask goes out once the map is up */
+    if (display_lock(-1)) {
+        radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_WAIT, "after Wi-Fi");
+        display_unlock();
+    }
+    bool net = ok && radar_net_start(&s_net_cb);
+    if (ok && !net) ESP_LOGW(TAG, "no Wi-Fi: nothing to show");
     ok = ok && rm_init(&s_m, &s_map, s_clat, s_clon);
     s_batch = ok ? RADAR_CALLOC(BATCH, sizeof *s_batch) : NULL;
     ok = ok && s_batch;
@@ -191,14 +198,12 @@ void radar_start(void)
         char row[32];
         snprintf(row, sizeof row, "%d airports", s_map.n_apt);
         radar_ui_row(RADAR_ROW_MAP, ok ? RADAR_OK : RADAR_FAILED, ok ? row : "no memory");
-        radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_WAIT, "after Wi-Fi");
         display_unlock();
     }
     ESP_LOGI(TAG, "map %s, home %.4f %.4f, centre %.4f %.4f, %u bytes PSRAM free", ok ? "loaded" : "FAILED", s_lat,
              s_lon, s_clat, s_clon, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     if (!ok) return;
-    radar_net_area(s_clat, s_clon, rmap_zoom_nm(&s_map, START_ZOOM) * ASK_MARGIN + 1);
-    if (!radar_net_start(&s_net_cb)) ESP_LOGW(TAG, "no Wi-Fi: nothing to show");
+    radar_net_area(s_clat, s_clon, rmap_zoom_nm(&s_map, START_ZOOM) * ASK_MARGIN + 1);   /* asking starts */
 }
 
 bool radar_knob(int delta)

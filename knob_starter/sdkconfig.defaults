@@ -94,3 +94,8 @@ CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # Its fetch task's stack is in PSRAM too (it never writes flash).
 CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
+# Every start, the radar's restart included, is quicker: no PSRAM test (all 8 MB written and
+# read back), and DHCP asks for the address it had last time and takes it without the ARP probe.
+CONFIG_SPIRAM_MEMTEST=n
+CONFIG_LWIP_DHCP_RESTORE_LAST_IP=y
+CONFIG_LWIP_DHCP_DOES_ARP_CHECK=n

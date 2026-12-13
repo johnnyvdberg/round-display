@@ -24,6 +24,8 @@ typedef struct {
     void (*wifi)(int state, const char *text);            /* RADAR_WAIT ... (radar_ui.h) */
 } radar_net_cb_t;
 
+/* Joins Wi-Fi at once (the last access point's channel first, if it is remembered); the first
+ * ask waits for radar_net_area. Call it early: the join runs while the map is built. */
 bool radar_net_start(const radar_net_cb_t *cb);   /* false: no network saved, or no memory */
-void radar_net_area(double lat, double lon, float radius_nm);   /* what to ask for */
+void radar_net_area(double lat, double lon, float radius_nm);   /* what to ask for; the first one starts the asking */
 void radar_net_pause(bool pause);                  /* screen off: Wi-Fi off, no polls */

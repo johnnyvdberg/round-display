@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <strings.h>
 #include <string.h>
+#include "esp_attr.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
 #include "esp_http_client.h"
@@ -23,6 +24,7 @@ static const char *TAG = "radar_net";
 
 #define BIT_IP     BIT0
 #define BIT_RUN    BIT1               /* not paused */
+#define BIT_AREA   BIT2               /* radar_net_area has said what to ask for */
 #define STACK      (10 * 1024)        /* TLS: in PSRAM, the task never writes flash */
 
 static const struct { const char *name, *fmt; } FEEDS[] = {
@@ -43,6 +45,43 @@ static uint32_t s_first_ms;           /* when this answer's headers came: it was
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
+/* The access point last joined, kept over the restart into the radar (and out and in again):
+ * its channel and BSSID let the next join skip the scan of every channel. A power cut forgets it. */
+#define HINT_MAGIC 0x57494649u                 /* "WIFI" */
+typedef struct { uint32_t magic, ssid_hash; uint8_t channel, bssid[6]; } hint_t;
+RTC_NOINIT_ATTR static hint_t s_hint;
+static wifi_config_t s_wc;
+static bool s_hinted;                          /* this join goes straight to the hint */
+
+static uint32_t hash(const uint8_t *p, size_t n)
+{
+    uint32_t h = 2166136261u;                  /* FNV-1a */
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+
+static void hint_keep(void)
+{
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return;
+    s_hint = (hint_t){ .magic = HINT_MAGIC, .ssid_hash = hash(s_wc.sta.ssid, sizeof s_wc.sta.ssid), .channel = ap.primary };
+    memcpy(s_hint.bssid, ap.bssid, sizeof s_hint.bssid);
+}
+
+/* the hint's channel and access point, or (none, or it didn't work) the usual scan */
+static void configure(bool hinted)
+{
+    s_hinted = hinted && s_hint.magic == HINT_MAGIC && s_hint.channel >= 1 && s_hint.channel <= 14 &&
+               s_hint.ssid_hash == hash(s_wc.sta.ssid, sizeof s_wc.sta.ssid);
+    wifi_config_t c = s_wc;
+    if (s_hinted) {
+        c.sta.channel = s_hint.channel;
+        c.sta.bssid_set = true;
+        memcpy(c.sta.bssid, s_hint.bssid, sizeof c.sta.bssid);
+    }
+    esp_wifi_set_config(WIFI_IF_STA, &c);
+}
+
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
@@ -50,12 +89,17 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (s_cb->wifi) s_cb->wifi(RADAR_BUSY, "joining");
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(s_ev, BIT_IP);
+        if (s_hinted && !s_paused) {           /* moved, or another access point: scan as usual */
+            s_hint.magic = 0;
+            configure(false);
+        }
         if (!s_paused) {
             esp_wifi_connect();                /* the driver paces its own retries */
             if (s_cb->wifi) s_cb->wifi(RADAR_FAILED, "not joined, trying again");
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         xEventGroupSetBits(s_ev, BIT_IP);
+        hint_keep();
         if (s_cb->wifi) s_cb->wifi(RADAR_OK, "connected");
     }
 }
@@ -120,7 +164,7 @@ static void task(void *arg)
     uint32_t backoff = 0;                     /* 0: all well */
     uint32_t last = now_ms() - RADAR_POLL_MS; /* the last ask */
     for (;;) {
-        xEventGroupWaitBits(s_ev, BIT_IP | BIT_RUN, pdFALSE, pdTRUE, portMAX_DELAY);
+        xEventGroupWaitBits(s_ev, BIT_IP | BIT_RUN | BIT_AREA, pdFALSE, pdTRUE, portMAX_DELAY);
         uint32_t gap = backoff ? backoff : RADAR_POLL_MS;
         int32_t wait = (int32_t)gap - (int32_t)(now_ms() - last);
         if (wait > 0) {                       /* a wake or a new Wi-Fi link doesn't ask any sooner */
@@ -169,6 +213,7 @@ bool radar_net_start(const radar_net_cb_t *cb)
     s_cb = cb;
     wifi_config_t wc = { 0 };
     char ssid[33], pass[65];
+    if (s_ev) return true;                     /* once */
     if (!netcfg_saved(ssid, pass)) {
         if (cb->wifi) cb->wifi(RADAR_FAILED, "none saved: set it up first");
         return false;
@@ -192,7 +237,8 @@ bool radar_net_start(const radar_net_cb_t *cb)
     esp_wifi_set_mode(WIFI_MODE_STA);
     wc.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    s_wc = wc;
+    configure(true);
     if (esp_wifi_start() != ESP_OK) return false;
     return xTaskCreatePinnedToCoreWithCaps(task, "radar_net", STACK, NULL, 3, NULL, tskNO_AFFINITY,
                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
@@ -204,6 +250,7 @@ void radar_net_area(double lat, double lon, float radius_nm)
     s_lon = lon;
     int r = (int)(radius_nm + 0.99f);
     s_radius = r < 5 ? 5 : r > 250 ? 250 : r;
+    if (s_ev) xEventGroupSetBits(s_ev, BIT_AREA);
 }
 
 void radar_net_pause(bool pause)
