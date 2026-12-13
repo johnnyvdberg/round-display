@@ -47,7 +47,9 @@ list there are no presets: turning moves no curtains until you tap a ring.
 **Curtain groups** (*Configure → Curtain groups*, integration only). The knob groups covers by
 room, so curtains in different areas are separate screens. A curtain group puts covers from any
 area on one screen: pick a group (a room with covers, an area, or a new name), choose the covers,
-and set where they go for each preset. The positions are stored per cover in the presets above.
+then set where each curtain goes for each preset: every curtain can have its own in-between
+position. They are stored per cover in the presets above (only where a curtain differs from the
+preset's own position).
 A group named after a room joins that room; with any other name it is a room of its own. Remove
 every cover to remove the group.
 

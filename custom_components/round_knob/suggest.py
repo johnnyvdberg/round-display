@@ -201,36 +201,35 @@ def suggest_wish(entities: Iterable[Ent]) -> str:
 
 
 # ------------------------------------------------------------------------ curtain groups ----
-def preset_positions(presets: list[dict[str, Any]], covers: list[str], values: dict[str, Any],
-                     drop: Iterable[str] = ()) -> list[dict[str, Any]]:
-    """Presets with each group's covers at the positions given per preset name (a value left empty:
-    the covers keep the preset's default). Covers in drop are forgotten."""
+def cover_positions(presets: list[dict[str, Any]], values: dict[str, dict[str, Any]],
+                    drop: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """Presets with each cover at its own position per preset: values[cover][preset name]. A value
+    left empty, or the same as the preset's default, needs no entry of its own. Covers in drop are
+    forgotten. A preset no cover differs in is one number again."""
     out = []
     for p in presets:
         pos = p.get("position", "-")
         d = dict(pos) if isinstance(pos, dict) else {"default": pos}
         for c in list(d):
-            if c in drop or c in covers:
+            if c in drop or c in values:
                 del d[c]
-        v = values.get(str(p.get("name")))
-        if v not in (None, ""):
-            for c in covers:
-                d[c] = int(float(v))
-        if set(d) == {"default"}:
-            d = d["default"]
-        out.append({**p, "position": d})
+        for c, per in values.items():
+            v = per.get(str(p.get("name")))
+            if v in (None, ""):
+                continue
+            v = int(float(v))
+            if str(v) != str(d.get("default")):
+                d[c] = v
+        out.append({**p, "position": d["default"] if set(d) == {"default"} else d})
     return out
 
 
-def group_position(preset: dict[str, Any], covers: list[str]) -> Any:
-    """What a group's covers are at in a preset: one value they share, else the default."""
+def cover_position(preset: dict[str, Any], cover: str) -> Any:
+    """Where a cover goes in a preset: its own position, else the preset's default ("-": stays)."""
     pos = preset.get("position", "-")
     if not isinstance(pos, dict):
         return pos
-    vals = {pos[c] for c in covers if c in pos}
-    if len(vals) == 1:
-        return next(iter(vals))
-    return pos.get("default", "-")
+    return pos.get(cover, pos.get("default", "-"))
 
 
 # ------------------------------------------------------------------------ the energy page ----

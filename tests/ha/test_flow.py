@@ -199,39 +199,48 @@ async def test_first_setup_by_area(hass):
 
 # ------------------------------------------------------------------------ curtain groups ----
 async def test_curtain_group_across_areas(hass):
-    """Three curtains in three areas: one group, in the living room, a position each per preset."""
+    """Three curtains in three areas: one group, in the living room, each its own in-between."""
     h = _house(hass)
+    for c in ("left", "bed", "desk"):
+        hass.states.async_set(h[c], "open", {"friendly_name": c.capitalize()})
     presets = [{"name": "Open", "position": 100}, {"name": "Default", "position": 60}, {"name": "Closed", "position": 0}]
     with patch("custom_components.round_knob.async_setup_entry", return_value=True):
         entry, r = await _options(hass, {"targets": [h["lamp"], h["left"], h["bed"]], "presets": presets})
         r = await _go(hass, r, "curtains")
         r = await hass.config_entries.options.async_configure(r["flow_id"], {"group": "Living Room"})
-        assert r["step_id"] == "curtain_group"
-        assert _suggested(r, "covers") == [h["left"]] and _suggested(r, "Default") == 60
+        assert r["step_id"] == "curtain_group" and _suggested(r, "covers") == [h["left"]]
         r = await hass.config_entries.options.async_configure(r["flow_id"], {
-            "name": "Living Room", "covers": [h["left"], h["bed"], h["desk"]], "Default": 40})
+            "name": "Living Room", "covers": [h["left"], h["bed"], h["desk"]]})
+        assert r["step_id"] == "curtain_positions"
+        assert _suggested(r, "Default · Bed") == 60 and _suggested(r, "Open · Desk") == 100
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {
+            "Open · Left": 100, "Default · Left": 45, "Closed · Left": 0,
+            "Open · Bed": 100, "Default · Bed": 70, "Closed · Bed": 0,
+            "Open · Desk": 100, "Default · Desk": 60, "Closed · Desk": 0})
         assert r["type"] is FlowResultType.MENU
         assert "Living Room (4)" in r["description_placeholders"]["rooms"]
         r = await _go(hass, r, "save")
     o = entry.options
     assert o["targets"] == [h["lamp"], h["left"], h["bed"], h["desk"]]
     assert o["rooms"] == {h["bed"]: "Living Room", h["desk"]: "Living Room"}
-    assert o["presets"][1]["position"] == {"default": 60, h["left"]: 40, h["bed"]: 40, h["desk"]: 40}
-    assert o["presets"][0]["position"] == 100
+    assert o["presets"][0]["position"] == 100 and o["presets"][2]["position"] == 0
+    assert o["presets"][1]["position"] == {"default": 60, h["left"]: 45, h["bed"]: 70}
 
-    # renamed and one taken away
+    # renamed and one taken away: its own position goes with it
     with patch("custom_components.round_knob.async_setup_entry", return_value=True):
         r = await hass.config_entries.options.async_init(entry.entry_id)
         r = await _go(hass, r, "curtains")
         r = await hass.config_entries.options.async_configure(r["flow_id"], {"group": "Living Room"})
-        assert _suggested(r, "covers") == [h["left"], h["bed"], h["desk"]] and _suggested(r, "Default") == 40
+        assert _suggested(r, "covers") == [h["left"], h["bed"], h["desk"]]
         r = await hass.config_entries.options.async_configure(r["flow_id"], {
-            "name": "Curtains", "covers": [h["left"], h["bed"]], "Default": 40})
+            "name": "Curtains", "covers": [h["left"], h["desk"]]})
+        assert _suggested(r, "Default · Left") == 45
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"Default · Left": 45, "Default · Desk": 55})
         r = await _go(hass, r, "save")
     o = entry.options
-    assert o["targets"] == [h["lamp"], h["left"], h["bed"]]
-    assert o["rooms"] == {h["left"]: "Curtains", h["bed"]: "Curtains"}
-    assert o["presets"][1]["position"] == {"default": 60, h["left"]: 40, h["bed"]: 40}
+    assert o["targets"] == [h["lamp"], h["left"], h["desk"]]
+    assert o["rooms"] == {h["left"]: "Curtains", h["desk"]: "Curtains"}
+    assert o["presets"][1]["position"] == {"default": 60, h["left"]: 45, h["desk"]: 55}
 
 
 # ------------------------------------------------------------------------- car, energy ----

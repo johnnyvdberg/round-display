@@ -24,11 +24,11 @@ from .suggest import (
     ROOM_DOMAINS,
     Ent,
     car_likeness,
+    cover_position,
+    cover_positions,
     energy_from_dashboard,
-    group_position,
     norm,
     place_room,
-    preset_positions,
     room_order,
     scene_in_room,
     suggest_car,
@@ -274,6 +274,8 @@ class KnobOptionsFlow(OptionsFlow):
         self._area: str | None = None
         self._group: str = ""
         self._fresh_car: dict[str, str] = {}
+        self._covers: list[str] = []
+        self._dropped: list[str] = []
 
     @property
     def opts(self) -> dict[str, Any]:
@@ -346,21 +348,20 @@ class KnobOptionsFlow(OptionsFlow):
                 options=self._groups(), custom_value=True, mode=sel.SelectSelectorMode.DROPDOWN))}))
 
     async def async_step_curtain_group(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The group: its name and its curtains."""
         facts = self.facts
-        presets = list(self.opts.get(CONF_PRESETS) or [])
-        names = [str(p.get("name")) for p in presets]
         room_of = facts.room_of(self.opts)
         now = [t for t, r in room_of.items() if t.startswith("cover.") and norm(r) == norm(self._group)]
         if user_input is not None:
             name = str(user_input.get("name") or "").strip() or self._group
             covers = list(user_input.get("covers") or [])
-            dropped = [c for c in now if c not in covers]
+            self._dropped = [c for c in now if c not in covers]
             for c in now:                                # renamed: the covers go along
                 room_of[c] = name
             self.opts[CONF_TARGETS] = place_room(self.opts.get(CONF_TARGETS) or [], room_of, name, covers,
                                                  domain="cover")
             rooms = dict(self.opts.get("rooms") or {})
-            for c in dropped:
+            for c in self._dropped:
                 rooms.pop(c, None)
             for c in covers:
                 if norm(facts.natural_room(c)) == norm(name):
@@ -368,20 +369,48 @@ class KnobOptionsFlow(OptionsFlow):
                 else:
                     rooms[c] = name
             self.opts["rooms"] = rooms
-            self.opts[CONF_PRESETS] = preset_positions(presets, covers, {n: user_input.get(n) for n in names},
-                                                       drop=dropped)
+            self._group, self._covers = name, covers
+            if covers and self.opts.get(CONF_PRESETS):
+                return await self.async_step_curtain_positions()
+            self.opts[CONF_PRESETS] = cover_positions(list(self.opts.get(CONF_PRESETS) or []), {},
+                                                      drop=self._dropped)
             return await self.async_step_init()
-        schema: dict[Any, Any] = {
+        return self.async_show_form(step_id="curtain_group", data_schema=vol.Schema({
             vol.Optional("name", description={"suggested_value": self._group}): TEXT,
             vol.Optional("covers", description={"suggested_value": now} if now else None): COVERS,
-        }
-        for p, n in zip(presets, names):
-            v = group_position(p, now)
-            v = v.get("default", "-") if isinstance(v, dict) else v
-            schema[vol.Optional(n, description={"suggested_value": v} if str(v) != "-" else None)] = POSITION
-        return self.async_show_form(step_id="curtain_group", data_schema=vol.Schema(schema),
-                                    description_placeholders={"group": self._group,
-                                                              "presets": ", ".join(names) or "-"})
+        }), description_placeholders={"group": self._group})
+
+    def _position_fields(self) -> dict[str, tuple[str, str]]:
+        """A field per curtain per preset, "Default · Bedroom Curtain": (cover, preset name)."""
+        out: dict[str, tuple[str, str]] = {}
+        for c in self._covers:
+            s = self.hass.states.get(c)
+            label = (s.attributes.get("friendly_name") if s else None) or c
+            for p in self.opts.get(CONF_PRESETS) or []:
+                n = str(p.get("name"))
+                key = f"{n} · {label}"
+                while key in out:
+                    key += " "
+                out[key] = (c, n)
+        return out
+
+    async def async_step_curtain_positions(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Each curtain's own position per preset."""
+        presets = list(self.opts.get(CONF_PRESETS) or [])
+        fields = self._position_fields()
+        if user_input is not None:
+            values: dict[str, dict[str, Any]] = {c: {} for c in self._covers}
+            for key, (c, n) in fields.items():
+                values[c][n] = user_input.get(key)
+            self.opts[CONF_PRESETS] = cover_positions(presets, values, drop=self._dropped)
+            return await self.async_step_init()
+        by_name = {str(p.get("name")): p for p in presets}
+        schema: dict[Any, Any] = {}
+        for key, (c, n) in fields.items():
+            v = cover_position(by_name[n], c)
+            schema[vol.Optional(key, description={"suggested_value": v} if str(v) != "-" else None)] = POSITION
+        return self.async_show_form(step_id="curtain_positions", data_schema=vol.Schema(schema),
+                                    description_placeholders={"group": self._group})
 
     # --- every device, in order, and the presets ---
     async def async_step_devices(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

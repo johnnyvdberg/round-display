@@ -320,12 +320,16 @@ def test_suggest_rooms():
 def test_suggest_presets():
     pr = [{"name": "Open", "position": 100}, {"name": "Default", "position": {"default": 60, "cover.old": 20}},
           {"name": "Closed", "position": 0}]
-    out = S.preset_positions(pr, ["cover.a", "cover.b"], {"Open": None, "Default": 40, "Closed": ""}, drop=["cover.old"])
-    check(out[0]["position"] == 100 and out[2]["position"] == 0, "presets: empty keeps the preset's own")
-    check(out[1]["position"] == {"default": 60, "cover.a": 40, "cover.b": 40}, f"presets: per cover {out[1]}")
-    check(S.group_position(out[1], ["cover.a", "cover.b"]) == 40, "presets: the group's shared position")
-    out = S.preset_positions(out, ["cover.a", "cover.b"], {}, drop=[])
-    check(out[1]["position"] == 60, "presets: back to one number when no cover differs")
+    vals = {"cover.a": {"Open": 100, "Default": 45, "Closed": 0},
+            "cover.b": {"Open": 100, "Default": 70, "Closed": 0},
+            "cover.c": {"Open": None, "Default": 60, "Closed": ""}}
+    out = S.cover_positions(pr, vals, drop=["cover.old"])
+    check(out[0]["position"] == 100 and out[2]["position"] == 0, "presets: open and closed stay one number")
+    check(out[1]["position"] == {"default": 60, "cover.a": 45, "cover.b": 70}, f"presets: each its own {out[1]}")
+    check([S.cover_position(out[1], c) for c in ("cover.a", "cover.b", "cover.c")] == [45, 70, 60],
+          "presets: where each curtain goes")
+    out = S.cover_positions(out, {"cover.a": {"Default": 60}, "cover.b": {"Default": 60}})
+    check(out[1]["position"] == 60, "presets: back to one number when no curtain differs")
 
 
 def test_suggest_energy():

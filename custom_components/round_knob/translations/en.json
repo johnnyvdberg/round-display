@@ -88,7 +88,7 @@
         }
       },
       "curtain_group": {
-        "description": "The curtains of {group}, and where they go for each preset ({presets}). A position left empty: the preset's own. Take every cover away to remove the group.",
+        "description": "The curtains of {group}. Take every curtain away to remove the group.",
         "data": {
           "name": "Name (a room's name puts them in that room)",
           "covers": "Curtains"
@@ -131,6 +131,9 @@
           "charger_2_name": "Charger 2: name",
           "charger_2_spots": "Charger 2: spots"
         }
+      },
+      "curtain_positions": {
+        "description": "Where each curtain of {group} goes for each preset (0 closed, 100 open). Each curtain can have its own in-between position. Left empty: the preset's own position."
       }
     }
   },
