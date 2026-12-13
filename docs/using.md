@@ -1,0 +1,51 @@
+# Using the knob
+
+## Screens
+
+The screens carry no gesture hints; this is the whole vocabulary.
+- **Home:** a summary of one room: its temperature if it has a thermostat (else how many devices
+  are on) and a line per kind of device. No screen shows the room's name. Waking the screen
+  comes back to the screen it showed (the menu, if open, is closed).
+  **Turn:** the next room. **Tap:** the room's last-used device.
+- **Device:** the dial. **Turn:** set it. **Tap:** back to the room.
+- **Curtains** (a room's covers): one ring each, nested, the first outermost; a ring is lit as far
+  as its cover is open. **Turn left:** all of them to the next more open preset (Closed →
+  Default → Open), **right:** the next more closed one; the presets show in the gap at the
+  bottom. **Tap a ring:** the knob moves that cover alone (left opens); **tap the middle:** back to
+  all of them, and again to the room. The presets and the names come from Home Assistant.
+  Nothing goes to Home Assistant until the knob rests for 0.4 s: a quick turn through Default to
+  Open sends Open only.
+- **Lights** (a room's lights, a Hue room for example): one ring, the room's brightness, lit from
+  the left. **Turn:** dim or brighten all of them together; all the way left turns them off.
+  **Tap the ring:** scenes. **Turn** one detent per scene, from Off (left) to the room's scenes,
+  shown in the gap at the bottom; **tap the ring** again for brightness. **Tap the middle:** back
+  to the room. The scenes are the room's `scene` entities in Home Assistant.
+- **Energy** (in the menu, when Home Assistant sends energy sensors): three pages. **Turn**
+  between them: the power flowing between the grid, solar, the battery and the house (dots run the
+  way it goes, faster the more there is, like Home Assistant's energy page), what the house uses
+  now, and what it used today; on the last two the ring shows where it came from. With a gas
+  meter, a fourth page: gas today, the ring full at an average day this month. **Tap:** back
+  to the room.
+- **Long press** anywhere: the radial menu, the room's devices around the edge (7 at most) and
+  Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
+  middle shows its value) and let go. Let go in the middle to close it.
+- **Radar** (in the menu, last before Settings): local air traffic. See [radar.md](radar.md).
+- **Settings:** Wi-Fi & setup, display (brightness and rotation: tap one, turn the knob), USB drive, haptics, update, and
+  *Debug* (fps counter, full-screen stress test, touch log; all off at every start). Turn the knob to light a row (it
+  scrolls to the middle) and tap it; a finger scrolls the list too.
+- **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
+  when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
+  device list, the knob shows two demo rooms.
+- **Look:** the housing is bright red, so the screen is black with warm whites and one cool
+  accent, teal (`#5FD4CC`), the red's complement. Type is Jost, a geometric sans, light for the
+  numbers; icons are Material Symbols Rounded. Both are converted in `main/fonts/`
+  (`make_fonts.sh`, licences in `fonts/README.md`).
+
+## Wi-Fi and the setup page
+
+Wi-Fi is on only while the setup screen is open (10 minutes at most without a request). The setup
+page needs the one-time token from the QR code, so only someone who can see the screen can change
+settings. Done (or Skip) on that screen restarts the knob: once Wi-Fi has run,
+lwIP's task (`tiT`) can't be stopped, and a restart gives its RAM back (settings are already in
+flash). Leaving the screen from the console (`open home`, `wifi off`) doesn't restart, so tests can
+cycle Wi-Fi.

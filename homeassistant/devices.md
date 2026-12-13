@@ -1,0 +1,87 @@
+# Supported devices
+
+What the knob does with each kind of device, and the energy and car pages. The options are under
+*Configure* on the integration (or the blueprint's inputs).
+
+| domain | the knob sets | range |
+|---|---|---|
+| `light` | brightness of all of a room's lights together (0 = off) | 0–100 % |
+| `scene` | turned on from the lights screen | — |
+| `cover` | position, or all of a room's covers to a preset | 0–100 % |
+| `fan` | speed | 0–100 % |
+| `media_player` | volume | 0–100 % |
+| `climate` | target temperature | the entity's min–max and step |
+| `number`, `input_number` | value | the entity's min–max and step |
+
+The dial shows two values. The dim stripes and the big number are what you asked for. The bright
+stripes are what Home Assistant reports, for example a light that is still fading or a cover still
+moving. When a device is changed somewhere else, the knob follows once you stop turning.
+
+**Lights and scenes.** A room's lights are one item in the knob's menu and share one screen.
+Turning dims or brightens all of them to the same level (all the way left is off). A tap on the
+ring switches to scenes: each detent turns on the next scene, and left of the first is Off. Add the
+scenes to the knob's devices with the lights, in the order the knob should offer them. For a
+Hue setup, pick the Hue room's lights (or just its group light, `light.living_room`) and its
+scenes (`scene.living_room_relax`...). A Hue scene without an area in Home Assistant goes to the
+area named like its Hue room. The knob shows a scene's name without the area's name in front.
+
+**Curtains.** A room's covers share one screen, a ring each. Turning left moves all of them to
+the next more open preset, turning right to the next more closed one; a tap on a ring hands the
+knob to that cover alone. The knob sends a curtain's new position once it has rested for 0.4 s,
+so turning through several presets moves the motors once, to the last one. The presets are the *Curtain presets* option (blueprint: input), a list of names
+and positions, most open to most closed or in any order (the knob sorts them by how open they
+leave the room). A position is one number for every cover, or one per cover:
+
+```yaml
+- name: Open
+  position: 100
+- name: Default
+  position: {default: 60, cover.far_side: 30}
+- name: Closed
+  position: 0
+```
+
+A cover that a preset doesn't name (and that has no `default`) stays where it is. With an empty
+list there are no presets: turning moves no curtains until you tap a ring.
+
+**Energy.** Fill in the optional *Energy* sensors (at least grid power, or a gas
+meter) and the knob's menu gets an Energy item, next to Settings. Its pages are below, and the
+knob turns between them:
+
+- **Flow:** the power going between the grid, solar, the battery and the house. Dots run along
+  the lines the way it goes, faster the more there is, as on Home Assistant's energy page.
+- **Now:** what the house uses now. The ring shows where it comes from: teal for solar, grey for
+  the battery, white for the grid.
+- **Today:** what it used today. The ring shows the share it made itself.
+- **Gas:** the gas used today, how much flows now, and how today compares with an average day
+  this month. Its ring is a full circle, from the top round: all teal is an average day: below it part of the ring stays grey, above
+  it what is over the average runs round again, brighter and bolder. It needs *Gas today*, a meter that starts at 0
+  each day. *Gas this month* (a monthly meter) gives the average, and *Gas flow* gives the
+  current flow. Gas in m³, litres or ft³.
+
+Grid power is positive when it comes from the grid, and battery power is positive when the
+battery discharges. Use the switches if your sensors count the other way. The daily values
+need meters that start at 0 each day, such as daily utility meters. Home Assistant sends the
+values only when the knob asks: when it connects, when its screen wakes, and every 10 seconds
+while an Energy page is open. A power sensor that updates every second doesn't fill the
+Bluetooth link, and nothing is sent while the screen is off.
+
+**Car and chargers.** Fill in the optional *Car and chargers* entities (the car's
+battery, or a public charger's free spots) and the menu gets a Car item, next to Energy. Turning
+goes between its two pages:
+
+- **Car:** your car's picture, its battery (the ring: bright up to the charge, dim up to the
+  charge limit), what it does (*Charging · 11 kW*, *Plugged in*, *Driving*, *Parked*, *Asleep*)
+  and its range. TeslaMate's MQTT discovery entities fit (battery level, charge limit, range,
+  charger power, charging state, plugged in, state); any others do too. Range in km or mi,
+  power in kW or W.
+- **Chargers:** a ring per charger, outer the first, inner the second, a piece per spot: thick
+  and teal when free, thin and grey in use. The big number is the first charger's free spots.
+  The bell is the charge wish (an `input_boolean` or switch): lit and ringing when on, crossed
+  out when off. A tap on it switches the wish; anywhere else goes home. A free-spots sensor can
+  report more than there are spots: the knob clamps it.
+
+Like the energy, the car goes out only when the knob asks: when it connects, when its screen
+wakes, and every 10 seconds while a car page is open. The picture is built into the firmware:
+`knob_starter/main/images/car.c`, made with `tools/make_image.py` (another car: run it on
+your own picture, transparent background, and build).

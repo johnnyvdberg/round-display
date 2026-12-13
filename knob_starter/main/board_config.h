@@ -107,7 +107,7 @@
 #define BOARD_USB_DISK            1       /* "USB drive" mode: the SD card as a USB stick (usbdisk.h) */
 
 /* ---------------------------------------------------------------------------- power ----
- * Each switch can be turned off on its own, so every step can be measured (README, "Power").
+ * Each switch can be turned off on its own, so every step can be measured (docs/power.md).
  * power.c applies them; nothing here changes what the board's pins are wired to. */
 #define BOARD_PM_ENABLE           1     /* esp_pm: CPU 240 MHz while LVGL renders, BOARD_PM_MIN_MHZ
                                            otherwise (needs CONFIG_PM_ENABLE in sdkconfig)       */
