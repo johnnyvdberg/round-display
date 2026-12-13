@@ -23,8 +23,8 @@ DOMAINS = ("light", "cover", "fan", "media_player", "climate", "number", "input_
 ENERGY_KEYS = ("grid", "solar", "battery", "home", "day_in", "day_out", "day_solar", "day_home",
                "gas_day", "gas_avg", "gas_rate")
 CAR_KEYS = ("battery", "limit", "range", "power", "charging", "plugged", "wish",
-            "inside", "outside", "climate", "locked", "doors", "windows", "trunk", "frunk", "sentry",
-            "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr")
+            "inside", "outside", "climate", "locked", "doors", "door_fl", "door_fr", "door_rl", "door_rr",
+            "windows", "trunk", "frunk", "sentry", "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr")
 CAR_ON = ("on", "true", "charging", "starting", "yes", "open", "opening")
 UNKNOWN = ("unavailable", "unknown", None)
 
@@ -200,7 +200,7 @@ def car_value(key: str, st: str | None, unit: str, dc: str = "") -> str:
         if low in ("off", "false"):         # TeslaMate's: off, which Home Assistant shows as Locked
             return "1" if dc == "lock" else "0"
         return "1" if low in ("locked", "locking") else "0"
-    if key in ("charging", "plugged", "wish", "doors", "windows", "trunk", "frunk", "sentry"):
+    if key in ("charging", "plugged", "wish", "doors", "windows", "trunk", "frunk", "sentry") or key.startswith("door_"):
         return "1" if low in CAR_ON else "0"
     v = _float(st)
     if v is None:

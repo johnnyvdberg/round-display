@@ -101,19 +101,27 @@ so on are filled in on the next page for you to check. A charge-wish switch name
 public charger's free spots) and the menu gets a Car item, next to Energy. Turning goes through
 its pages, each shown only once its entities are set:
 
-- **Car:** your car's picture, its battery (the ring: bright up to the charge, dim up to the
-  charge limit), what it does (*Charging · 11 kW*, *Plugged in*, *Driving*, *Parked*, *Asleep*)
-  and its range. TeslaMate's MQTT discovery entities fit (battery level, charge limit, range,
-  charger power, charging state, plugged in, state); any others do too. Range in km or mi,
-  power in kW or W.
+- **Car:** what it does on top (*Parked*, *Plugged in*, *Driving*, *Asleep*), the range big,
+  the charge and its limit under it (*78 % · limit 80 %*; the ring: bright up to the charge, dim
+  up to the limit), then a row of three: what needs a look first, in coral (*Unlocked*, *Door
+  open*, *Windows open*, *Trunk open*, *Tyre low*), then the lock, the inside temperature (teal
+  while the climate runs) and *Sentry*. Your car's picture at the bottom. Charging: *Charging*
+  with a bolt, *64 % → 80 %*, the power instead of the row, and on the ring the stretch from the
+  charge to the limit pulses, the limit a white stripe. TeslaMate's MQTT discovery entities fit
+  (battery level, charge limit, range, charger power, charging state, plugged in, state); any
+  others do too. Range in km or mi, power in kW or W.
 - **Climate:** the inside temperature, big, with the outside one below and whether the climate
   is on. The ring is a scale from -10 to 40 °C: teal up to the inside temperature while the
   climate runs, dim when it's off, and a white mark at the outside one. °C or °F; the climate
   a climate entity (on unless *off*), a switch or a binary sensor.
-- **Security:** a lock, *Locked* or *Unlocked*, what's open (*Doors · Trunk open*, or *All
-  closed*) and *Sentry on*. The ring is dim when locked and all closed, coral otherwise. The lock
-  a `lock` or a binary sensor (one of class `lock` is on when unlocked, TeslaMate's way); doors,
-  windows, trunk and frunk binary sensors or covers, on or open when open.
+- **Security:** the car from above, like the tyres: each door on its side, teal when closed,
+  coral and swung out when open, the frunk and trunk at its ends, the lock in the middle and
+  *Open* or *Closed* at each door's corner; below, *Locked · Sentry on*, or *Windows open* in
+  coral. The ring has a piece at each door, the frunk at the top and the trunk at the bottom.
+  The lock a `lock` or a binary sensor (one of class `lock` is off when locked, TeslaMate's
+  way); doors, windows, trunk and frunk binary sensors or covers, on or open when open. Each
+  door can have its own entity (*Door front left*, the driver's side on a left-hand-drive car,
+  and so on; TeslaMate has them); a door without one shows the *Doors* entity, if set.
 - **Tyres:** the car from above with each tyre's pressure at its corner, and an arc per tyre on
   the ring. A tyre turns coral when it is under 2.4 bar, or 0.3 bar below the fullest. bar, psi
   or kPa.

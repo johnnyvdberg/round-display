@@ -306,6 +306,20 @@ static void test_dial_press(void)
     app_on_back();                           /* a long press: home */
     tick(10);
     CHECK(fake_view == UI_VIEW_HOME);
+
+    /* after sleep: the screen it showed, or (the setting) home */
+    app_on_menu_pick(6);
+    tick(10);
+    app_sleep();
+    app_wake();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_DIAL);
+    app_set_wake_home(true);
+    app_sleep();
+    app_wake();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
+    app_set_wake_home(false);
 }
 
 static void test_no_ui_without_lock(void)
@@ -717,9 +731,12 @@ static void test_car_screens(void)
     tick(10);
     CHECK(fake_view == UI_VIEW_HOME);
     CHECK_STR(fake_cover.title, "Car");
-    CHECK_STR(fake_cover.value, "64");
+    CHECK_STR(fake_cover.value, "312");      /* the range leads */
+    CHECK_STR(fake_cover.unit, "km");
     CHECK_STR(fake_cover.line, "Charging \xC2\xB7 11 kW");
+    CHECK_STR(fake_cover.sub, "64 % \xE2\x86\x92 80 %");
     CHECK(fake_cover.on == 640 && fake_cover.dim == 800);
+    CHECK(fake_cover.pulse && fake_cover.mark == 800);   /* charging: the stretch pulses, the limit white */
     fake_clear_sent();
     tick(10000);
     tick(200);
@@ -771,6 +788,12 @@ static void test_car_more(void)
     CHECK(fake_car.tyre[0] == 29 && fake_car.tyre[3] == 22);
     /* 2.5 is 0.4 below the fullest; 2.2 is under 2.4 as well */
     CHECK(!fake_car.tyre_low[0] && !fake_car.tyre_low[1] && fake_car.tyre_low[2] && fake_car.tyre_low[3]);
+    /* no door of its own: each shows the doors' one; frunk and trunk their own */
+    CHECK(fake_car.door[0] == 1 && fake_car.door[3] == 1 && fake_car.door[4] == 0 && fake_car.door[5] == 1);
+    fake_ha("K door_fl 0\nK door_fr 0\nK door_rl 1\nK door_rr 0\n");   /* each door: those win */
+    tick(10);
+    CHECK(fake_car.door[0] == 0 && fake_car.door[2] == 1 && fake_car.door[3] == 0);
+    CHECK(!fake_car.charging && !strcmp(fake_car.state, ""));
     static const int order[] = { UI_CAR_CLIMATE, UI_CAR_SECURITY, UI_CAR_TYRES, UI_CAR_CAR };
     for (int i = 0; i < 4; i++) {
         app_knob(1, 200);
@@ -792,6 +815,27 @@ static void test_car_more(void)
     CHECK(fake_car_page == UI_CAR_CAR);
     app_on_back();
     tick(10);
+
+    /* the home cover, parked: the range, the charge and the state, what needs a look in coral */
+    connect("V 2\nL 1\nD 0 0 100 1 % Hall Lamp\nR 0 light Hall\nS 0 0\nX 0 off\n"
+            "K battery 78\nK limit 80\nK range 312\nK charging 0\nK inside 18.4\nK locked 1\nK trunk 1\n"
+            "K tyre_fl 2.9\nK tyre_fr 2.9\nK tyre_rl 2.9\nK tyre_rr 2.9\nT online\n");
+    app_on_menu_pick(APP_MENU_CAR);
+    tick(10);
+    CHECK_STR(fake_car.state, "Parked");
+    app_on_back();
+    tick(10);
+    CHECK(fake_view == UI_VIEW_HOME);
+    CHECK_STR(fake_cover.value, "312");
+    CHECK_STR(fake_cover.line, "78 % \xC2\xB7 Parked");
+    CHECK_STR(fake_cover.sub, "Locked \xC2\xB7 18\xC2\xB0 inside");
+    CHECK_STR(fake_cover.flag, "Trunk open");
+    CHECK(!fake_cover.pulse && fake_cover.mark == -1);
+
+    /* more than two things: the first two, the rest counted */
+    fake_ha("K locked 0\nK door_fl 1\nK door_rr 1\nK tyre_rl 2.0\n");
+    tick(10);
+    CHECK_STR(fake_cover.flag, "Unlocked \xC2\xB7 doors open +2");
 }
 
 /* ---------------------------------------------------------------- covers ---- */

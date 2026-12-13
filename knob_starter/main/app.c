@@ -327,6 +327,8 @@ static void energy_item(ui_menu_item_t *it);
 static void energy_get(ui_energy_t *e);
 static void car_item(ui_menu_item_t *it);
 static void car_get(ui_car_t *c);
+static void car_flag(const ui_car_t *k, char *buf, size_t n);
+static void car_quiet(const ui_car_t *k, char *buf, size_t n);
 static void open_energy(void);
 static void open_car(void);
 static void car_refresh(void);
@@ -486,12 +488,25 @@ static void cover_fill(const cov_t *cv, ui_cover_t *c)
         copy_utf8(c->value, it.value[0] ? it.value : "-", sizeof c->value);
         copy_utf8(c->unit, it.unit[0] == ' ' ? it.unit + 1 : it.unit, sizeof c->unit);
         copy_utf8(c->line, k.has_battery && k.line[0] ? k.line : it.state, sizeof c->line);
+        c->line_color = k.charging ? UI_LINE_ACCENT : UI_LINE_MUTED;
         if (k.has_battery) {                 /* bright to the charge, dim to the limit, as inside */
             c->on = (int16_t)(k.battery * 10);
             c->dim = (int16_t)(k.has_limit ? k.limit * 10 : 0);
+            if (k.has_range) {               /* the range leads; the charge goes under it */
+                snprintf(c->value, sizeof c->value, "%d", k.range);
+                copy_utf8(c->unit, "km", sizeof c->unit);
+                if (!k.charging)
+                    snprintf(c->line, sizeof c->line, "%d %%%s%s", k.battery, k.state[0] ? " \xC2\xB7 " : "", k.state);
+            }
+            if (k.charging) {                /* the stretch to the limit pulses, the limit white */
+                c->pulse = k.has_limit && k.limit > k.battery;
+                c->mark = (int16_t)(k.has_limit ? k.limit * 10 : -1);
+                if (k.has_range && k.has_limit) snprintf(c->sub, sizeof c->sub, "%d %% \xE2\x86\x92 %d %%", k.battery, k.limit);
+                else if (k.has_range) snprintf(c->sub, sizeof c->sub, "%d %%", k.battery);
+            }
         }
-        int v;
-        c->line_color = targets_car(CAR_CHARGING, &v) && v > 0 ? UI_LINE_ACCENT : UI_LINE_MUTED;
+        if (!k.charging) car_quiet(&k, c->sub, sizeof c->sub);   /* "Locked · 18° inside" */
+        car_flag(&k, c->flag, sizeof c->flag);                    /* "Unlocked · trunk open" */
         break;
     }
     case COV_RADAR:
@@ -706,6 +721,9 @@ static void car_refresh(void);
 
 void app_sleep(void) { s_screen_on = false; }
 
+static volatile bool s_wake_home;
+void app_set_wake_home(bool home) { s_wake_home = home; }
+
 /* back to the screen it showed (the menu closed), drawn again from what is known now */
 void app_wake(void)
 {
@@ -720,6 +738,11 @@ void app_wake(void)
     app_flush_send();
     if (plat_lock()) { ui_wake(); plat_unlock(); }
     app_refresh_home();
+    if (s_wake_home && app_view() != UI_VIEW_HOME) {   /* the setting: home, not where it was */
+        show_home();
+        show_mismatch();
+        return;
+    }
     switch (app_view()) {
     case UI_VIEW_DIAL:   if (targets_get(app_sel)) show_target(); else show_home(); break;
     case UI_VIEW_COVERS: group_update(); break;
@@ -824,6 +847,13 @@ static void car_get(ui_car_t *c)
     if ((c->has_range = targets_car(CAR_RANGE, &v))) c->range = MAX2(0, (v + 5) / 10);
     if ((c->has_wish = targets_car(CAR_WISH, &v))) c->wish = v > 0;
     car_line(false, c->line, sizeof c->line);
+    car_line(true, c->state, sizeof c->state);
+    if (c->state[0] >= 'a' && c->state[0] <= 'z') c->state[0] = (char)(c->state[0] - 32);
+    c->charging = targets_car(CAR_CHARGING, &v) && v > 0;
+    if (targets_car(CAR_POWER, &v) && v > 0) {
+        if (v % 10) snprintf(c->power, sizeof c->power, "%d.%d kW", v / 10, v % 10);
+        else snprintf(c->power, sizeof c->power, "%d kW", v / 10);
+    }
     if ((c->has_inside = targets_car(CAR_INSIDE, &v))) c->inside = v;
     if ((c->has_outside = targets_car(CAR_OUTSIDE, &v))) c->outside = v;
     if ((c->has_climate = targets_car(CAR_CLIMATE, &v))) c->climate = v > 0;
@@ -831,6 +861,14 @@ static void car_get(ui_car_t *c)
     if ((c->has_sentry = targets_car(CAR_SENTRY, &v))) c->sentry = v > 0;
     static const car_key_t OPEN[4] = { CAR_DOORS, CAR_WINDOWS, CAR_TRUNK, CAR_FRUNK };
     for (int b = 0; b < 4; b++) if (targets_car(OPEN[b], &v) && v > 0) c->open |= 1 << b;
+    c->has_windows = targets_car(CAR_WINDOWS, &v);
+    /* each door; without its own, the doors' one (all four alike) */
+    int all = targets_car(CAR_DOORS, &v) ? v > 0 : -1;
+    for (int d = 0; d < 4; d++)
+        c->door[d] = (int8_t)(targets_car((car_key_t)(CAR_DOOR_FL + d), &v) ? v > 0 : all);
+    c->door[4] = (int8_t)(targets_car(CAR_FRUNK, &v) ? v > 0 : -1);
+    c->door[5] = (int8_t)(targets_car(CAR_TRUNK, &v) ? v > 0 : -1);
+    for (int d = 0; d < 4; d++) if (c->door[d] > 0) c->open |= UI_OPEN_DOORS;
     /* a tyre is low under 2.4 bar, or 0.3 bar under the fullest */
     int top = -1;
     for (int t = 0; t < 4; t++) {
@@ -854,7 +892,10 @@ static int car_pages(int page[UI_CAR_PAGES])
     int n = 0, v;
     if (targets_car(CAR_BATTERY, &v)) page[n++] = UI_CAR_CAR;
     if (targets_car(CAR_INSIDE, &v) || targets_car(CAR_OUTSIDE, &v)) page[n++] = UI_CAR_CLIMATE;
-    if (targets_car(CAR_LOCKED, &v)) page[n++] = UI_CAR_SECURITY;
+    static const car_key_t SEC[] = { CAR_LOCKED, CAR_DOORS, CAR_DOOR_FL, CAR_DOOR_FR, CAR_DOOR_RL, CAR_DOOR_RR,
+                                     CAR_TRUNK, CAR_FRUNK };
+    for (size_t i = 0; i < sizeof SEC / sizeof SEC[0]; i++)
+        if (targets_car(SEC[i], &v)) { page[n++] = UI_CAR_SECURITY; break; }
     for (int t = 0; t < 4; t++)
         if (targets_car((car_key_t)(CAR_TYRE_FL + t), &v)) { page[n++] = UI_CAR_TYRES; break; }
     if (targets_charger(0) || targets_charger(1) || targets_car(CAR_WISH, &v)) page[n++] = UI_CAR_CHARGERS;
@@ -987,6 +1028,41 @@ static void energy_item(ui_menu_item_t *it)
         snprintf(it->value, sizeof it->value, "%d.%d", e.gas_day / 1000, e.gas_day % 1000 / 100);
         copy_utf8(it->unit, " m\xC2\xB3", sizeof it->unit);
         copy_utf8(it->state, "gas today", sizeof it->state);
+    }
+}
+
+/* what needs a look, for the home cover's coral line: "Unlocked · trunk open · tyre low" */
+static void car_flag(const ui_car_t *k, char *buf, size_t n)
+{
+    const char *what[6];
+    int w = 0, doors = 0;
+    for (int d = 0; d < 4; d++) doors += k->door[d] > 0;
+    if (k->has_locked && !k->locked) what[w++] = "unlocked";
+    if (doors == 1) what[w++] = "door open";
+    else if (doors > 1) what[w++] = "doors open";
+    if (k->open & UI_OPEN_WINDOWS) what[w++] = "windows open";
+    if (k->open & UI_OPEN_TRUNK) what[w++] = "trunk open";
+    if (k->open & UI_OPEN_FRUNK) what[w++] = "frunk open";
+    bool low = false;
+    for (int t = 0; t < 4; t++) low |= k->tyre_low[t];
+    if (low && w < 6) what[w++] = "tyre low";
+    size_t len = 0;
+    buf[0] = 0;
+    for (int i = 0; i < w && i < 2 && len < n; i++)       /* two fit the cover; the rest counted */
+        len += (size_t)snprintf(buf + len, n - len, "%s%s", i ? " \xC2\xB7 " : "", what[i]);
+    if (w > 2 && len < n) snprintf(buf + len, n - len, " +%d", w - 2);
+    if (buf[0] >= 'a' && buf[0] <= 'z') buf[0] = (char)(buf[0] - 32);
+}
+
+/* all well: "Locked · 18° inside" (the lock only when locked: unlocked is the flag's) */
+static void car_quiet(const ui_car_t *k, char *buf, size_t n)
+{
+    size_t len = 0;
+    buf[0] = 0;
+    if (k->has_locked && k->locked) len += (size_t)snprintf(buf, n, "Locked");
+    if (k->has_inside && len < n) {
+        int t = k->inside < 0 ? -((-k->inside + 5) / 10) : (k->inside + 5) / 10;   /* whole degrees */
+        len += (size_t)snprintf(buf + len, n - len, "%s%d\xC2\xB0 inside", len ? " \xC2\xB7 " : "", t);
     }
 }
 

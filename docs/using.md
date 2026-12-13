@@ -8,8 +8,11 @@ The screens carry no gesture hints; this is the whole vocabulary.
   heating), *Curtains*, then each other device. After them, the house's: *Energy* and *Car* (when
   Home Assistant sends them), *Radar* (a still of the map around home, no ring) and *Settings*
   (no ring: the firmware version, the battery, and a coral note when anything in Debug is on).
-  The dots under the cover show where you are. Waking the screen comes back to the screen it
-  showed (the menu, if open, is closed).
+  The dots under the cover show where you are. The *Car* cover leads with the range, the charge
+  and what it does under it (*78 % · Parked*), the lock and the inside temperature below, and in
+  coral what needs a look (*Unlocked · trunk open*); while it charges, the ring's stretch from
+  the charge to the limit pulses. Waking the screen comes back to the screen it showed (the menu,
+  if open, is closed), or to home with Settings > *After sleep: home*.
   **Turn:** the next cover, round and round. **Tap:** open it (the room's lights, the dial, the
   Energy or Car pages, the radar, Settings); coming back lands on the same cover.
   **Swipe** left or right: the next or previous room, on the same cover if it has one.
@@ -40,7 +43,8 @@ The screens carry no gesture hints; this is the whole vocabulary.
   middle shows its value) and let go. Let go in the middle to close it.
 - **Radar** (its cover on home, or the menu, last before Settings): local air traffic. See [radar.md](radar.md).
 - **Settings:** Wi-Fi & setup, display (brightness, rotation and colours: tap one, turn the knob), USB drive, haptics,
-  room names (on the home screen's titles: "Living room · Lights", or just "Lights"), update, and
+  room names (on the home screen's titles: "Living room · Lights", or just "Lights"), after sleep
+  (*home*, or *last screen*: what the screen shows when it wakes; the last screen by default), update, and
   *Debug* (fps counter, full-screen stress test, touch log; all off at every start). Turn the knob to light a row (it
   scrolls to the middle) and tap it; a finger scrolls the list too.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey

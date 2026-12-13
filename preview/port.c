@@ -125,6 +125,9 @@ static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_hapt
 static bool haptics_on(void) { return s_haptics; }
 static bool toggle_rooms(void) { targets_show_rooms(!targets_rooms_shown()); return targets_rooms_shown(); }
 static bool rooms_on(void) { return targets_rooms_shown(); }
+static bool s_wake_home;
+static bool toggle_wake_home(void) { s_wake_home = !s_wake_home; app_set_wake_home(s_wake_home); return s_wake_home; }
+static bool wake_home_on(void) { return s_wake_home; }
 /* Display screen: values only; the browser's screen does not dim or turn */
 static int s_bright = 80, s_rot;
 static int brightness(int d) { s_bright += d * 5; s_bright = s_bright < 5 ? 5 : s_bright > 100 ? 100 : s_bright; return s_bright; }
@@ -155,6 +158,8 @@ static const ui_cb_t s_ui_cb = {
     .haptics_on = haptics_on,
     .toggle_rooms = toggle_rooms,
     .rooms_on = rooms_on,
+    .toggle_wake_home = toggle_wake_home,
+    .wake_home_on = wake_home_on,
     .brightness = brightness,
     .rotation = rotation,
     .palette = palette,
@@ -376,6 +381,10 @@ static void ha_car(void)
     ha_send(s_car_wish ? "K climate 1" : "K climate 0");
     ha_send("K locked 1");
     ha_send("K doors 0");
+    ha_send("K door_fl 0");
+    ha_send("K door_fr 0");
+    ha_send("K door_rl 0");
+    ha_send(s_chg_free[0] ? "K door_rr 0" : "K door_rr 1");
     ha_send("K windows 0");
     ha_send(s_chg_free[0] ? "K trunk 0" : "K trunk 1");
     ha_send("K frunk 0");
@@ -713,6 +722,22 @@ EXPORT(set_sd)    void set_sd(int present)     { s_sd_present = present != 0; }
 /* Home Assistant through the proxy: on = the proxy connects (and is remembered) */
 EXPORT(ha_connect) void ha_connect(int on) { s_ha_up = on != 0; if (on) s_ha_paired = true; }
 EXPORT(ha_connected) int ha_connected(void) { return s_ha_up; }
+/* lines as if from Home Assistant, '\n' between them: write them to ha_text(), then ha_inject() */
+static char s_inject[LINK_WRITE_MAX + 1];
+EXPORT(ha_text) char *ha_text(void) { return s_inject; }
+EXPORT(ha_inject) void ha_inject(void)
+{
+    if (!s_ha_up) return;
+    for (char *p = s_inject, *e; *p; p = e + (*e != 0)) {
+        for (e = p; *e && *e != '\n'; e++) {}
+        char c = *e;
+        *e = 0;
+        if (*p) ha_send(p);
+        *e = c;
+    }
+    ha_flush();
+    s_inject[0] = 0;
+}
 
 /* Wi-Fi setup: what the phone does on the setup page */
 EXPORT(net_state) int net_state(void) { return s_net.state; }

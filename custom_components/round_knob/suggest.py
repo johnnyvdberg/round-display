@@ -41,6 +41,7 @@ def norm(name: str | None) -> str:
 # per field: the domains it may be (better first), a device class that settles it, the keywords
 # (better first) and words that rule an entity out
 _TYRE = ("tpms", "tyre", "tire", "pressure")
+_NOT_DOOR = ("window", "lock", "trunk", "frunk", "charge", "port", "seat", "heater", "mirror", "handle")
 CAR_RULES: dict[str, dict[str, Any]] = {
     "battery": {"domains": ("sensor",), "dc": "battery", "unit": "%",
                 "words": ("battery_level", "state_of_charge", "soc", "battery"),
@@ -75,9 +76,29 @@ CAR_RULES: dict[str, dict[str, Any]] = {
                "not": ("charge", "cable", "port", "child", "speed")},
     "doors": {"domains": ("binary_sensor", "sensor"), "dc": "door",
               "words": ("doors", "door"),
-              "not": ("trunk", "frunk", "port", "charge", "lock", "boot", "hood", "tailgate", "window")},
+              "not": ("trunk", "frunk", "port", "charge", "lock", "boot", "hood", "tailgate", "window",
+                      "front", "rear", "driver", "passenger", "left", "right")},
+    # one door each; the driver's side is the left (Tesla Fleet: df pf dr pr; TeslaMate:
+    # driver_front_door_open ...)
+    "door_fl": {"domains": ("binary_sensor", "sensor"), "dc": "door", "need": ("door", "df"),
+                "words": ("front_driver_door", "driver_front_door", "front_left_door", "left_front_door",
+                          "front_driver", "driver_front", "front_left", "df"),
+                "not": _NOT_DOOR},
+    "door_fr": {"domains": ("binary_sensor", "sensor"), "dc": "door", "need": ("door", "pf"),
+                "words": ("front_passenger_door", "passenger_front_door", "front_right_door", "right_front_door",
+                          "front_passenger", "passenger_front", "front_right", "pf"),
+                "not": _NOT_DOOR},
+    "door_rl": {"domains": ("binary_sensor", "sensor"), "dc": "door", "need": ("door", "dr"),
+                "words": ("rear_driver_door", "driver_rear_door", "rear_left_door", "left_rear_door",
+                          "rear_driver", "driver_rear", "rear_left", "dr"),
+                "not": _NOT_DOOR},
+    "door_rr": {"domains": ("binary_sensor", "sensor"), "dc": "door", "need": ("door", "pr"),
+                "words": ("rear_passenger_door", "passenger_rear_door", "rear_right_door", "right_rear_door",
+                          "rear_passenger", "passenger_rear", "rear_right", "pr"),
+                "not": _NOT_DOOR},
     "windows": {"domains": ("binary_sensor", "sensor", "cover"), "dc": "window",
-                "words": ("windows", "window"), "not": ("sunroof", "heater", "defrost")},
+                "words": ("windows", "window"),
+                "not": ("sunroof", "heater", "defrost", "front", "rear", "driver", "passenger", "left", "right")},
     "trunk": {"domains": ("cover", "binary_sensor", "sensor"),
               "words": ("rear_trunk", "trunk", "boot", "tailgate", "liftgate"),
               "not": ("frunk", "front")},

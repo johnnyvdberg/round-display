@@ -100,6 +100,7 @@ typedef enum { CAR_BATTERY, CAR_LIMIT, CAR_RANGE, CAR_POWER, CAR_CHARGING, CAR_P
                CAR_INSIDE, CAR_OUTSIDE, CAR_CLIMATE,                    /* °C; climate 0/1 */
                CAR_LOCKED, CAR_DOORS, CAR_WINDOWS, CAR_TRUNK, CAR_FRUNK, CAR_SENTRY,   /* 0/1, 1 = open */
                CAR_TYRE_FL, CAR_TYRE_FR, CAR_TYRE_RL, CAR_TYRE_RR,     /* bar */
+               CAR_DOOR_FL, CAR_DOOR_FR, CAR_DOOR_RL, CAR_DOOR_RR,     /* 0/1, 1 = open; left: the driver's */
                CAR_COUNT } car_key_t;
 #define CHARGERS_MAX     2
 #define CHARGER_SPOTS    4       /* spots drawn per charger */

@@ -305,6 +305,46 @@ blueprint:
             entity:
               filter:
                 - domain: [binary_sensor, sensor]
+        car_door_fl:
+          name: Door front left
+          description: >-
+            On (or open) while this door is open. The driver's side is the left. The knob draws each door on the car; without
+            them all four show Doors.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, sensor]
+        car_door_fr:
+          name: Door front right
+          description: >-
+            On (or open) while this door is open. The knob draws each door on the car; without
+            them all four show Doors.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, sensor]
+        car_door_rl:
+          name: Door rear left
+          description: >-
+            On (or open) while this door is open. The knob draws each door on the car; without
+            them all four show Doors.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, sensor]
+        car_door_rr:
+          name: Door rear right
+          description: >-
+            On (or open) while this door is open. The knob draws each door on the car; without
+            them all four show Doors.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, sensor]
         car_windows:
           name: Windows
           description: >-
@@ -452,6 +492,10 @@ variables:
     climate: !input car_climate
     locked: !input car_locked
     doors: !input car_doors
+    door_fl: !input car_door_fl
+    door_fr: !input car_door_fr
+    door_rl: !input car_door_rl
+    door_rr: !input car_door_rr
     windows: !input car_windows
     trunk: !input car_trunk
     frunk: !input car_frunk
@@ -733,7 +777,7 @@ action:
                     {%- set v = 1 if state_attr(e, 'device_class') == 'lock' else 0 -%}
                   {%- elif key == 'locked' -%}
                     {%- set v = 1 if st | lower in ['locked', 'locking'] else 0 -%}
-                  {%- elif key in ['charging', 'plugged', 'wish', 'doors', 'windows', 'trunk', 'frunk', 'sentry'] -%}
+                  {%- elif key in ['charging', 'plugged', 'wish', 'doors', 'windows', 'trunk', 'frunk', 'sentry'] or key.startswith('door_') -%}
                     {%- set v = 1 if st | lower in ['on', 'true', 'charging', 'starting', 'yes', 'open', 'opening'] else 0 -%}
                   {%- elif states(e) | float(none) is none -%}
                     {%- set v = '-' -%}

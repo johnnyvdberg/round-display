@@ -292,7 +292,22 @@ TESLA = [E("sensor.model_y_battery_level", "Battery level", "battery", "battery_
          E("sensor.model_y_tire_pressure_rear_right", "Tire pressure rear right", "pressure", "vehicle_state_tpms_pressure_rr", "bar"),
          E("sensor.model_y_shift_state", "Shift state", "enum", "drive_state_shift_state"),
          E("sensor.model_y_odometer", "Odometer", "distance", "vehicle_state_odometer", "km"),
-         E("binary_sensor.model_y_front_driver_door", "Front driver door", "door", "vehicle_state_df")]
+         E("binary_sensor.model_y_front_driver_door", "Front driver door", "door", "vehicle_state_df"),
+         E("binary_sensor.model_y_front_passenger_door", "Front passenger door", "door", "vehicle_state_pf"),
+         E("binary_sensor.model_y_rear_driver_door", "Rear driver door", "door", "vehicle_state_dr"),
+         E("binary_sensor.model_y_rear_passenger_door", "Rear passenger door", "door", "vehicle_state_pr"),
+         E("binary_sensor.model_y_front_driver_window", "Front driver window", "window", "vehicle_state_fd_window")]
+
+# TeslaMate over MQTT, as its documentation sets it up in Home Assistant
+TESLAMATE = [E("sensor.tesla_battery_level", "Battery level", "battery", "", "%"),
+             E("binary_sensor.tesla_locked", "Locked", "lock"),
+             E("binary_sensor.tesla_doors_open", "Doors open", "door"),
+             E("binary_sensor.tesla_driver_front_door_open", "Driver front door open", "door"),
+             E("binary_sensor.tesla_passenger_front_door_open", "Passenger front door open", "door"),
+             E("binary_sensor.tesla_driver_rear_door_open", "Driver rear door open", "door"),
+             E("binary_sensor.tesla_passenger_rear_door_open", "Passenger rear door open", "door"),
+             E("binary_sensor.tesla_trunk_open", "Trunk open", "opening"),
+             E("binary_sensor.tesla_windows_open", "Windows open", "window")]
 
 
 def test_suggest_car():
@@ -306,9 +321,19 @@ def test_suggest_car():
             "sentry": "switch.model_y_sentry_mode", "tyre_fl": "sensor.model_y_tire_pressure_front_left",
             "tyre_fr": "sensor.model_y_tire_pressure_front_right", "tyre_rl": "sensor.model_y_tire_pressure_rear_left",
             "tyre_rr": "sensor.model_y_tire_pressure_rear_right", "state": "sensor.model_y_shift_state",
-            "doors": "binary_sensor.model_y_front_driver_door"}
+            "door_fl": "binary_sensor.model_y_front_driver_door",
+            "door_fr": "binary_sensor.model_y_front_passenger_door",
+            "door_rl": "binary_sensor.model_y_rear_driver_door", "door_rr": "binary_sensor.model_y_rear_passenger_door"}
     for k, v in want.items():
         check(g.get(k) == v, f"car: {k} is {v} (got {g.get(k)})")
+    check("doors" not in g, "car: one door isn't all the doors")
+    g = S.suggest_car(TESLAMATE)
+    want = {"locked": "binary_sensor.tesla_locked", "doors": "binary_sensor.tesla_doors_open",
+            "door_fl": "binary_sensor.tesla_driver_front_door_open", "door_fr": "binary_sensor.tesla_passenger_front_door_open",
+            "door_rl": "binary_sensor.tesla_driver_rear_door_open", "door_rr": "binary_sensor.tesla_passenger_rear_door_open",
+            "trunk": "binary_sensor.tesla_trunk_open", "windows": "binary_sensor.tesla_windows_open"}
+    for k, v in want.items():
+        check(g.get(k) == v, f"TeslaMate: {k} is {v} (got {g.get(k)})")
     hue = [E("light.hal", "Hal", "", ""), E("sensor.hal_temperature", "Temperature", "temperature", "", "°C"),
            E("sensor.hal_battery", "Battery", "battery", "", "%")]
     check(S.car_likeness(TESLA) > 3 * S.car_likeness(hue), "car: a car looks more like one than a motion sensor")

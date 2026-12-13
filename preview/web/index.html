@@ -287,6 +287,12 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     return;
   }
   let X = (await WebAssembly.instantiate(mod, {})).exports;
+  /* from the browser console: haLines('K locked 0\nK door_fl 1'), as if Home Assistant sent them */
+  window.haLines = text => {
+    const b = new TextEncoder().encode(text.slice(0, 240) + '\0');
+    new Uint8Array(X.memory.buffer, X.ha_text(), b.length).set(b);
+    X.ha_inject();
+  };
   const mem = () => X.memory.buffer;
   const now = () => (performance.now() >>> 0);
 

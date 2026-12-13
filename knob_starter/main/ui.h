@@ -41,6 +41,8 @@ typedef struct {
     bool (*haptics_on)(void);
     bool (*toggle_rooms)(void);       /* settings button: room names on the home screen; new state */
     bool (*rooms_on)(void);
+    bool (*toggle_wake_home)(void);   /* settings button: after sleep, home or the last screen; new state */
+    bool (*wake_home_on)(void);
     int  (*brightness)(int delta);    /* Display screen: knob detents (0 = read); returns percent */
     int  (*rotation)(int delta);      /* likewise, quarter turns clockwise; returns 0-3 */
     int  (*palette)(int set);         /* Display > Colours: the saved palette (set < 0), or save `set`
@@ -70,10 +72,12 @@ typedef struct {
     char line[40];                    /* under it: "3 of 4 on", "heating to 22°" */
     uint8_t line_color;               /* ui_line_color_t */
     char sub[40];                     /* a second, muted line: "Firmware v1.4.0" */
+    char flag[40];                    /* a coral line, for what needs a look: "Unlocked · trunk open" */
     /* UI_COVER_RING: stripes lit to on (0-1000), dim to dim (>= on), the rest grey; mark: one
      * white stripe (0-1000, -1 none); limit: the lit stripes coral, not teal */
     int16_t on, dim, mark;
     bool limit;
+    bool pulse;                       /* the stripes from on to dim pulse (the car charging) */
     uint8_t dots, dot;                /* how many covers, and which this is */
 } ui_cover_t;
 
@@ -147,13 +151,19 @@ void ui_format_power(int w, char *num, size_t n, const char **unit);
 
 /* -------------------------------------------------------------- car ----
  * The car and the public chargers near home, pages the knob turns between:
- *   UI_CAR_CAR       the car's picture, its battery (ring: bright to the charge, dim to the
- *                    charge limit), a line ("Charging · 11 kW") and the range
+ *   UI_CAR_CAR       what it does in caps ("PARKED"), the range big, the charge and its limit
+ *                    under it, then a row: what needs a look first (coral: unlocked, open, a low
+ *                    tyre), the lock, the inside temperature, sentry; the car's picture at the
+ *                    bottom. Ring: bright to the charge, dim to the limit. Charging: "CHARGING"
+ *                    with a bolt, "64 % -> 80 %", the power instead of the row, and on the ring
+ *                    the stretch from the charge to the limit pulses, the limit a white stripe
  *   UI_CAR_CLIMATE   the temperature inside, big; outside below; climate on or off. Ring: a
  *                    scale from -10 to 40 °C, lit up to inside (bright while the climate runs),
  *                    a white stripe at outside
- *   UI_CAR_SECURITY  a lock: teal locked, coral not; what is open; sentry mode. Ring: dim teal
- *                    when locked and all closed, coral otherwise
+ *   UI_CAR_SECURITY  the car from above, as the tyres: each door on its side (open: coral and
+ *                    swung out), the frunk and trunk at its ends, the lock in the middle; a word
+ *                    at each corner, and the lock, windows and sentry below. Ring: a piece at
+ *                    each door, the frunk at the top, teal closed, coral open
  *   UI_CAR_TYRES     the car from above, a pressure at each corner (coral: low). Ring: a
  *                    piece at each corner, teal or coral
  *   UI_CAR_CHARGERS  a ring per charger (outer first), a piece per spot: thick and lit when
@@ -166,6 +176,7 @@ typedef enum { UI_CAR_CAR, UI_CAR_CLIMATE, UI_CAR_SECURITY, UI_CAR_TYRES, UI_CAR
 #define UI_OPEN_WINDOWS 2
 #define UI_OPEN_TRUNK   4
 #define UI_OPEN_FRUNK   8
+#define UI_DOORS    6                 /* front left, front right, rear left, rear right, frunk, trunk */
 #define UI_CHARGERS 2
 #define UI_SPOTS    4
 typedef struct {
@@ -174,6 +185,9 @@ typedef struct {
     int range;                        /* km */
     bool wish;
     char line[32];                    /* "Charging · 11 kW", "Parked" */
+    char state[16];                   /* "Parked", "Charging", "Driving", "Asleep", "" unknown */
+    bool charging;
+    char power[24];                   /* "11 kW", "" unknown */
     int chargers;                     /* 0..UI_CHARGERS */
     struct { int free, total; } charger[UI_CHARGERS];   /* free -1: unknown */
     char name[24];                    /* the first charger's name */
@@ -182,6 +196,8 @@ typedef struct {
     bool climate;
     bool has_locked, locked, has_sentry, sentry;
     int open;                         /* UI_OPEN_*: what is open */
+    int8_t door[UI_DOORS];            /* -1 unknown, 0 closed, 1 open */
+    bool has_windows;
     int tyre[4];                      /* front left, front right, rear left, rear right: tenths of a bar, -1 unknown */
     bool tyre_low[4];
 } ui_car_t;

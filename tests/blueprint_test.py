@@ -119,6 +119,8 @@ def reset():
     put("climate.car", "heat_cool", {})
     put("binary_sensor.car_locked", "on", {"device_class": "lock"})   # TeslaMate: on is unlocked
     put("binary_sensor.car_doors", "off", {"device_class": "door"})
+    put("binary_sensor.car_door_fl", "on", {"device_class": "door"})
+    put("binary_sensor.car_door_rr", "off", {"device_class": "door"})
     put("cover.car_trunk", "open", {})
     put("switch.car_sentry", "on", {})
     put("sensor.car_tyre_fl", "42", {"unit_of_measurement": "psi"})
@@ -139,7 +141,9 @@ ENERGY = {"grid": "sensor.grid", "solar": "", "battery": "", "home": "", "day_in
 CAR = {"battery": "sensor.car_battery", "limit": "", "range": "sensor.car_range", "power": "sensor.car_power",
        "charging": "sensor.car_charging_state", "plugged": "binary_sensor.car_plugged_in", "wish": "input_boolean.laadwens",
        "inside": "sensor.car_inside", "outside": "sensor.car_outside", "climate": "climate.car",
-       "locked": "binary_sensor.car_locked", "doors": "binary_sensor.car_doors", "windows": "",
+       "locked": "binary_sensor.car_locked", "doors": "binary_sensor.car_doors",
+       "door_fl": "binary_sensor.car_door_fl", "door_fr": "", "door_rl": "", "door_rr": "binary_sensor.car_door_rr",
+       "windows": "",
        "trunk": "cover.car_trunk", "frunk": "", "sentry": "switch.car_sentry",
        "tyre_fl": "sensor.car_tyre_fl", "tyre_fr": "sensor.car_tyre_fr", "tyre_rl": "sensor.car_tyre_rl",
        "tyre_rr": "sensor.car_tyre_rr"}
@@ -272,7 +276,7 @@ def test_energy_and_set():
 
 
 CAR_LINES = ["K battery 64", "K range 312.2", "K power 11.0", "K charging 1", "K plugged 1", "K wish 0",
-             "K inside 21.5", "K outside -3.2", "K climate 1", "K locked 0", "K doors 0", "K trunk 1",
+             "K inside 21.5", "K outside -3.2", "K climate 1", "K locked 0", "K doors 0", "K door_fl 1", "K door_rr 0", "K trunk 1",
              "K sentry 1", "K tyre_fl 2.9", "K tyre_fr 2.9", "K tyre_rl 2.5", "K tyre_rr -",
              "T charging", "J 0 2 2 Abtstraat", "J 1 - 2 sensor.laadpaal_jan_vrij"]
 

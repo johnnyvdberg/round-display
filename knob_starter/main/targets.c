@@ -26,6 +26,7 @@ static const char *const CAR_KEY[CAR_COUNT] = {
     "battery", "limit", "range", "power", "charging", "plugged", "wish",
     "inside", "outside", "climate", "locked", "doors", "windows", "trunk", "frunk", "sentry",
     "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr",
+    "door_fl", "door_fr", "door_rl", "door_rr",
 };
 
 static void car_forget(void)
@@ -129,7 +130,7 @@ void targets_demo(void)
                  | (1u << EN_DAY_IN) | (1u << EN_DAY_OUT) | (1u << EN_DAY_SOLAR)
                  | (1u << EN_GAS_DAY) | (1u << EN_GAS_RATE) | (1u << EN_GAS_AVG);
     static const int car[CAR_COUNT] = { 640, 800, 3120, 110, 10, 10, 0,
-                                        215, 82, 0, 10, 0, 0, 0, 0, 10, 29, 29, 28, 29 };
+                                        215, 82, 0, 10, 0, 0, 0, 0, 10, 29, 29, 28, 29, 0, 0, 0, 0 };
     memcpy(s_car, car, sizeof s_car);
     s_car_has = (uint32_t)((1ull << CAR_COUNT) - 1);
     strcpy(s_car_state, "charging");

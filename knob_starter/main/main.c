@@ -114,6 +114,17 @@ static bool toggle_rooms(void)
 
 static bool rooms_on(void) { return targets_rooms_shown(); }
 
+static bool toggle_wake_home(void)
+{
+    settings_t s = settings_get();
+    s.wake_home = !s.wake_home;
+    settings_put(&s);
+    app_set_wake_home(s.wake_home);
+    return s.wake_home;
+}
+
+static bool wake_home_on(void) { return settings_get().wake_home; }
+
 static void update_request(void) { ota_request(false); }   /* restarts */
 
 #if BOARD_CONSOLE
@@ -181,6 +192,8 @@ static const ui_cb_t s_ui_cb = {
     .haptics_on = haptics_on,
     .toggle_rooms = toggle_rooms,
     .rooms_on = rooms_on,
+    .toggle_wake_home = toggle_wake_home,
+    .wake_home_on = wake_home_on,
     .brightness = brightness,
     .rotation = rotation,
     .palette = palette,
@@ -452,6 +465,7 @@ void app_main(void)
     settings_t set = settings_get();
     haptic_set_enabled(set.haptics);
     targets_show_rooms(set.rooms);
+    app_set_wake_home(set.wake_home);
     display_set_rotation(set.rotation);        /* before the first frame: the backlight is still off */
     palette_set(set.palette);                  /* before any screen is built */
     if (!s_ota) ota_health_start();            /* a new version on trial: it has 30 s to prove itself */
