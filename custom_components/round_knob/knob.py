@@ -194,14 +194,17 @@ class Knob:
         self.source = self._path(client)
         self.source_name = self._scanner_name(self.source)
         self.session.connected()
+        # Up before the subscription: the knob says hello and asks for a sync as soon as it lands,
+        # possibly before start_notify returns, and the answer must not be dropped.
+        self.connected = True
         try:
             await client.start_notify(COMMAND_UUID, self._notified)
         except BaseException:
+            self.connected = False
             with contextlib.suppress(Exception):
                 await client.disconnect()
             self.client = None
             raise
-        self.connected = True
         self._down_since = 0.0
         self._cancel_unreachable()
         ir.async_delete_issue(self.hass, DOMAIN, f"unreachable_{self.entry.entry_id}")
@@ -349,8 +352,12 @@ class Knob:
                 try:
                     await client.write_gatt_char(STATE_UUID, w.encode(), response=False)
                 except (BleakError, TimeoutError, asyncio.TimeoutError, OSError) as err:
-                    _LOGGER.debug("%s: write failed: %s", self.name, err)
-                    self.session.connected()     # what the knob has is uncertain now: resend in full
+                    # What the knob has is uncertain now, and the link is in trouble: hang up.
+                    # On reconnecting the knob says hello and asks for a full sync.
+                    _LOGGER.debug("%s: write failed, reconnecting: %s", self.name, err)
+                    self._log("write failed", str(err)[:80])
+                    with contextlib.suppress(Exception):
+                        await client.disconnect()
                     return
 
     # ---------------------------------------------------------- for the entities ----

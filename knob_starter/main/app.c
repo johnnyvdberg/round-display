@@ -1080,8 +1080,6 @@ void app_tick(void)
         char msg[48];
         snprintf(msg, sizeof msg, "hello %s %d", plat_version(), TARGETS_PROTOCOL);
         if (app_send(msg, 0)) s_hello_due = false;
-    } else if (s_screen_sent != (int)s_screen_on) {
-        if (app_send(s_screen_on ? "wake" : "sleep", 0)) s_screen_sent = s_screen_on;
     } else if (s_sync_ask) {
         if (app_send("sync", 0)) {
             repeat_forget();                  /* its slots may mean other devices soon */
@@ -1090,6 +1088,9 @@ void app_tick(void)
         }
     } else if (s_send_pending && settled) {
         if (send_cmd()) s_send_pending = false;
+    } else if (s_screen_sent != (int)s_screen_on) {
+        /* after a turn that woke the screen: the turn mustn't wait for the notice */
+        if (app_send(s_screen_on ? "wake" : "sleep", 0)) s_screen_sent = s_screen_on;
     } else if (group_busy(true)) {
         group_send(now);
     } else if (s_wish_due) {

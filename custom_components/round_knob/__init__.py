@@ -44,7 +44,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: KnobConfigEntry) -> bool
 
 async def async_unload_entry(hass: HomeAssistant, entry: KnobConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    await entry.runtime_data.async_stop()
+    if ok:
+        await entry.runtime_data.async_stop()
     return ok
 
 

@@ -21,13 +21,20 @@ class FakeClient:
         self.notify = None
         self.writes = []
         self.is_connected = True
+        self.fail = False
+        self.early = EARLY[:]                # said as the subscription lands, before start_notify returns
 
     async def start_notify(self, uuid, cb):
         assert uuid == COMMAND_UUID
         self.notify = cb
+        for text in self.early:
+            self.say(text)
+        await asyncio.sleep(0.05)
 
     async def write_gatt_char(self, uuid, data, response=True):
         assert uuid == STATE_UUID and response is False
+        if self.fail:
+            raise TimeoutError("busy proxy")
         self.writes.append(bytes(data).decode())
 
     async def disconnect(self):
@@ -42,6 +49,9 @@ class FakeClient:
         out = [l for w in self.writes for l in w.split("\n")]
         self.writes.clear()
         return out
+
+
+EARLY = []
 
 
 @pytest.fixture
@@ -222,3 +232,30 @@ async def test_unload(hass, ble):
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert not c.is_connected
+
+
+async def test_sync_before_subscribed(hass, ble):
+    EARLY[:] = ["hello v1.0.0 2", "sync"]
+    try:
+        entry, c = await setup(hass, ble)
+    finally:
+        EARLY.clear()
+    lines = c.lines()
+    assert lines[:2] == ["V 2", "L 2"], "a sync asked while subscribing is answered"
+
+
+async def test_write_failure_reconnects(hass, ble):
+    entry, c = await setup(hass, ble)
+    c.say("hello v1.0.0 2")
+    c.say("sync")
+    await settle(hass)
+    c.say("sleep")
+    await settle(hass)
+    c.fail = True
+    knob = entry.runtime_data
+    knob.message("hi")
+    await settle(hass)
+    assert not c.is_connected, "hung up after a failed write"
+    assert len(ble) >= 2 and ble[-1].is_connected, "and connected again"
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert "write failed" in [h["what"] for h in diag["connection_history"]]

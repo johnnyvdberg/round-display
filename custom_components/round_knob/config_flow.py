@@ -62,8 +62,10 @@ class KnobConfigFlow(ConfigFlow, domain=DOMAIN):
             address = user_input[CONF_ADDRESS]
             await self.async_set_unique_id(address, raise_on_progress=False)
             self._abort_if_unique_id_configured()
-            self._info = next(i for i in async_discovered_service_info(self.hass, connectable=True)
-                              if i.address == address)
+            self._info = next((i for i in async_discovered_service_info(self.hass, connectable=True)
+                               if i.address == address), None)
+            if self._info is None:                  # gone since the list was shown
+                return self.async_abort(reason="no_devices_found")
             return await self.async_step_devices()
         configured = self._async_current_ids(include_ignore=False)
         self._found = {i.address: f"{i.name or 'Knob'} ({i.address})"
@@ -119,8 +121,8 @@ class KnobOptionsFlow(OptionsFlow):
             self.opts[CONF_PRESETS] = presets if isinstance(presets, list) else DEFAULT_PRESETS
             return await self.async_step_init()
         return self.async_show_form(step_id="devices", data_schema=vol.Schema({
-            vol.Optional(CONF_TARGETS, default=self.opts.get(CONF_TARGETS, [])): TARGETS,
-            vol.Optional(CONF_PRESETS, default=self.opts.get(CONF_PRESETS, DEFAULT_PRESETS)): sel.ObjectSelector(),
+            _opt(CONF_TARGETS, self.opts): TARGETS,
+            _opt(CONF_PRESETS, self.opts): sel.ObjectSelector(),
         }))
 
     async def async_step_energy(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

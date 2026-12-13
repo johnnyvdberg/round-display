@@ -734,6 +734,20 @@ static void test_integration(void)
     tick(10);
     CHECK(fake_screen_woken == woken + 2);
     fake_soc = -1;
+
+    /* a turn that wakes the screen goes before the "wake" notice */
+    app_on_menu_pick(6);                     /* the speaker's dial */
+    tick(10);
+    app_sleep();
+    tick(200);
+    while (fake_sent()) {}
+    app_wake();
+    app_knob(1, 200);
+    tick(500);
+    const char *first = fake_sent();
+    CHECK(first && !strncmp(first, "set ", 4));
+    tick(200);
+    CHECK_STR(fake_sent(), "wake");
 }
 
 int main(void)

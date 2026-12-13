@@ -77,3 +77,24 @@ async def test_options(hass):
     assert o["car_battery"] == "sensor.car_battery" and o["car_limit"] == ""
     assert o["energy_grid"] == "sensor.grid" and o["grid_invert"] is True
     assert "charger_1" not in o
+
+
+async def test_user_step_knob_gone(hass):
+    with patch("custom_components.round_knob.config_flow.async_discovered_service_info", return_value=[info()]):
+        r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    with patch("custom_components.round_knob.config_flow.async_discovered_service_info", return_value=[]):
+        r = await hass.config_entries.flow.async_configure(r["flow_id"], {"address": ADDRESS})
+    assert r["type"] is FlowResultType.ABORT and r["reason"] == "no_devices_found"
+
+
+async def test_options_clear_devices(hass):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS, data={"address": ADDRESS}, title="Knob",
+                            options={"targets": ["light.a"]})
+    entry.add_to_hass(hass)
+    with patch("custom_components.round_knob.async_setup_entry", return_value=True):
+        r = await hass.config_entries.options.async_init(entry.entry_id)
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"next_step_id": "devices"})
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {})    # emptied: left out
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"next_step_id": "save"})
+    assert entry.options["targets"] == []
