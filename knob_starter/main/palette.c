@@ -94,3 +94,10 @@ const lv_image_dsc_t *palette_radar_cover(void)
     s_cover_pal = s_pal;
     return &s_cover;
 }
+
+void palette_radar_cover_free(void)
+{
+    RADAR_FREE(s_cover_px);
+    s_cover_px = NULL;
+    s_cover_pal = -1;
+}

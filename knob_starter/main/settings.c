@@ -8,6 +8,7 @@
 #include "nvs.h"
 #include "board_config.h"
 #include "flash_safe.h"
+#include "palette.h"
 
 static settings_t s_set = { .name = "Knob", .haptics = true, .sleep_s = BOARD_DISPLAY_SLEEP_S,
                            .brightness = (BOARD_BACKLIGHT_DUTY * 100 / 255 + 2) / 5 * 5, .rotation = BOARD_LCD_ROTATION,
@@ -48,7 +49,7 @@ void settings_load(void)
     if (nvs_get_u8(h, "rad_lay", &u8) == ESP_OK) s_set.radar_layers = u8;
     if (nvs_get_u8(h, "rad_flg", &u8) == ESP_OK) s_set.radar_flags = u8;
     if (nvs_get_u8(h, "rad_lim", &u8) == ESP_OK && u8 < 4) s_set.radar_limit = u8;
-    if (nvs_get_u8(h, "palette", &u8) == ESP_OK) s_set.palette = u8;
+    if (nvs_get_u8(h, "palette", &u8) == ESP_OK && u8 < PALETTES) s_set.palette = u8;
     nvs_close(h);
 }
 

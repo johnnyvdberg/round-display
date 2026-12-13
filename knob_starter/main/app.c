@@ -518,7 +518,6 @@ void app_refresh_home(void)
 static void show_home(void)
 {
     app_refresh_home();
-    plat_haptic(PLAT_SELECT);
     car_refresh();
     if (plat_lock()) { ui_show_home(); plat_unlock(); }
 }
@@ -1104,7 +1103,12 @@ static void handle_request(int req)
     }
     if (req == REQ_TAP) {
         if (v == UI_VIEW_COVERS && group_tap()) return;
-        if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY || v == UI_VIEW_CAR) { app_flush_send(); show_home(); return; }
+        if (v == UI_VIEW_DIAL || v == UI_VIEW_COVERS || v == UI_VIEW_ENERGY || v == UI_VIEW_CAR) {
+            app_flush_send();
+            plat_haptic(PLAT_SELECT);        /* a tap brought it home; not a boot or a new list */
+            show_home();
+            return;
+        }
         if (v == UI_VIEW_HOME) cover_open();
         return;
     }

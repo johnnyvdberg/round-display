@@ -490,7 +490,11 @@ static int felt(void) { int h = fake_haptic; fake_haptic = -1; return h; }
 
 static void test_haptics(void)
 {
+    fake_haptic = -1;
     connect(LIVING);
+    CHECK(felt() == -1);                     /* starting, and the list coming: nothing felt */
+    connect(LIVING);
+    CHECK(felt() == -1);
     /* through the rooms: a light browsing tick */
     app_knob(1, 200);
     tick(10);
@@ -793,9 +797,10 @@ static void test_covers(void)
     app_on_tap();
     tick(10);
     CHECK(fake_view == UI_VIEW_DIAL && app_sel == 6);
+    felt();
     app_on_tap();
     tick(10);
-    CHECK(fake_view == UI_VIEW_HOME);
+    CHECK(fake_view == UI_VIEW_HOME && felt() == PLAT_SELECT);   /* a tap home is felt */
     CHECK_STR(fake_cover.title, "Living \xC2\xB7 Speaker");
     turn(-1);
     turn(-1);

@@ -217,8 +217,10 @@ static void test_opening(void)
     radar_ui_row(RADAR_ROW_MAP, RADAR_BUSY, "loading");
     CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar loading") != NULL);   /* the cover's picture */
     CHECK(radar_ui_open(&s_map, &s_model, 12, 0, s_map.lat, s_map.lon));
+    radar_ui_row(RADAR_ROW_MAP, RADAR_OK, "ready");
     radar_ui_row(RADAR_ROW_WIFI, RADAR_BUSY, "joining");
     CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar scope") != NULL);
+    CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "Joining Wi-Fi") != NULL);   /* the status line says so */
     radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_FAILED, "no answer");
     radar_ui_polled(false, "no answer");
     CHECK(strstr(describe(RADAR_DESCRIBE_STATE), "radar status") != NULL);

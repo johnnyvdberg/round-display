@@ -322,6 +322,7 @@ class Result:
     calls: list[Call] = field(default_factory=list)
     events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)   # for the event entity
     changed: bool = False                               # hello, sleep, bat: the entities' values
+    then_car: bool = False                              # once the calls have run: the car's lines
 
 
 def set_call(es: list[str], v: float) -> Call | None:
@@ -385,6 +386,10 @@ class Session:
         self.sent = {_key(l): l for l in lines}
         self.held.clear()
         return self._out(lines)
+
+    def car_lines(self) -> list[str]:
+        """The car's lines as they are now (after a wish has been switched)."""
+        return self._out(self.r.car())
 
     def _out(self, lines: list[str]) -> list[str]:
         if lines:
@@ -451,7 +456,7 @@ class Session:
             if wish:
                 res.calls.append(Call("homeassistant", "turn_on" if on else "turn_off", [wish]))
             res.events.append(("wish_on" if on else "wish_off", {}))
-            res.lines = self._out(self.r.car())  # the knob shows its guess until these come
+            res.then_car = True   # the knob shows its guess until these come: after the switch, not before
         elif verb == "hello" and len(words) >= 3:
             self.version = words[1]
             try:

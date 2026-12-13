@@ -36,3 +36,4 @@ uint32_t pal_mix(uint32_t a, uint32_t b, int a_255);   /* a over b, a_255 of a *
 /* The Radar cover's picture in this palette: 360 x 360, made on first use and again after a
  * palette_set. NULL without the memory for it. */
 const lv_image_dsc_t *palette_radar_cover(void);
+void palette_radar_cover_free(void);     /* once nothing shows it (the radar, after opening) */

@@ -1303,6 +1303,7 @@ void radar_ui_row(int row, int state, const char *txt)
         lv_obj_set_hidden(s_load, false);
         lv_obj_move_foreground(s_load);
     }
+    if (s_fg) status_update();                       /* the status line says what it is doing */
 }
 
 static void set_zoom(int z)
@@ -1464,6 +1465,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     if (s_pic) {                                     /* the map is in: the scope from now */
         lv_obj_delete(s_pic);
         s_pic = NULL;
+        palette_radar_cover_free();                  /* its memory, for the scope's */
     }
     if (s_load) lv_obj_move_foreground(s_load);
     set_zoom(zoom);
@@ -1517,7 +1519,11 @@ static void status_update(void)
     int age = s_m->poll_ms ? (int)((now - s_m->poll_ms) / 1000) : -1;
     bool bad = s_why[0] || age < 0 || age > 30;
     if (s_why[0]) lv_label_set_text(s_status, s_why);
-    else if (age < 0) lv_label_set_text(s_status, "Waiting for traffic");
+    else if (age < 0)                                /* starting: what it is doing */
+        lv_label_set_text(s_status, s_row_state[RADAR_ROW_MAP] == RADAR_BUSY ? "Loading the map"
+                                    : s_row_state[RADAR_ROW_WIFI] != RADAR_OK ? "Joining Wi-Fi"
+                                    : s_row_state[RADAR_ROW_TRAFFIC] == RADAR_BUSY ? "Asking for traffic"
+                                    : "Waiting for traffic");
     else if (s_shown < s_m->n) lv_label_set_text_fmt(s_status, "%d of %d aircraft \xC2\xB7 %d s", s_shown, s_m->n, age);
     else lv_label_set_text_fmt(s_status, "%d aircraft \xC2\xB7 %d s", s_m->n, age);
     lv_obj_set_style_text_color(s_status, COL(s_why[0] || age > 30 ? C_CORAL : C_MUTED), 0);
@@ -1600,6 +1606,7 @@ size_t radar_ui_describe(char *buf, size_t n, int what)
                     rmap_zoom_nm(s_map, s_zoom), s_map->centre[s_centre].ident, s_m->n, age,
                     (unsigned long)(s_sel & 0xFFFFFF), s_apt >= 0 ? s_map->apt[s_apt].ident : "-", top, s_ring_hover, lay,
                     s_shown, s_prefs.status, s_prefs.fps, s_prefs.zoom, LIMITS[s_prefs.limit]);
+            k = put(buf, n, k, "line %s\n", lv_obj_is_hidden(s_status) ? "-" : lv_label_get_text(s_status));
             if (!lv_obj_is_hidden(s_apc) && !lv_obj_is_hidden(s_apc_go)) {
                 lv_area_t a;
                 lv_obj_get_coords(s_apc_go, &a);

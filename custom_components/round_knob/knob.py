@@ -285,8 +285,11 @@ class Knob:
                                       f"refused_{self.entry.entry_id}_{self.source.replace(':', '').lower()}")
         self.last_seen = time.time()
         res = self.session.handle(text)
-        for call in res.calls:
-            self.hass.async_create_task(self._call(call))
+        if res.then_car:                         # the wish: its new state, once it is switched
+            self.hass.async_create_task(self._calls_then_car(res.calls))
+        else:
+            for call in res.calls:
+                self.hass.async_create_task(self._call(call))
         for kind, data in res.events:
             async_dispatcher_send(self.hass, signal_event(self.entry.entry_id), kind, data)
         if text.startswith("hello "):
@@ -310,10 +313,15 @@ class Knob:
         if dev and self.session.version and dev.sw_version != self.session.version:
             dr.async_get(self.hass).async_update_device(dev.id, sw_version=self.session.version)
 
-    async def _call(self, call: Any) -> None:
+    async def _calls_then_car(self, calls: list[Any]) -> None:
+        for call in calls:
+            await self._call(call, blocking=True)
+        self.send(self.session.car_lines(), now=True)
+
+    async def _call(self, call: Any, blocking: bool = False) -> None:
         try:
             await self.hass.services.async_call(call.domain, call.service, dict(call.data),
-                                                target={"entity_id": call.entities}, blocking=False)
+                                                target={"entity_id": call.entities}, blocking=blocking)
         except Exception as err:  # noqa: BLE001 - a missing service or a refused value: logged, not fatal
             _LOGGER.warning("%s: %s.%s failed: %s", self.name, call.domain, call.service, err)
 

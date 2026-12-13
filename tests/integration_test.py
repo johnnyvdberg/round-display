@@ -165,7 +165,9 @@ def test_knob_says():
     check(s.handle("set 9,x 1").calls == [], "set to nothing: no call")
     r = s.handle("wish 1")
     check(r.calls[0].service == "turn_on" and r.calls[0].entities == ["input_boolean.laadwens"]
-          and ("wish_on", {}) in r.events and "K wish 0" in r.lines, "wish 1: switched on, the car's lines back")
+          and ("wish_on", {}) in r.events and r.then_car and r.lines == [],
+          "wish 1: switched on, the car's lines once it is (not the old state now)")
+    check("K wish 0" in s.car_lines(), "the car's lines on their own")
     check(s.handle("nonsense 1 2").lines == [], "an unknown message: nothing")
     check(s.last_seen == CLOCK[0], "last seen")
 

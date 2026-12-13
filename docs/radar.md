@@ -2,8 +2,8 @@
 
 The Radar cover on home (or the menu item) restarts the knob into the radar, an app of its own;
 **Exit** (in its layer menu) restarts it back, onto the Radar cover. It opens on the cover's
-picture and shows the scope as soon as the map is in, *Waiting for traffic* until the first
-answer; the Wi-Fi, Map and Traffic rows come up only when one of them fails before then (after
+picture and shows the scope as soon as the map is in, the status line saying what it is doing
+(*Joining Wi-Fi*, *Asking for traffic*) until the first answer; the Wi-Fi, Map and Traffic rows come up only when one of them fails before then (after
 it, trouble shows in the status line). While it runs, the knob runs nothing else: no Bluetooth link to Home
 Assistant (the radar doesn't use it), no Home Assistant screens. Its map, aircraft and screens are
 allocated in PSRAM when it opens and are gone when it exits; it fetches nothing in the background,
