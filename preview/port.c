@@ -123,6 +123,8 @@ const char *plat_version(void) { return "preview"; }
 
 static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_haptic_events++; return s_haptics; }
 static bool haptics_on(void) { return s_haptics; }
+static bool toggle_rooms(void) { targets_show_rooms(!targets_rooms_shown()); return targets_rooms_shown(); }
+static bool rooms_on(void) { return targets_rooms_shown(); }
 /* Display screen: values only; the browser's screen does not dim or turn */
 static int s_bright = 80, s_rot;
 static int brightness(int d) { s_bright += d * 5; s_bright = s_bright < 5 ? 5 : s_bright > 100 ? 100 : s_bright; return s_bright; }
@@ -150,6 +152,8 @@ static const ui_cb_t s_ui_cb = {
     .on_menu_pick = app_on_menu_pick,
     .toggle_haptics = toggle_haptics,
     .haptics_on = haptics_on,
+    .toggle_rooms = toggle_rooms,
+    .rooms_on = rooms_on,
     .brightness = brightness,
     .rotation = rotation,
     .palette = palette,

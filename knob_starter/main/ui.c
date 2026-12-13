@@ -2239,14 +2239,20 @@ static const char *set_haptics_text(void)
 {
     return s_cb && s_cb->haptics_on && s_cb->haptics_on() ? "Haptics on" : "Haptics off";
 }
+static void set_rooms(void) { if (s_cb && s_cb->toggle_rooms) s_cb->toggle_rooms(); }
+static const char *set_rooms_text(void)
+{
+    return !s_cb || !s_cb->rooms_on || s_cb->rooms_on() ? "Room names on" : "Room names off";
+}
 static void set_debug(void) { ui_open_debug(); }
 
-#define SET_DEBUG_ROW 5
+#define SET_DEBUG_ROW 6
 static const list_item_t SET_ITEMS[] = {
     { "Wi-Fi & setup", NULL, set_net, false },
     { "Display",       NULL, set_disp, false },
     { "USB drive",     NULL, set_usb, false },
     { NULL, set_haptics_text, set_haptics, false },
+    { NULL, set_rooms_text, set_rooms, false },
     { "Update",        NULL, set_update, false },
     { "Debug",         NULL, set_debug, false },     /* SET_DEBUG_ROW */
     { "Back",          NULL, set_back, true },

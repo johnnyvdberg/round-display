@@ -532,11 +532,12 @@ action:
             sequence:
               - action: light.turn_off
                 target: { entity_id: "{{ es }}" }
+                data: { transition: 0.8 }
           - conditions: "{{ d == 'light' }}"
             sequence:
               - action: light.turn_on
                 target: { entity_id: "{{ es }}" }
-                data: { brightness_pct: "{{ v | round(0) | int }}" }
+                data: { brightness_pct: "{{ v | round(0) | int }}", transition: 0.8 }
           - conditions: "{{ d == 'cover' and (v | round(0) | int) >= 100 }}"
             sequence:
               - action: cover.open_cover

@@ -218,21 +218,36 @@ static void test_lights_pacing(void)
     app_on_menu_pick(APP_MENU_LIGHTS);
     tick(10);
     CHECK(fake_view == UI_VIEW_COVERS);
+    /* scenes first: one detent right is the first scene, at once */
     app_knob(1, 200);
     tick(10);
-    CHECK_STR(fake_sent(), "set 0,1,2 34");  /* the three lights at once, one past 33 */
-    app_knob(1, 200);
-    tick(150);                               /* three lights: 300 ms before the next */
-    CHECK(fake_sent() == NULL);
-    tick(150);
-    CHECK_STR(fake_sent(), "set 0,1,2 35");
+    CHECK_STR(fake_sent(), "set 3 1");
+    tick(200);                               /* the gap after any message */
 
-    /* scenes: a tap on the ring, one detent right is the first scene */
+    /* a tap on the ring: brightness. The first detent goes at once (no light was sent lately)... */
     app_on_ring(0);
     tick(10);
     app_knob(1, 200);
-    tick(400);
-    CHECK_STR(fake_sent(), "set 3 1");
+    tick(10);
+    CHECK_STR(fake_sent(), "set 0,1,2 34");  /* the three lights at once, one past 33 */
+    /* ... the next ones once the knob rests, the lights fading there themselves */
+    app_knob(1, 200);
+    tick(150);
+    CHECK(fake_sent() == NULL);
+    app_knob(1, 200);
+    tick(250);
+    CHECK(fake_sent() == NULL);              /* 250 ms rest: not yet */
+    tick(100);
+    CHECK_STR(fake_sent(), "set 0,1,2 36");  /* rested: the last level only, not 35 */
+
+    /* a long turn: a new level about once a second, not one per detent */
+    int sent = 0;
+    for (int i = 0; i < 25; i++) {           /* 2.5 s of turning, a detent every 100 ms */
+        app_knob(1, 200);
+        tick(100);
+        if (fake_sent()) sent++;
+    }
+    CHECK(sent >= 2 && sent <= 3);
 }
 
 static void test_curtains_settle(void)
@@ -278,6 +293,8 @@ static void test_goals_expire(void)
 {
     connect(LIVING);
     app_on_menu_pick(APP_MENU_LIGHTS);
+    tick(10);
+    app_on_ring(0);                          /* brightness, not the scenes */
     tick(10);
     app_knob(1, 200);
     tick(10);
@@ -773,6 +790,11 @@ static void test_covers(void)
     CHECK_STR(fake_cover.value, "20");
     CHECK_STR(fake_cover.line, "paused");
     CHECK(fake_cover.on == 200);
+    targets_show_rooms(false);               /* the setting: no room names */
+    turn(-1);
+    turn(1);
+    CHECK_STR(fake_cover.title, "Speaker");
+    targets_show_rooms(true);
     turn(1);
     CHECK(fake_cover.look == UI_COVER_RADAR);
     CHECK_STR(fake_cover.title, "Radar");

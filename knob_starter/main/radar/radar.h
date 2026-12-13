@@ -8,6 +8,8 @@
 
 bool radar_boot_requested(void);   /* at boot: the radar was asked for (asks once) */
 void radar_request(void);          /* restart into the radar */
+void radar_loading(void);          /* in radar mode, first: the map's picture, so the backlight can
+                                      come on with it while radar_start() loads the rest */
 void radar_start(void);            /* in radar mode, after display_start(); no lock held */
 bool radar_knob(int delta);        /* zoom; false at the end of the range */
 /* Settings > FPS in the radar's ring: wanted, and the text (display lock held) */

@@ -174,6 +174,13 @@ static void list_changed(void)
 /* ------------------------------------------------------------ sending ---- */
 bool app_may_send(uint32_t now) { return (int32_t)(now - s_next_send_ms) >= 0; }
 
+static uint32_t s_light_sent_ms;             /* the last "set" with a light in it ... */
+static bool s_light_sent;                    /* ... if there was one */
+bool app_light_due(uint32_t now, uint32_t last_turn_ms)
+{
+    return now - last_turn_ms >= LIGHT_SETTLE_MS || !s_light_sent || now - s_light_sent_ms >= LIGHT_EVERY_MS;
+}
+
 /* one message to Home Assistant; the next waits SEND_EVERY_MS, longer after several lights */
 static uint32_t send_gap(int lights) { return (uint32_t)MAX2(SEND_EVERY_MS, lights * LIGHT_GAP_MS); }
 
@@ -237,6 +244,7 @@ bool app_send(const char *msg, int lights)
     if (!link_send(msg)) return false;
     uint32_t now = plat_ms();
     s_next_send_ms = now + send_gap(lights);
+    if (lights) { s_light_sent_ms = now; s_light_sent = true; }
     if (strncmp(msg, "set ", 4) == 0) repeat_note(msg, now);
     return true;
 }
@@ -393,7 +401,7 @@ static const char *room_name(int room)
 static void cover_title(ui_cover_t *c, const char *what)
 {
     char buf[80];
-    const char *room = room_name(app_room);
+    const char *room = targets_rooms_shown() ? room_name(app_room) : "";
     if (room[0]) snprintf(buf, sizeof buf, "%s \xC2\xB7 %s", room, what);
     else snprintf(buf, sizeof buf, "%s", what);
     copy_utf8(c->title, buf, sizeof c->title);
@@ -1287,7 +1295,8 @@ void app_tick(void)
     if (targets_from_ha() && group_expire(now) && app_view() == UI_VIEW_COVERS) group_update();
 
     const target_t *sel = targets_get(app_sel);
-    bool settled = !sel || sel->dom != DOM_COVER || now - app_last_turn_ms >= COVER_SETTLE_MS;
+    bool settled = !sel || (sel->dom == DOM_COVER ? now - app_last_turn_ms >= COVER_SETTLE_MS
+                            : sel->dom == DOM_LIGHT ? app_light_due(now, app_last_turn_ms) : true);
     if (!up || !app_may_send(now)) {
         /* nothing goes out */
     } else if (s_hello_due) {

@@ -37,6 +37,8 @@ typedef struct {
     void (*on_menu_pick)(int id);     /* lifted on a device item */
     bool (*toggle_haptics)(void);     /* settings button; returns the new state */
     bool (*haptics_on)(void);
+    bool (*toggle_rooms)(void);       /* settings button: room names on the home screen; new state */
+    bool (*rooms_on)(void);
     int  (*brightness)(int delta);    /* Display screen: knob detents (0 = read); returns percent */
     int  (*rotation)(int delta);      /* likewise, quarter turns clockwise; returns 0-3 */
     int  (*palette)(int set);         /* Display > Colours: the saved palette (set < 0), or save `set`

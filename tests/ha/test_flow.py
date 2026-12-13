@@ -276,3 +276,23 @@ async def test_energy_from_dashboard(hass):
             "energy_grid": "sensor.net", "energy_solar": "sensor.pv_w", "grid_invert": True, "energy_dashboard": True})
         r = await _go(hass, r, "save")
     assert entry.options["energy_dashboard"] is True and entry.options["energy_grid"] == "sensor.net"
+
+
+async def test_scene_order(hass):
+    h = _house(hass)
+    scenes = ["scene.a", "scene.b", "scene.c"]
+    for e in scenes:
+        hass.states.async_set(e, "x", {"friendly_name": e[-1].upper(), "group_name": "Woonkamer"})
+    targets = [h["lamp"], scenes[0], h["left"], scenes[1], scenes[2], h["bed"]]
+    rooms = {e: "Living Room" for e in scenes}
+    with patch("custom_components.round_knob.async_setup_entry", return_value=True):
+        entry, r = await _options(hass, {"targets": targets, "rooms": rooms})
+        r = await _go(hass, r, "scenes")
+        assert r["step_id"] == "scenes"
+        key = next(k for k in r["data_schema"].schema if str(k) == "Living Room")
+        assert key.default() == scenes
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"Living Room": ["scene.c", "scene.a"]})
+        r = await _go(hass, r, "save")
+    o = entry.options
+    assert o["targets"] == [h["lamp"], "scene.c", h["left"], "scene.a", h["bed"]], "new order, same places; b gone"
+    assert o["rooms"] == {"scene.a": "Living Room", "scene.c": "Living Room"}

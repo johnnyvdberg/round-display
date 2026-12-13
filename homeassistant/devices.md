@@ -18,12 +18,18 @@ stripes are what Home Assistant reports, for example a light that is still fadin
 moving. When a device is changed somewhere else, the knob follows once you stop turning.
 
 **Lights and scenes.** A room's lights are one item in the knob's menu and share one screen.
-Turning dims or brightens all of them to the same level (all the way left is off). A tap on the
-ring switches to scenes: each detent turns on the next scene, and left of the first is Off. Add the
-scenes to the knob's devices with the lights, in the order the knob should offer them. For a
+It opens on the room's scenes: each detent turns on the next scene, and left of the first is Off.
+A tap on the ring switches to brightness: turning dims or brightens all of them to the same level
+(all the way left is off). The knob sends a level once it rests (0.3 s), or about once a second
+on a long turn, and Home Assistant asks the lights to fade there (`transition: 0.8`), so a Hue
+light glides to it instead of being stepped through every level. Add the scenes to the knob's
+devices with the lights, in the order the knob should offer them; *Configure → Scene order*
+reorders them by dragging (Home Assistant 2025 and later; before that, remove one and add it
+again to put it last). For a
 Hue setup, pick the Hue room's lights (or just its group light, `light.living_room`) and its
 scenes (`scene.living_room_relax`...). A Hue scene without an area in Home Assistant goes to the
-area named like its Hue room. The knob shows a scene's name without the area's name in front.
+area named like its Hue room. The knob shows a scene's name without the area's name in front,
+and a Hue scene moved into a room by *Configure* without its Hue room's name in front.
 
 **Curtains.** A room's covers share one screen, a ring each. Turning left moves all of them to
 the next more open preset, turning right to the next more closed one; a tap on a ring hands the

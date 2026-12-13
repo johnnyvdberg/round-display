@@ -147,6 +147,10 @@ void targets_demo(void)
 int targets_room_count(void) { return s_room_count; }
 int targets_version(void) { return s_version; }
 
+static volatile bool s_rooms_shown = true;
+void targets_show_rooms(bool on) { s_rooms_shown = on; }
+bool targets_rooms_shown(void) { return s_rooms_shown; }
+
 const char *target_short_name(const target_t *t)
 {
     size_t n = strlen(t->area);

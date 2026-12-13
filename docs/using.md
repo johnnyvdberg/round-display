@@ -21,11 +21,13 @@ The screens carry no gesture hints; this is the whole vocabulary.
   all of them, and again to the room. The presets and the names come from Home Assistant.
   Nothing goes to Home Assistant until the knob rests for 0.4 s: a quick turn through Default to
   Open sends Open only.
-- **Lights** (a room's lights, a Hue room for example): one ring, the room's brightness, lit from
-  the left. **Turn:** dim or brighten all of them together; all the way left turns them off.
-  **Tap the ring:** scenes. **Turn** one detent per scene, from Off (top) to the room's scenes,
-  a column of pills like the presets'; **tap the ring** again for brightness. **Tap the middle:** back
-  to the room. The scenes are the room's `scene` entities in Home Assistant.
+- **Lights** (a room's lights, a Hue room for example): the room's scenes first, if it has any.
+  **Turn** one detent per scene, from Off (top) to the room's scenes, a column of pills like the
+  presets'. **Tap the ring:** one ring, the room's brightness, lit from the left. **Turn:** dim or
+  brighten all of them together; all the way left turns them off. The lights get the new level
+  once the knob rests (0.3 s), or about once a second while you keep turning, and fade there
+  themselves. **Tap the ring** again for the scenes. **Tap the middle:** back to the room. The
+  scenes are the room's `scene` entities in Home Assistant, in the order set there.
 - **Energy** (in the menu, when Home Assistant sends energy sensors): three pages. **Turn**
   between them: the power flowing between the grid, solar, the battery and the house (dots run the
   way it goes, faster the more there is, like Home Assistant's energy page), what the house uses
@@ -36,7 +38,8 @@ The screens carry no gesture hints; this is the whole vocabulary.
   Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.
 - **Radar** (its cover on home, or the menu, last before Settings): local air traffic. See [radar.md](radar.md).
-- **Settings:** Wi-Fi & setup, display (brightness, rotation and colours: tap one, turn the knob), USB drive, haptics, update, and
+- **Settings:** Wi-Fi & setup, display (brightness, rotation and colours: tap one, turn the knob), USB drive, haptics,
+  room names (on the home screen's titles: "Living room · Lights", or just "Lights"), update, and
   *Debug* (fps counter, full-screen stress test, touch log; all off at every start). Turn the knob to light a row (it
   scrolls to the middle) and tap it; a finger scrolls the list too.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey

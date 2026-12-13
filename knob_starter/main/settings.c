@@ -10,7 +10,7 @@
 #include "flash_safe.h"
 #include "palette.h"
 
-static settings_t s_set = { .name = "Knob", .haptics = true, .sleep_s = BOARD_DISPLAY_SLEEP_S,
+static settings_t s_set = { .name = "Knob", .haptics = true, .rooms = true, .sleep_s = BOARD_DISPLAY_SLEEP_S,
                            .brightness = (BOARD_BACKLIGHT_DUTY * 100 / 255 + 2) / 5 * 5, .rotation = BOARD_LCD_ROTATION,
                            .radar_layers = 0x13, .radar_flags = RADAR_SHOW_STATUS | RADAR_SHOW_ZOOM, .radar_limit = 3 };
 static uint32_t s_changes;
@@ -27,6 +27,7 @@ void settings_load(void)
     uint8_t u8;
     uint16_t u16;
     if (nvs_get_u8(h, "haptics", &u8) == ESP_OK) s_set.haptics = u8;
+    if (nvs_get_u8(h, "rooms", &u8) == ESP_OK) s_set.rooms = u8;
     if (nvs_get_u16(h, "sleep_s", &u16) == ESP_OK) s_set.sleep_s = u16;
     if (nvs_get_u8(h, "onboarded", &u8) == ESP_OK) s_set.onboarded = u8;
     if (nvs_get_u8(h, "deep_h", &u8) == ESP_OK) s_set.deep_h = u8;
@@ -84,6 +85,7 @@ static void put_job(void *arg)                 /* touches flash: via flash_safe_
     if (e == ESP_OK) {
         e = nvs_set_str(h, "name", s.name);
         if (e == ESP_OK) e = nvs_set_u8(h, "haptics", s.haptics);
+        if (e == ESP_OK) e = nvs_set_u8(h, "rooms", s.rooms);
         if (e == ESP_OK) e = nvs_set_u16(h, "sleep_s", s.sleep_s);
         if (e == ESP_OK) e = nvs_set_u8(h, "onboarded", s.onboarded);
         if (e == ESP_OK) e = nvs_set_u8(h, "deep_h", s.deep_h);

@@ -153,13 +153,20 @@ static void wifi_cb(int state, const char *text)
 
 static const radar_net_cb_t s_net_cb = { .body = body_cb, .failed = failed_cb, .wifi = wifi_cb };
 
+static bool s_loading;
+
+void radar_loading(void)
+{
+    if (s_loading || !display_lock(-1)) return;
+    radar_ui_loading(&s_ui_cb);
+    radar_ui_row(RADAR_ROW_MAP, RADAR_BUSY, "loading");
+    display_unlock();
+    s_loading = true;
+}
+
 void radar_start(void)
 {
-    if (display_lock(-1)) {
-        radar_ui_loading(&s_ui_cb);
-        radar_ui_row(RADAR_ROW_MAP, RADAR_BUSY, "loading");
-        display_unlock();
-    }
+    radar_loading();
     bool ok = rmap_load(&s_map, map_start, (size_t)(map_end - map_start));
     if (!settings_radar_home(&s_lat, &s_lon)) {   /* none from Home Assistant yet: the map's */
         s_lat = s_map.lat;

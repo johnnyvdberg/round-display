@@ -145,6 +145,8 @@ void target_format_tenths(int tenths, const char *unit, char *buf, size_t n);
 /* copy into a buffer of size bytes without cutting a UTF-8 sequence */
 void copy_utf8(char *dst, const char *src, size_t size);
 /* Short name: the area's name taken off the front ("Living room Lamp" -> "Lamp"). */
+void         targets_show_rooms(bool on);   /* room names on the home screen (a setting) */
+bool         targets_rooms_shown(void);
 const char *target_short_name(const target_t *t);
 /* On, open or playing, from the state word ("X"). */
 bool target_is_on(const target_t *t);

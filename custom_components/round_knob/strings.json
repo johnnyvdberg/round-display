@@ -31,6 +31,7 @@
         "menu_options": {
           "room": "Add or change a room",
           "curtains": "Curtain groups",
+          "scenes": "Scene order",
           "car": "Car and chargers",
           "energy": "Energy",
           "devices": "All devices, order and curtain presets",
@@ -134,6 +135,9 @@
       },
       "curtain_positions": {
         "description": "Where each curtain of {group} goes for each preset (0 closed, 100 open). Each curtain can have its own in-between position. Left empty: the preset's own position."
+      },
+      "scenes": {
+        "description": "Each room's scenes, in the order the knob steps through them: drag them into the order you want. Remove one (its ✕) to take it off the knob."
       }
     }
   },

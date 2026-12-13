@@ -21,6 +21,7 @@
 #include "display.h"
 #include "touch.h"
 #include "haptic.h"
+#include "targets.h"
 #include "knob.h"
 #include "ui.h"
 #include "audio.h"
@@ -102,6 +103,17 @@ static bool toggle_haptics(void)
 
 static bool haptics_on(void) { return haptic_enabled(); }
 
+static bool toggle_rooms(void)
+{
+    settings_t s = settings_get();
+    s.rooms = !s.rooms;
+    settings_put(&s);
+    targets_show_rooms(s.rooms);               /* the home screen's titles, next time they're drawn */
+    return s.rooms;
+}
+
+static bool rooms_on(void) { return targets_rooms_shown(); }
+
 static void update_request(void) { ota_request(false); }   /* restarts */
 
 #if BOARD_CONSOLE
@@ -166,6 +178,8 @@ static const ui_cb_t s_ui_cb = {
     .on_menu_pick = app_on_menu_pick,
     .toggle_haptics = toggle_haptics,
     .haptics_on = haptics_on,
+    .toggle_rooms = toggle_rooms,
+    .rooms_on = rooms_on,
     .brightness = brightness,
     .rotation = rotation,
     .palette = palette,
@@ -431,6 +445,7 @@ void app_main(void)
     settings_load();
     settings_t set = settings_get();
     haptic_set_enabled(set.haptics);
+    targets_show_rooms(set.rooms);
     display_set_rotation(set.rotation);        /* before the first frame: the backlight is still off */
     palette_set(set.palette);                  /* before any screen is built */
     if (!s_ota) ota_health_start();            /* a new version on trial: it has 30 s to prove itself */
@@ -439,7 +454,9 @@ void app_main(void)
         ota_start(s_ota == OTA_BOOT_INSTALL);
     } else if (s_radar) {
         ESP_LOGI(TAG, "radar mode");
-        radar_start();
+        radar_loading();                       /* the map's picture, lit as soon as it is drawn ... */
+        display_show(brightness_duty(set.brightness));
+        radar_start();                         /* ... while the map and the scope are built behind it */
     } else if (link_start(set.name) != ESP_OK) {
         ESP_LOGW(TAG, "Bluetooth did not start");
     }

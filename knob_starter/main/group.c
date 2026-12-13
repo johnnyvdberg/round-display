@@ -7,9 +7,11 @@
  * the presets: one detent to the next more open (left) or more closed (right) preset. A tap on
  * a ring hands the knob to that cover alone, a tap in the middle goes back to all of them.
  *
- * Lights: one ring, the room's brightness (the lights on average, off counting as 0). Turning
- * dims or brightens every light of the room to the same level; at 0 they are off. A tap on the
- * ring switches to scenes: one detent to the next scene, left of the first one is Off.
+ * Lights: the room's scenes first, if it has any: one detent to the next scene, left of the first
+ * one is Off. A tap on the ring switches to one ring, the room's brightness (the lights on
+ * average, off counting as 0): turning dims or brightens every light of the room to the same
+ * level; at 0 they are off. Lights get a new level once the knob rests (LIGHT_SETTLE_MS), or
+ * once a second on a long turn, and fade there themselves.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -143,8 +145,11 @@ void group_send(uint32_t now)
     if (!app_may_send(now)) return;
     int n = slots(), first = -1;
     bool settle = now - s_goal_ms < COVER_SETTLE_MS;    /* curtains wait for the knob to rest */
-    for (int i = 0; i < n && first < 0; i++)
-        if (s_goal[i].pending && !(settle && targets_get(i)->dom == DOM_COVER)) first = i;
+    bool dim = !app_light_due(now, s_goal_ms);          /* lights too, or a second on a long turn */
+    for (int i = 0; i < n && first < 0; i++) {
+        target_dom_t d = targets_get(i)->dom;
+        if (s_goal[i].pending && !(settle && d == DOM_COVER) && !(dim && d == DOM_LIGHT)) first = i;
+    }
     if (first < 0) return;
     const target_t *t = targets_get(first);
     char msg[LINK_LINE_MAX], v[16], w[16];
@@ -160,7 +165,7 @@ void group_send(uint32_t now)
         count++;
     }
     snprintf(msg + len, sizeof msg - len, " %s", v);
-    if (!app_send(msg, t->dom == DOM_LIGHT ? count : 1)) return;
+    if (!app_send(msg, t->dom == DOM_LIGHT ? count : 0)) return;
     /* the slots in msg: pending, same kind, same value, from first on */
     for (int i = first, left = count; i < n && left; i++) {
         const target_t *o = targets_get(i);
@@ -456,9 +461,9 @@ static void lights_open(int slot)
 {
     (void)slot;                              /* all of them, always */
     app_sel = -1;
-    s_scenes_on = false;
     app_at_limit = false;
     lights_collect();
+    s_scenes_on = s_scn_n > 0;               /* scenes first */
     if (s_lit_n) app_remember(s_lit[0]);
     if (plat_lock()) { ui_covers_fill(true); lights_show(); ui_show_covers(); plat_unlock(); }
 }

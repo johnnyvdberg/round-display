@@ -26,6 +26,7 @@ typedef struct {
     uint8_t  radar_flags;     /* RADAR_SHOW_* */
     uint8_t  radar_limit;     /* aircraft limit preset, 0..RADAR_LIMITS-1 */
     uint8_t  palette;         /* the screen's colours: palette.h's palette_all[] */
+    bool     rooms;           /* room names on the home screen's titles */
 } settings_t;
 
 enum { RADAR_SHOW_STATUS = 1, RADAR_SHOW_FPS = 2, RADAR_SHOW_ZOOM = 4 };

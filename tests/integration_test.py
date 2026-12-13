@@ -158,10 +158,10 @@ def test_knob_says():
     check(s.handle("bat x 1 1").changed is False, "a bad bat line changes nothing")
     r = s.handle("set 0,1 42")
     c = r.calls[0]
-    check((c.domain, c.service, c.entities, c.data) == ("light", "turn_on", bt.TARGETS[:2], {"brightness_pct": 42}),
+    check((c.domain, c.service, c.entities, c.data) == ("light", "turn_on", bt.TARGETS[:2], {"brightness_pct": 42, "transition": 0.8}),
           "set: the lights dimmed together")
     check(r.events == [("turned", {"entities": bt.TARGETS[:2], "value": 42.0})], "set: an event")
-    for payload, want in [("set 0 0", ("light", "turn_off", {})),
+    for payload, want in [("set 0 0", ("light", "turn_off", {"transition": 0.8})),
                           ("set 2 60", ("cover", "set_cover_position", {"position": 60})),
                           ("set 2 100", ("cover", "open_cover", {})),
                           ("set 2 0", ("cover", "close_cover", {})),
@@ -217,6 +217,9 @@ def test_rooms_override():
                                "rooms": {"scene.hue_relax": "Living Room", "cover.far": "Living Room"}})
     lines = P.Renderer(c, w).sync()
     check("R 0 scene Living Room" in lines and "R 1 cover Living Room" in lines, "rooms: the override over area and Hue room")
+    w.states["scene.hue_relax"] = ("scening", {"friendly_name": "Woonkamer Relax", "group_name": "Woonkamer"})
+    lines = P.Renderer(c, w).sync()
+    check("D 0 0 1 1 - Relax" in lines, f"rooms: a moved Hue scene without its Hue room's name {lines[:5]}")
     c = P.Config.from_options({"targets": ["scene.hue_relax", "cover.far"]})
     lines = P.Renderer(c, w).sync()
     check("R 0 scene Woonkamer" in lines and "R 1 cover Hall" in lines, "rooms: without one, the area, else the Hue room")

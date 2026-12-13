@@ -77,6 +77,16 @@ def _opt(key: str, current: dict[str, Any], suggest: Any = None, blank: bool = T
     return vol.Optional(key, description={"suggested_value": v} if v not in (None, "", []) else None)
 
 
+def _ordered(entities: list[str]) -> sel.EntitySelector:
+    """A list of these entities to drag into order; where Home Assistant can't drag (before
+    reorder came), taking one out and adding it again puts it last."""
+    config = sel.EntitySelectorConfig(include_entities=entities, multiple=True)
+    try:
+        return sel.EntitySelector({**config, "reorder": True})
+    except vol.Invalid:
+        return sel.EntitySelector(config)
+
+
 # ------------------------------------------------------------------ what Home Assistant has ----
 class Facts:
     """The registries and states, asked the way the setup needs them."""
@@ -299,8 +309,8 @@ class KnobOptionsFlow(OptionsFlow):
         return ", ".join(f"{r} ({n})" for r, n in counts.items()) or "-"
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["room", "curtains", "car", "energy",
-                                                                  "devices", "save"],
+        return self.async_show_menu(step_id="init", menu_options=["room", "curtains", "scenes", "car",
+                                                                  "energy", "devices", "save"],
                                     description_placeholders={"rooms": self._rooms_text()})
 
     def _take(self, user_input: dict[str, Any], keys: list[str]) -> None:
@@ -411,6 +421,38 @@ class KnobOptionsFlow(OptionsFlow):
             schema[vol.Optional(key, description={"suggested_value": v} if str(v) != "-" else None)] = POSITION
         return self.async_show_form(step_id="curtain_positions", data_schema=vol.Schema(schema),
                                     description_placeholders={"group": self._group})
+
+    # --- the scenes' order ---
+    def _scene_rooms(self) -> dict[str, list[str]]:
+        """Each room's scenes on the knob, in their order."""
+        out: dict[str, list[str]] = {}
+        for t, r in self.facts.room_of(self.opts).items():
+            if t.startswith("scene."):
+                out.setdefault(r or "-", []).append(t)
+        return out
+
+    async def async_step_scenes(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """A list per room to drag the scenes into order (the knob steps through them so); one
+        taken out of its list leaves the knob."""
+        rooms = self._scene_rooms()
+        if user_input is not None:
+            targets = list(self.opts.get(CONF_TARGETS) or [])
+            for room, now in rooms.items():
+                order = [e for e in user_input.get(room) or [] if e in now]
+                slots = [i for i, t in enumerate(targets) if t in now]
+                for i, e in zip(slots, order):     # the same places, in the new order
+                    targets[i] = e
+                for i in slots[len(order):]:        # taken out
+                    targets[i] = ""
+            self.opts[CONF_TARGETS] = [t for t in targets if t]
+            rooms_opt = self.opts.get("rooms") or {}
+            self.opts["rooms"] = {e: r for e, r in rooms_opt.items() if e in self.opts[CONF_TARGETS]}
+            return await self.async_step_init()
+        if not rooms:
+            return await self.async_step_init()          # no scenes on the knob: nothing to order
+
+        schema = {vol.Optional(room, default=now): _ordered(now) for room, now in rooms.items()}
+        return self.async_show_form(step_id="scenes", data_schema=vol.Schema(schema))
 
     # --- every device, in order, and the presets ---
     async def async_step_devices(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterable, Protocol as _Protocol
 PROTOCOL = 2              # TARGETS_PROTOCOL in knob_starter/main/targets.h
 WRITE_MAX = 240           # LINK_WRITE_MAX in knob_starter/main/link.h
 LINE_MAX = 160            # LINK_LINE_MAX
+LIGHT_FADE = 0.8          # s: a light's transition to the level the knob sent (it sends about once a second)
 MESSAGE_MAX = 80          # an "M" text: a status line on the knob's round screen
 
 DOMAINS = ("light", "cover", "fan", "media_player", "climate", "number", "input_number", "scene")
@@ -237,7 +238,12 @@ class Renderer:
             out.append(f"N {k} " + str(p.get("name", "?"))[:16].strip())
         for i, e in enumerate(self.c.targets):
             st, a = self._st(e)
-            out += describe_lines(i, e, st, a, self.c.rooms.get(e) or self.w.area(e), self.c.presets)
+            room = self.c.rooms.get(e)
+            g = str(a.get("group_name") or "")
+            name = str(a.get("friendly_name") or "")
+            if room and g and name.lower().startswith(g.lower() + " "):   # a Hue scene moved to another room
+                a = {**a, "friendly_name": name[len(g) + 1:]}               # without its Hue room's name
+            out += describe_lines(i, e, st, a, room or self.w.area(e), self.c.presets)
             out += now_lines(i, e.split(".")[0], st, a)
         out += self.energy()
         out += self.car()
@@ -350,8 +356,10 @@ def set_call(es: list[str], v: float) -> Call | None:
     d = es[0].split(".")[0]
     if d == "scene":
         return Call("scene", "turn_on", es)
-    if d == "light":
-        return Call("light", "turn_off", es) if v <= 0 else Call("light", "turn_on", es, {"brightness_pct": int(round(v))})
+    if d == "light":                        # the knob sends a level once it rests: the lights fade there
+        if v <= 0:
+            return Call("light", "turn_off", es, {"transition": LIGHT_FADE})
+        return Call("light", "turn_on", es, {"brightness_pct": int(round(v)), "transition": LIGHT_FADE})
     if d == "cover":                        # all the way: the open and close actions, as a remote does
         pos = int(round(v))
         if pos >= 100:
