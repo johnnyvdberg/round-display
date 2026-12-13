@@ -1,7 +1,7 @@
 /* backlight_off.c — the backlight off from the first instructions after a reset.
  *
- * From reset until display_start() claims it (about a second: the bootloader loads 3.5 MB of
- * app), the backlight pin is an unconfigured pad and the backlight lights up a panel that is
+ * From reset until display_start() claims it (the bootloader loads the app, then the app
+ * starts its drivers), the backlight pin is an unconfigured pad and the backlight lights up a panel that is
  * still in reset: a white flash at every power-up and restart. The bootloader drives it low
  * first thing; the app keeps it low (power_init) until the first frame is on the glass. */
 #include <stdint.h>

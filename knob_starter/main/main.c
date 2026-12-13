@@ -400,6 +400,12 @@ static void app_task(void *arg)
     }
 }
 
+static void sd_task(void *arg)
+{
+    sdcard_mount();
+    vTaskDelete(NULL);
+}
+
 void app_main(void)
 {
     s_radar = radar_boot_requested();          /* before anything: once, so a crash comes back */
@@ -437,7 +443,6 @@ void app_main(void)
         nvs_flash_erase();
         nvs_flash_init();
     }
-    if (!s_radar) sdcard_mount();              /* optional: learning is off without a card */
     if (battery_init() != ESP_OK) ESP_LOGW(TAG, "battery ADC init failed");
     if (BOARD_HAS_S3_AUDIO && audio_init() != ESP_OK) ESP_LOGW(TAG, "audio init failed");
     ESP_ERROR_CHECK(display_start());
@@ -458,7 +463,6 @@ void app_main(void)
         radar_loading();                       /* the map's picture, lit as soon as it is drawn ... */
         display_show(brightness_duty(set.brightness));
         radar_start();                         /* ... while the map and the scope are built behind it */
-        sdcard_mount();                        /* after: the radar needs no card to start */
     } else if (link_start(set.name) != ESP_OK) {
         ESP_LOGW(TAG, "Bluetooth did not start");
     }
@@ -471,4 +475,6 @@ void app_main(void)
     }
     display_show(brightness_duty(set.brightness));   /* no power-up noise flash */
     xTaskCreate(app_task, "app", 6144, NULL, 4, NULL);
+    /* optional (learning is off without a card), and slow without one: after the first screen */
+    xTaskCreate(sd_task, "sd", 4096, NULL, 2, NULL);
 }
