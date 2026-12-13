@@ -280,12 +280,14 @@ static void app_task(void *arg)
     for (;;) {
         knob_event_t ev;
         /* Awake: 10 ms while something moves on screen or waits to be sent, so it is smooth;
-         * else 100 ms. Asleep: the queue wakes us (knob/touch edge, a line from HA), so only
-         * an occasional look at the battery and link is needed. Without the touch INT, touch
-         * is polled every 100 ms as before. */
+         * else 100 ms. Asleep: the queue wakes us (knob/touch edge, a line from HA, the link
+         * going up or down), so only an occasional look at the battery is needed; while
+         * something waits to go to HA (paced, or the link was busy), 100 ms. Without the touch
+         * INT, touch is polled every 100 ms as before. */
         bool asleep = display_is_asleep();
         uint32_t wait_ms = !asleep ? (!S_MODE_OTHER && app_busy() ? 10 : 100)
-                         : power_touch_wake_armed() ? BOARD_SLEEP_POLL_MS : 100;
+                         : (!S_MODE_OTHER && app_sending()) || !power_touch_wake_armed() ? 100
+                         : BOARD_SLEEP_POLL_MS;
         bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
         bool user = got && ev.src != KNOB_SRC_POKE;          /* a turn, or a wake edge */
         if (s_ha_wake) {                       /* a message from Home Assistant: in sight a while */

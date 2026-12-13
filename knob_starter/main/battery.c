@@ -142,7 +142,8 @@ void battery_update(uint32_t screen_asleep_ms)
     }
 
     float mv = -1;
-    if (!s_last_sample_us || now - s_last_sample_us >= (int64_t)interval * 1000) {
+    /* a second early is on time: the app task's 60 s wake mustn't miss a 60 s sample by a hair */
+    if (!s_last_sample_us || now - s_last_sample_us >= ((int64_t)interval - 1000) * 1000) {
         s_last_sample_us = now;
         int pin = read_pin_mv();
         if (pin >= 0) mv = pin * BOARD_BATT_DIVIDER * BOARD_BATT_CAL;

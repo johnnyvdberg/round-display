@@ -494,7 +494,7 @@ measured on its own and turned off if it breaks something.
 | `BOARD_PM_ENABLE` | 1 | Dynamic frequency: 240 MHz only inside `lv_timer_handler()`, `BOARD_PM_MIN_MHZ` (80) otherwise. |
 | `BOARD_PM_LIGHT_SLEEP` | 1 | Screen off: automatic light sleep whenever every task waits. The 1 kHz knob timer stops; a level change on GPIO8/7 wakes the chip. |
 | `BOARD_TOUCH_INT_WAKE` | 1 | Screen off: wake on the CST816's INT line (GPIO9) instead of polling it over I2C every 100 ms. Its deep-sleep command isn't used: leaving it needs TP_RST, which we don't drive. |
-| `BOARD_SLEEP_POLL_MS` | 5000 | Screen off: the app task otherwise only wakes for the knob, touch, or a line from Home Assistant. |
+| `BOARD_SLEEP_POLL_MS` | 60000 | Screen off: the app task otherwise only wakes for the knob, touch, a line from Home Assistant or the link going up or down, and every 100 ms while something waits to be sent. |
 | `BOARD_BATT_REST_SAMPLE_S` | 60 | Screen off: battery reading interval (was 10 s). |
 | `BOARD_BLE_SLEEP_LATENCY` | 9 | Screen off: BLE slave latency on the 0.5–1 s interval, so the radio wakes about every 10 s while Home Assistant pushes nothing (22 s supervision timeout). |
 | `BOARD_BACKLIGHT_DUTY` / `BOARD_DIM_AFTER_S` | 200 / 15 | Dimmer default backlight, and a dim step (`BOARD_BACKLIGHT_DIM_DUTY`) before the screen turns off. |

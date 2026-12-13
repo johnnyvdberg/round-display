@@ -927,16 +927,22 @@ static void ha_request(const char *line)
     }
 }
 
+/* the battery changed enough to say so */
+static bool battery_due(int *soc, bool *ext, bool *chg)
+{
+    *soc = plat_battery(ext, chg);
+    if (*soc < 0) return false;
+    int step = s_screen_on ? 1 : BAT_ASLEEP_STEP;
+    return s_bat_sent[0] < 0 || ABS(*soc - s_bat_sent[0]) >= step
+        || s_bat_sent[1] != (int)*ext || s_bat_sent[2] != (int)*chg;
+}
+
 /* "bat ..." if the battery changed enough to say so; true if it went out */
 static bool battery_send(void)
 {
     bool ext, chg;
-    int soc = plat_battery(&ext, &chg);
-    if (soc < 0) return false;
-    int step = s_screen_on ? 1 : BAT_ASLEEP_STEP;
-    bool due = s_bat_sent[0] < 0 || ABS(soc - s_bat_sent[0]) >= step
-            || s_bat_sent[1] != (int)ext || s_bat_sent[2] != (int)chg;
-    if (!due) return false;
+    int soc;
+    if (!battery_due(&soc, &ext, &chg)) return false;
     char msg[32];
     snprintf(msg, sizeof msg, "bat %d %d %d", soc, ext, chg);
     if (!app_send(msg, 0)) return false;
@@ -1115,6 +1121,17 @@ void app_tick(void)
     if (s_car_ask && !targets_has_car()) s_car_ask = false;
 
     if (!targets_from_ha()) { demo_follow(now); group_demo(now); }
+}
+
+bool app_sending(void)
+{
+    if (!link_connected()) return false;
+    bool rep = false;
+    for (int i = 0; i < s_rep_n && !rep; i++) rep = s_rep[i].val[0] && s_rep[i].due;
+    int soc;
+    bool ext, chg;
+    return s_hello_due || s_screen_sent != (int)s_screen_on || s_sync_ask || s_send_pending
+        || group_busy(true) || s_wish_due || rep || battery_due(&soc, &ext, &chg);
 }
 
 bool app_busy(void)

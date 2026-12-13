@@ -332,6 +332,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             taskEXIT_CRITICAL(&s_trust_lock);
             s_subscribed = false;
             ESP_LOGI(TAG, "proxy disconnected (reason 0x%x)", ev->disconnect.reason);
+            knob_post(KNOB_SRC_POKE);              /* the app task may be in a long wait */
         }
         advertise();
         break;

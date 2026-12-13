@@ -117,8 +117,9 @@
                                            BOARD_PM_ENABLE and CONFIG_FREERTOS_USE_TICKLESS_IDLE */
 #define BOARD_TOUCH_INT_WAKE      1     /* screen off: wake on the CST816's INT line instead of
                                            polling it over I2C every 100 ms                      */
-#define BOARD_SLEEP_POLL_MS       5000  /* screen off: the app task wakes at least this often
-                                           (battery, Home Assistant link state)                 */
+#define BOARD_SLEEP_POLL_MS       60000 /* screen off: the app task wakes at least this often,
+                                           for the battery and the deep-sleep timer (the link
+                                           wakes it when it goes up or down, or a line comes)  */
 #define BOARD_BATT_REST_SAMPLE_S  60    /* screen off: battery ADC reading interval (was 10 s)  */
 #define BOARD_BLE_SLEEP_LATENCY   9     /* screen off: BLE slave latency. The radio may skip this
                                            many 0.5-1 s connection events while it has nothing

@@ -17,6 +17,7 @@ void app_init(void);                          /* after ui_create(), display lock
 void app_knob(int delta, uint32_t dt_ms);     /* one detent */
 void app_tick(void);                          /* every loop: link traffic, send pacing, demo */
 bool app_busy(void);                          /* something is moving: poll faster */
+bool app_sending(void);                       /* something waits to go to Home Assistant */
 void app_wake(void);                          /* the screen woke up: the screen it showed, redrawn */
 void app_sleep(void);                         /* the screen went off: Home Assistant may hold its news */
 

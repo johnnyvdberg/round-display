@@ -735,6 +735,33 @@ static void test_integration(void)
     CHECK(fake_screen_woken == woken + 2);
     fake_soc = -1;
 
+    /* asleep, the app task waits long unless something waits to be sent */
+    fake_soc = -1;
+    app_wake();                              /* it was asleep since the battery checks */
+    tick(500);
+    while (fake_sent()) {}
+    CHECK(!app_sending());
+    app_sleep();
+    CHECK(app_sending());                    /* the "sleep" notice */
+    tick(200);
+    CHECK_STR(fake_sent(), "sleep");
+    CHECK(!app_sending());
+    fake_soc = 70;
+    CHECK(app_sending());                    /* the battery moved */
+    tick(200);
+    CHECK_STR(fake_sent(), "bat 70 1 1");
+    CHECK(!app_sending());
+    fake_connected = false;
+    fake_soc = 50;
+    CHECK(!app_sending());                   /* nothing goes without a link */
+    fake_connected = true;
+    tick(10);
+    while (fake_sent()) {}
+    app_wake();
+    tick(500);
+    while (fake_sent()) {}
+    fake_soc = -1;
+
     /* a turn that wakes the screen goes before the "wake" notice */
     app_on_menu_pick(6);                     /* the speaker's dial */
     tick(10);
