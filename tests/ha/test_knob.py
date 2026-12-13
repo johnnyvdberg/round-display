@@ -98,8 +98,7 @@ async def setup(hass, ble):
     hass.states.async_set("sensor.abtstraat", "1")
     entry = MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS, data={"address": ADDRESS}, title="Knob", options=OPTIONS)
     entry.add_to_hass(hass)
-    with patch("homeassistant.loader.Integration.dependencies", []):
-        assert await hass.config_entries.async_setup(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
     await settle(hass)
     assert ble, "connected"
     return entry, ble[-1]
