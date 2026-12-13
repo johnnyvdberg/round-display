@@ -33,6 +33,14 @@ static bool s_wish_due;          /* "wish <s_wish>" waits to go out */
 static int s_wish;
 #define CAR_EVERY_MS 10000       /* while a car page is up */
 #define CAR_STALE_MS 60000       /* on waking, if older than this */
+/* For the Home Assistant integration (blueprints ignore these): "hello <version> <protocol>"
+ * when the link comes up, "sleep" and "wake" with the screen (it holds its news while the
+ * screen is off and sends it all at the wake), "bat <soc> <ext> <charging>" when it changes. */
+static bool s_hello_due;
+static bool s_screen_on = true;
+static int s_screen_sent = -1;   /* what Home Assistant was told, -1 = nothing yet */
+static int s_bat_sent[3] = { -1, -1, -1 };
+#define BAT_ASLEEP_STEP 5        /* screen off: the battery goes out every 5 %, not every 1 % */
 static uint32_t s_sync_ms;       /* last "sync" */
 static bool s_sync_ask;          /* ask for the whole list at the next tick */
 static bool s_version_ok;        /* this sync started with our TARGETS_PROTOCOL */
@@ -482,6 +490,7 @@ static int first_in_room(int room)
 
 void app_init(void)
 {
+    s_screen_on = true;
     targets_demo();
     list_changed();
     app_sel = 0;
@@ -495,9 +504,12 @@ void app_init(void)
 static void energy_refresh(void);
 static void car_refresh(void);
 
+void app_sleep(void) { s_screen_on = false; }
+
 /* back to the screen it showed (the menu closed), drawn again from what is known now */
 void app_wake(void)
 {
+    s_screen_on = true;
     int r;
     uint32_t seq;
     while (req_take(&r, &seq)) {}            /* taps before the screen woke */
@@ -895,6 +907,43 @@ static void handle_request(int req)
     if (req >= 0 && req < targets_count()) open_device(req);
 }
 
+/* Home Assistant's requests to the knob itself:
+ *   M <text>   show the text a few seconds (the screen comes on) and buzz
+ *   F          find my knob: the screen comes on, a buzz
+ *   U          restart into the update screen and install the newest release */
+static void ha_request(const char *line)
+{
+    const char *text = line[1] ? line + 2 : "";
+    switch (line[0]) {
+    case 'M':
+    case 'F':
+        plat_wake_screen();
+        plat_haptic(PLAT_ALERT);
+        if (plat_lock()) { ui_set_status(line[0] == 'F' ? "Here I am" : text); plat_unlock(); }
+        break;
+    case 'U':
+        plat_update();
+        break;
+    }
+}
+
+/* "bat ..." if the battery changed enough to say so; true if it went out */
+static bool battery_send(void)
+{
+    bool ext, chg;
+    int soc = plat_battery(&ext, &chg);
+    if (soc < 0) return false;
+    int step = s_screen_on ? 1 : BAT_ASLEEP_STEP;
+    bool due = s_bat_sent[0] < 0 || ABS(soc - s_bat_sent[0]) >= step
+            || s_bat_sent[1] != (int)ext || s_bat_sent[2] != (int)chg;
+    if (!due) return false;
+    char msg[32];
+    snprintf(msg, sizeof msg, "bat %d %d %d", soc, ext, chg);
+    if (!app_send(msg, 0)) return false;
+    s_bat_sent[0] = soc; s_bat_sent[1] = ext; s_bat_sent[2] = chg;
+    return true;
+}
+
 /* the lines Home Assistant sent since the last tick */
 static void receive(uint32_t now)
 {
@@ -905,6 +954,10 @@ static void receive(uint32_t now)
     bool locked = plat_lock();               /* the device list doesn't change mid-frame */
     while (link_recv(line, sizeof line)) {
         int slot;
+        if ((line[0] == 'M' || line[0] == 'F' || line[0] == 'U') && (line[1] == ' ' || !line[1])) {
+            ha_request(line);
+            continue;
+        }
         switch (targets_apply(line, &slot)) {
         case TGT_HOME: {
             double lat, lon;
@@ -1010,6 +1063,9 @@ void app_tick(void)
         s_wish_due = false;                   /* stale too: the bell shows HA's answer to the sync */
         repeat_forget();
         s_sync_ask = up;                      /* HA answers with the list, all states, the energy */
+        s_hello_due = up;
+        s_screen_sent = 1;                    /* a new connection takes the screen as on */
+        s_bat_sent[0] = -1;
         show_link();
     }
     if (link_lost()) s_sync_ask = true;       /* lines were dropped: start again from a full list */
@@ -1020,6 +1076,12 @@ void app_tick(void)
     bool settled = !sel || sel->dom != DOM_COVER || now - app_last_turn_ms >= COVER_SETTLE_MS;
     if (!up || !app_may_send(now)) {
         /* nothing goes out */
+    } else if (s_hello_due) {
+        char msg[48];
+        snprintf(msg, sizeof msg, "hello %s %d", plat_version(), TARGETS_PROTOCOL);
+        if (app_send(msg, 0)) s_hello_due = false;
+    } else if (s_screen_sent != (int)s_screen_on) {
+        if (app_send(s_screen_on ? "wake" : "sleep", 0)) s_screen_sent = s_screen_on;
     } else if (s_sync_ask) {
         if (app_send("sync", 0)) {
             repeat_forget();                  /* its slots may mean other devices soon */
@@ -1036,8 +1098,8 @@ void app_tick(void)
         if (app_send("energy", 0)) { s_energy_ask = false; s_energy_ms = now; }
     } else if (s_car_ask && targets_has_car()) {
         if (app_send("car", 0)) { s_car_ask = false; s_car_ms = now; }
-    } else if (!s_send_pending) {             /* not while a newer turn waits to settle */
-        repeat_send(now);
+    } else if (!s_send_pending && !repeat_send(now)) {   /* not while a newer turn waits to settle */
+        battery_send();
     }
     /* The house's energy only when someone may look: Home Assistant doesn't push it. */
     if (up && now - s_energy_ms >= ENERGY_EVERY_MS && targets_has_energy()) {

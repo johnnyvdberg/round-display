@@ -18,6 +18,7 @@ void app_knob(int delta, uint32_t dt_ms);     /* one detent */
 void app_tick(void);                          /* every loop: link traffic, send pacing, demo */
 bool app_busy(void);                          /* something is moving: poll faster */
 void app_wake(void);                          /* the screen woke up: the screen it showed, redrawn */
+void app_sleep(void);                         /* the screen went off: Home Assistant may hold its news */
 
 void app_on_tap(void);
 void app_on_ring(int k);
@@ -40,6 +41,7 @@ typedef enum {
     PLAT_SELECT,        /* focus moved: a ring picked, a device opened */
     PLAT_ACTION,        /* something was sent: a scene or cover preset chosen */
     PLAT_MENU,          /* the long press that opens the menu */
+    PLAT_ALERT,         /* Home Assistant wants attention: a message, "find my knob" */
 } plat_haptic_t;
 uint32_t plat_ms(void);
 bool     plat_lock(void);
@@ -48,3 +50,7 @@ void     plat_haptic(plat_haptic_t h);
 void     plat_poke(void);                     /* wake the app task: a request is waiting */
 void     plat_home(double lat, double lon);   /* Home Assistant's home: keep it for the radar */
 void     plat_radar(void);                    /* the Radar item: restart into the radar */
+void     plat_wake_screen(void);              /* Home Assistant wants the screen on (a message) */
+void     plat_update(void);                   /* restart into the update screen and install */
+int      plat_battery(bool *ext, bool *charging);   /* 0-100 %, -1 = not known yet */
+const char *plat_version(void);               /* the firmware's version, "v1.2.3" */

@@ -105,6 +105,8 @@ static void connect(const char *list)
     tick(10);                                /* the link was down: the app sees it */
     fake_connected = true;
     tick(10);
+    CHECK_STR(fake_sent(), "hello v1.2.3 2");    /* for the integration; blueprints skip it */
+    tick(200);
     CHECK_STR(fake_sent(), "sync");
     fake_ha(list);
     tick(10);
@@ -680,6 +682,60 @@ static void test_car_screens(void)
     CHECK(!fake_car.has_wish);
 }
 
+/* ---------------------------------------------------------- integration ---- */
+/* the screen going off and on, the knob's battery, and Home Assistant's own requests */
+static void test_integration(void)
+{
+    connect(LIVING);
+    fake_clear_sent();
+    app_sleep();
+    tick(200);
+    CHECK_STR(fake_sent(), "sleep");
+    app_wake();
+    tick(200);
+    CHECK_STR(fake_sent(), "wake");
+    tick(500);
+    while (fake_sent()) {}                   /* the wake's own sync */
+    fake_soc = 80; fake_ext = false; fake_charging = false;
+    tick(200);
+    CHECK_STR(fake_sent(), "bat 80 0 0");
+    fake_soc = 80;
+    tick(200);
+    CHECK(fake_sent() == NULL);              /* unchanged: nothing */
+    fake_soc = 79;
+    tick(200);
+    CHECK_STR(fake_sent(), "bat 79 0 0");
+    app_sleep();
+    tick(200);
+    CHECK_STR(fake_sent(), "sleep");
+    fake_soc = 77;                           /* asleep: only steps of five */
+    tick(200);
+    CHECK(fake_sent() == NULL);
+    fake_charging = true; fake_ext = true;   /* but plugging in always */
+    tick(200);
+    CHECK_STR(fake_sent(), "bat 77 1 1");
+
+    int woken = fake_screen_woken;
+    fake_haptic = -1;
+    fake_ha("M Washing machine done");
+    tick(10);
+    CHECK(fake_screen_woken == woken + 1);
+    CHECK(fake_haptic == PLAT_ALERT);
+    CHECK_STR(fake_status, "Washing machine done");
+    fake_ha("F");
+    tick(10);
+    CHECK(fake_screen_woken == woken + 2);
+    CHECK_STR(fake_status, "Here I am");
+    int updates = fake_updates;
+    fake_ha("U");
+    tick(10);
+    CHECK(fake_updates == updates + 1);
+    fake_ha("Mx 1");                         /* not one of ours: left to the lines */
+    tick(10);
+    CHECK(fake_screen_woken == woken + 2);
+    fake_soc = -1;
+}
+
 int main(void)
 {
     struct { const char *name; void (*fn)(void); } tests[] = {
@@ -705,6 +761,7 @@ int main(void)
         { "haptics", test_haptics },
         { "car lines", test_car_lines },
         { "car screens", test_car_screens },
+        { "integration", test_integration },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
         int before = s_failed;

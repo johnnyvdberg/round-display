@@ -120,9 +120,10 @@
 #define BOARD_SLEEP_POLL_MS       5000  /* screen off: the app task wakes at least this often
                                            (battery, Home Assistant link state)                 */
 #define BOARD_BATT_REST_SAMPLE_S  60    /* screen off: battery ADC reading interval (was 10 s)  */
-#define BOARD_BLE_SLEEP_LATENCY   4     /* screen off: BLE slave latency. The radio may skip this
+#define BOARD_BLE_SLEEP_LATENCY   9     /* screen off: BLE slave latency. The radio may skip this
                                            many 0.5-1 s connection events while it has nothing
-                                           to send (HA's pushes then wait up to ~5 s)           */
+                                           to send (HA's pushes then wait up to ~10 s; the
+                                           integration holds them until the screen wakes)      */
 #define BOARD_BACKLIGHT_DUTY      200   /* default backlight, 0-255 (was 255)                   */
 #define BOARD_DIM_AFTER_S         15    /* dim to BOARD_BACKLIGHT_DIM_DUTY after this many idle
                                            seconds, before the screen turns off; 0 = no dim step */

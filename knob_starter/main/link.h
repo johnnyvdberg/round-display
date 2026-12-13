@@ -24,7 +24,9 @@
  * central that connects is added; the setup page adds and removes them (removing the last one
  * leaves the knob accepting none), link_forget() clears them all and accepts the next one.
  * Awake, the knob asks for a 30-50 ms connection interval (a turn reaches HA at once);
- * asleep, 0.5-1 s, which keeps the radio's share of the battery small.
+ * asleep, 0.5-1 s with slave latency 9 (it listens about every 5-10 s), which keeps the
+ * radio's share of the battery small. On connecting it asks for the data length extension
+ * and the 2M PHY: a full write in one short packet.
  */
 #pragma once
 #include <stdbool.h>

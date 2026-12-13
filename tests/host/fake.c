@@ -63,6 +63,12 @@ double fake_home_lat, fake_home_lon;
 int fake_radar;
 void plat_home(double lat, double lon) { fake_home_lat = lat; fake_home_lon = lon; }
 void plat_radar(void) { fake_radar++; }
+int fake_screen_woken, fake_updates, fake_soc = -1;
+bool fake_ext, fake_charging;
+void plat_wake_screen(void) { fake_screen_woken++; }
+void plat_update(void) { fake_updates++; }
+int plat_battery(bool *ext, bool *charging) { *ext = fake_ext; *charging = fake_charging; return fake_soc; }
+const char *plat_version(void) { return "v1.2.3"; }
 
 /* ----------------------------------------------------------------- link ---- */
 bool link_connected(void) { return fake_connected; }

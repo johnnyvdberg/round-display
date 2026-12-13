@@ -115,6 +115,10 @@ void plat_home(double lat, double lon) { (void)lat; (void)lon; }
 static int s_restart;                      /* 1: into the radar, 2: back out (restart_wanted) */
 static bool s_radar;                       /* this instance is the radar: no ui.c, no app.c */
 void plat_radar(void) { if (!s_radar) s_restart = 1; }
+void plat_wake_screen(void) {}
+void plat_update(void) {}
+int plat_battery(bool *ext, bool *charging) { *ext = *charging = false; return 72; }
+const char *plat_version(void) { return "preview"; }
 
 static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_haptic_events++; return s_haptics; }
 static bool haptics_on(void) { return s_haptics; }

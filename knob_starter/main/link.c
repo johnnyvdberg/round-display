@@ -285,14 +285,14 @@ static void request_params(void)
     if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
     /* units: interval 1.25 ms, timeout 10 ms. Asleep, slave latency lets the radio skip
      * events while it has nothing to send; the timeout must exceed (1 + latency) x interval
-     * x 2 (BLE spec), so 12 s covers latency 4 at 1 s. */
+     * x 2 (BLE spec), so 22 s covers latency 9 at 1 s. */
     struct ble_gap_upd_params p = {
         .itvl_min = s_awake ? 24 : 400,             /* 30 ms  / 500 ms */
         .itvl_max = s_awake ? 40 : 800,             /* 50 ms  / 1 s    */
         .latency = s_awake ? 0 : BOARD_BLE_SLEEP_LATENCY,
         /* asleep: (1 + latency) x 1 s x 2 plus 2 s, more than the spec's minimum, which
          * NimBLE enforces (a timeout at the minimum is refused, and nothing slows down) */
-        .supervision_timeout = s_awake ? 400 : 400 + 200 * BOARD_BLE_SLEEP_LATENCY,   /* 4 s / 12 s */
+        .supervision_timeout = s_awake ? 400 : 400 + 200 * BOARD_BLE_SLEEP_LATENCY,   /* 4 s / 22 s */
     };
     int rc = ble_gap_update_params(s_conn, &p);
     if (rc) ESP_LOGD(TAG, "update params: %d", rc);
@@ -318,6 +318,12 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         taskEXIT_CRITICAL(&s_trust_lock);
         ESP_LOGI(TAG, "proxy connected");
         request_params();
+        /* Less time on air per write: a 240-byte write in one link-layer packet instead of
+         * ten 27-byte ones (data length extension), sent at 2 Mbit/s where the proxy can.
+         * Either may be refused by the proxy's controller; then nothing changes. */
+        if (ble_gap_set_data_len(s_conn, 251, 2120)) ESP_LOGD(TAG, "data length: refused");
+        if (ble_gap_set_prefered_le_phy(s_conn, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_CODED_ANY))
+            ESP_LOGD(TAG, "2M PHY: refused");
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         if (ev->disconnect.conn.conn_handle == s_conn) {

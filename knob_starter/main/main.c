@@ -29,6 +29,7 @@
 #include "usbdisk.h"
 #include "profile.h"
 #include "app.h"
+#include "esp_app_desc.h"
 #include "link.h"
 #include "netcfg.h"
 #include "settings.h"
@@ -54,6 +55,17 @@ void plat_unlock(void) { display_unlock(); }
 void plat_poke(void) { knob_post(KNOB_SRC_POKE); }
 void plat_home(double lat, double lon) { settings_ha_home(lat, lon); }
 void plat_radar(void) { radar_request(); }
+static volatile bool s_ha_wake;            /* Home Assistant wants the screen on */
+void plat_wake_screen(void) { s_ha_wake = true; knob_post(KNOB_SRC_POKE); }
+void plat_update(void) { ota_request(true); }   /* restarts */
+int plat_battery(bool *ext, bool *charging)
+{
+    battery_t b = battery_get();
+    *ext = b.ext;
+    *charging = b.charging;
+    return b.valid ? b.soc : -1;
+}
+const char *plat_version(void) { return esp_app_get_description()->version; }
 
 void plat_haptic(plat_haptic_t h)
 {
@@ -67,6 +79,7 @@ void plat_haptic(plat_haptic_t h)
     case PLAT_SELECT:      haptic_play(HAPTIC_SOFT_BUMP); break;
     case PLAT_ACTION:      haptic_play(HAPTIC_STRONG_CLICK); break;
     case PLAT_MENU:        haptic_play(HAPTIC_STRONG_CLICK_60); break;
+    case PLAT_ALERT:       haptic_play(HAPTIC_BUZZ); break;
     case PLAT_LIMIT:
         haptic_play(HAPTIC_SHORT_DOUBLE);
         audio_beep(440, 60, 20);               /* no-op unless BOARD_REV_S3_I2S */
@@ -206,7 +219,7 @@ static void sleep_display(void)
     display_sleep();
     s_asleep_since_us = esp_timer_get_time();
     if (s_radar) radar_sleep();                /* its Wi-Fi off: nothing is fetched while dark */
-    else if (!s_ota) link_set_awake(false);
+    else if (!s_ota) { app_sleep(); link_set_awake(false); }
     haptic_power(false);
     power_screen_off();
 }
@@ -275,6 +288,11 @@ static void app_task(void *arg)
                          : power_touch_wake_armed() ? BOARD_SLEEP_POLL_MS : 100;
         bool got = xQueueReceive(q, &ev, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
         bool user = got && ev.src != KNOB_SRC_POKE;          /* a turn, or a wake edge */
+        if (s_ha_wake) {                       /* a message from Home Assistant: in sight a while */
+            s_ha_wake = false;
+            if (display_is_asleep()) user = true;
+            else last_knob_us = esp_timer_get_time();
+        }
 #if BOARD_CONSOLE
         if (s_console_wake) { s_console_wake = false; user |= display_is_asleep(); }
         if (s_console_sleep) {
