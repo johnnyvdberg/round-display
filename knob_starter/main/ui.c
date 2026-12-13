@@ -1327,9 +1327,9 @@ static void car_create(lv_obj_t *parent)
     s_cl_box = container(s_carview);
     lv_obj_set_size(s_cl_box, LV_PCT(100), LV_PCT(100));
     set_caps(caps_label(s_cl_box, -104, 140), "Climate");
-    number_row(s_cl_box, -54, &s_cl_value, &s_cl_unit);
-    s_cl_line = dots_label(s_cl_box, &jost_16, COLOR_MUTED, -2, 220);
-    s_cl_out = dots_label(s_cl_box, &jost_16, COLOR_MUTED, 24, 220);
+    number_row(s_cl_box, -20, &s_cl_value, &s_cl_unit);
+    s_cl_line = dots_label(s_cl_box, &jost_16, COLOR_MUTED, 32, 220);
+    s_cl_out = dots_label(s_cl_box, &jost_16, COLOR_MUTED, 58, 220);
 
     /* security: the lock, locked or not, what is open, sentry */
     s_sec_box = container(s_carview);
