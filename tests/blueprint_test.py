@@ -261,6 +261,14 @@ def test_energy_and_set():
         es = render(SET_VARS["es"], ctx)
         d = render(SET_VARS["d"], dict(ctx, es=es))
         check(es == entities and d == domain, f'"{payload}" -> {d} {es}')
+    # a cover all the way: the open and close actions; in between, its position
+    branches = next(a for a in ACTS if "if" in a and "'set'" in a["if"])["then"][1]["choose"]
+    for v, want in [(100, "cover.open_cover"), (99.6, "cover.open_cover"), (0, "cover.close_cover"),
+                    (60, "cover.set_cover_position")]:
+        ctx = dict(BASE, d="cover", v=v, es=[TARGETS[2]])
+        got = next(b["sequence"][0]["action"] for b in branches if render(b["conditions"], ctx) is True
+                   or str(render(b["conditions"], ctx)) == "True")
+        check(got == want, f"cover to {v}: {want}")
 
 
 CAR_LINES = ["K battery 64", "K range 312.2", "K power 11.0", "K charging 1", "K plugged 1", "K wish 0",

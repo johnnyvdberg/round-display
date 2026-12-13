@@ -537,6 +537,14 @@ action:
               - action: light.turn_on
                 target: { entity_id: "{{ es }}" }
                 data: { brightness_pct: "{{ v | round(0) | int }}" }
+          - conditions: "{{ d == 'cover' and (v | round(0) | int) >= 100 }}"
+            sequence:
+              - action: cover.open_cover
+                target: { entity_id: "{{ es }}" }
+          - conditions: "{{ d == 'cover' and (v | round(0) | int) <= 0 }}"
+            sequence:
+              - action: cover.close_cover
+                target: { entity_id: "{{ es }}" }
           - conditions: "{{ d == 'cover' }}"
             sequence:
               - action: cover.set_cover_position

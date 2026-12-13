@@ -163,6 +163,9 @@ def test_knob_says():
     check(r.events == [("turned", {"entities": bt.TARGETS[:2], "value": 42.0})], "set: an event")
     for payload, want in [("set 0 0", ("light", "turn_off", {})),
                           ("set 2 60", ("cover", "set_cover_position", {"position": 60})),
+                          ("set 2 100", ("cover", "open_cover", {})),
+                          ("set 2 0", ("cover", "close_cover", {})),
+                          ("set 2 99.6", ("cover", "open_cover", {})),
                           ("set 3 21.5", ("climate", "set_temperature", {"temperature": 21.5})),
                           ("set 4 1", ("scene", "turn_on", {}))]:
         c = s.handle(payload).calls[0]

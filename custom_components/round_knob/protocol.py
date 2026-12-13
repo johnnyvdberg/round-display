@@ -352,8 +352,13 @@ def set_call(es: list[str], v: float) -> Call | None:
         return Call("scene", "turn_on", es)
     if d == "light":
         return Call("light", "turn_off", es) if v <= 0 else Call("light", "turn_on", es, {"brightness_pct": int(round(v))})
-    if d == "cover":
-        return Call("cover", "set_cover_position", es, {"position": int(round(v))})
+    if d == "cover":                        # all the way: the open and close actions, as a remote does
+        pos = int(round(v))
+        if pos >= 100:
+            return Call("cover", "open_cover", es)
+        if pos <= 0:
+            return Call("cover", "close_cover", es)
+        return Call("cover", "set_cover_position", es, {"position": pos})
     if d == "fan":
         return Call("fan", "set_percentage", es, {"percentage": int(round(v))})
     if d == "media_player":
