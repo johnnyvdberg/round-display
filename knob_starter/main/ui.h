@@ -122,14 +122,26 @@ void ui_set_energy(const ui_energy_t *e);
 void ui_format_power(int w, char *num, size_t n, const char **unit);
 
 /* -------------------------------------------------------------- car ----
- * The car and the public chargers near home, two pages the knob turns between:
+ * The car and the public chargers near home, pages the knob turns between:
  *   UI_CAR_CAR       the car's picture, its battery (ring: bright to the charge, dim to the
  *                    charge limit), a line ("Charging · 11 kW") and the range
+ *   UI_CAR_CLIMATE   the temperature inside, big; outside below; climate on or off. Ring: a
+ *                    scale from -10 to 40 °C, lit up to inside (bright while the climate runs),
+ *                    a white stripe at outside
+ *   UI_CAR_SECURITY  a lock: teal locked, coral not; what is open; sentry mode. Ring: dim teal
+ *                    when locked and all closed, coral otherwise
+ *   UI_CAR_TYRES     the car from above, a pressure at each corner (coral: low). Ring: a
+ *                    piece at each corner, teal or coral
  *   UI_CAR_CHARGERS  a ring per charger (outer first), a piece per spot: thick and lit when
  *                    free, thin and grey in use; the big number is the first charger's free
  *                    spots; the bell is the charge wish (lit and ringing: on; crossed out: off)
  * A tap on the bell calls on_wish, anywhere else on_tap. */
-typedef enum { UI_CAR_CAR, UI_CAR_CHARGERS, UI_CAR_PAGES } ui_car_page_t;
+typedef enum { UI_CAR_CAR, UI_CAR_CLIMATE, UI_CAR_SECURITY, UI_CAR_TYRES, UI_CAR_CHARGERS,
+               UI_CAR_PAGES } ui_car_page_t;
+#define UI_OPEN_DOORS   1
+#define UI_OPEN_WINDOWS 2
+#define UI_OPEN_TRUNK   4
+#define UI_OPEN_FRUNK   8
 #define UI_CHARGERS 2
 #define UI_SPOTS    4
 typedef struct {
@@ -141,6 +153,13 @@ typedef struct {
     int chargers;                     /* 0..UI_CHARGERS */
     struct { int free, total; } charger[UI_CHARGERS];   /* free -1: unknown */
     char name[24];                    /* the first charger's name */
+    bool has_inside, has_outside, has_climate;
+    int inside, outside;              /* tenths of a °C */
+    bool climate;
+    bool has_locked, locked, has_sentry, sentry;
+    int open;                         /* UI_OPEN_*: what is open */
+    int tyre[4];                      /* front left, front right, rear left, rear right: tenths of a bar, -1 unknown */
+    bool tyre_low[4];
 } ui_car_t;
 void ui_show_car(int page);
 void ui_set_car(const ui_car_t *c);

@@ -195,9 +195,10 @@ blueprint:
     car:
       name: Car and chargers
       description: >-
-        Optional. With the car's battery, or a public charger, the knob gets a Car item in its
-        menu: the car (battery, charge limit, range, what it does) and the chargers near home,
-        with a bell for your charge wish. TeslaMate's MQTT discovery entities fit, as do any
+        Optional. With any of the car's values, or a public charger, the knob gets a Car item in
+        its menu: the car (battery, charge limit, range, what it does), its climate, its locks and
+        openings, its tyres, and the chargers near home, with a bell for your charge wish. A page
+        shows only once its entities are set. TeslaMate's MQTT discovery entities fit, as do any
         others. Sent only when the knob asks: on waking, and every 10 seconds while a car page
         is open.
       collapsed: true
@@ -254,6 +255,115 @@ blueprint:
           name: State
           description: >-
             What the car does: asleep, online, driving, charging... (TeslaMate's state).
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_inside:
+          name: Inside temperature
+          description: >-
+            In °C or °F.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_outside:
+          name: Outside temperature
+          description: >-
+            In °C or °F.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_climate:
+          name: Climate
+          description: >-
+            On while the car heats or cools: a climate entity (off or not), a switch or a binary sensor.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [climate, switch, binary_sensor, sensor]
+        car_locked:
+          name: Lock
+          description: >-
+            A lock, or a binary sensor (one of class lock is on when unlocked, TeslaMate's way).
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [lock, binary_sensor, sensor]
+        car_doors:
+          name: Doors
+          description: >-
+            On (or open) while a door is open.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, sensor]
+        car_windows:
+          name: Windows
+          description: >-
+            On (or open) while a window is open.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, sensor]
+        car_trunk:
+          name: Trunk
+          description: >-
+            On (or open) while it is open.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, cover, sensor]
+        car_frunk:
+          name: Frunk
+          description: >-
+            On (or open) while it is open.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, cover, sensor]
+        car_sentry:
+          name: Sentry mode
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: [binary_sensor, switch, sensor]
+        car_tyre_fl:
+          name: Tyre front left
+          description: >-
+            In bar, psi or kPa.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_tyre_fr:
+          name: Tyre front right
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_tyre_rl:
+          name: Tyre rear left
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+        car_tyre_rr:
+          name: Tyre rear right
           default: ""
           selector:
             entity:
@@ -337,6 +447,19 @@ variables:
     charging: !input car_charging
     plugged: !input car_plugged
     wish: !input charge_wish
+    inside: !input car_inside
+    outside: !input car_outside
+    climate: !input car_climate
+    locked: !input car_locked
+    doors: !input car_doors
+    windows: !input car_windows
+    trunk: !input car_trunk
+    frunk: !input car_frunk
+    sentry: !input car_sentry
+    tyre_fl: !input car_tyre_fl
+    tyre_fr: !input car_tyre_fr
+    tyre_rl: !input car_tyre_rl
+    tyre_rr: !input car_tyre_rr
   car_state: !input car_state
   chargers:
     - entity: !input charger_1
@@ -587,20 +710,30 @@ action:
               {%- endif -%}
               {#- the car and the chargers: on sync, and when the knob asks ("car", "wish") -#}
               {%- set has_chargers = chargers | selectattr('entity') | list | count > 0 -%}
-              {%- if (car_in.battery or car_in.wish or has_chargers) and (full or verb in ['car', 'wish']) -%}
+              {%- if (car_in.values() | select | list | count > 0 or has_chargers) and (full or verb in ['car', 'wish']) -%}
                 {%- for key, e in car_in.items() if e -%}
                   {%- set st = states(e) -%}
                   {%- set u = state_attr(e, 'unit_of_measurement') or '' -%}
                   {%- if st in ['unavailable', 'unknown', 'none', ''] -%}
                     {%- set v = '-' -%}
-                  {%- elif key in ['charging', 'plugged', 'wish'] -%}
-                    {%- set v = 1 if st | lower in ['on', 'true', 'charging', 'starting', 'yes'] else 0 -%}
+                  {%- elif key == 'climate' -%}
+                    {%- set v = 0 if st | lower in ['off', 'false', 'no'] else 1 -%}
+                  {%- elif key == 'locked' and st | lower in ['on', 'true'] -%}
+                    {%- set v = 0 if state_attr(e, 'device_class') == 'lock' else 1 -%}
+                  {%- elif key == 'locked' -%}
+                    {%- set v = 1 if st | lower in ['locked', 'locking'] else 0 -%}
+                  {%- elif key in ['charging', 'plugged', 'wish', 'doors', 'windows', 'trunk', 'frunk', 'sentry'] -%}
+                    {%- set v = 1 if st | lower in ['on', 'true', 'charging', 'starting', 'yes', 'open', 'opening'] else 0 -%}
                   {%- elif states(e) | float(none) is none -%}
                     {%- set v = '-' -%}
                   {%- elif key == 'range' -%}
                     {%- set v = (st | float * (1.609344 if u == 'mi' else 1)) | round(1) -%}
                   {%- elif key == 'power' -%}
                     {%- set v = (st | float / (1000 if u == 'W' else 1)) | round(1) -%}
+                  {%- elif key in ['inside', 'outside'] -%}
+                    {%- set v = (((st | float - 32) * 5 / 9) if u == '°F' else st | float) | round(1) -%}
+                  {%- elif key.startswith('tyre_') -%}
+                    {%- set v = (st | float * (0.0689476 if u == 'psi' else 0.01 if u == 'kPa' else 1)) | round(1) -%}
                   {%- else -%}
                     {%- set v = st | float | round(0) | int -%}
                   {%- endif -%}

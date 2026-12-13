@@ -40,6 +40,8 @@ LV_FONT_DECLARE(icons_56)
 #define ICON_BATTERY_V  ICON_BATTERY      /* U+E1A4, also in icons_26 */
 #define ICON_RADAR      "\xEF\x81\x8E"   /* U+F04E radar */
 #define ICON_CAR        "\xEE\xAC\x9C"   /* U+EB1C electric_car */
+#define ICON_LOCK       "\xEE\xA2\x97"   /* U+E897 lock (icons_56) */
+#define ICON_LOCK_OPEN  "\xEE\xA2\x98"   /* U+E898 lock_open (icons_56) */
 #define ICON_BELL_ON    "\xEE\x9F\xB7"   /* U+E7F7 notifications_active */
 #define ICON_BELL_OFF   "\xEE\x9F\xB6"   /* U+E7F6 notifications_off */
 
@@ -1191,6 +1193,9 @@ LV_IMAGE_DECLARE(car);
 static lv_obj_t *s_car_ring, *s_car_box, *s_chg_box;
 static lv_obj_t *s_car_num, *s_car_pct, *s_car_line, *s_car_range;
 static lv_obj_t *s_chg_value, *s_chg_unit, *s_chg_name, *s_bell, *s_bell_icon;
+static lv_obj_t *s_cl_box, *s_cl_value, *s_cl_unit, *s_cl_line, *s_cl_out;
+static lv_obj_t *s_sec_box, *s_sec_icon, *s_sec_state, *s_sec_open, *s_sec_sentry;
+static lv_obj_t *s_ty_box, *s_ty_val[4];
 static int s_car_page;
 static ui_car_t s_car;
 static lv_point_t s_cr_in[DIAL_TICKS], s_cr_out[DIAL_TICKS];
@@ -1201,15 +1206,26 @@ static void car_ring_draw_cb(lv_event_t *e)
     lv_area_t c;
     lv_obj_get_coords(s_car_ring, &c);
     const ui_car_t *k = &s_car;
-    if (s_car_page == UI_CAR_CAR) {
+    if (s_car_page == UI_CAR_CAR || s_car_page == UI_CAR_CLIMATE || s_car_page == UI_CAR_SECURITY) {
         lv_draw_line_dsc_t d;
         lv_draw_line_dsc_init(&d);
         d.width = DIAL_W;
         d.round_start = d.round_end = 1;
+        bool secure = k->has_locked && k->locked && !k->open;
+        /* climate: the stripe nearest outside, on a -10..40 °C scale */
+        int out_i = k->has_outside ? LV_CLAMP(0, ((k->outside + 100) * (DIAL_TICKS - 1) + 250) / 500, DIAL_TICKS - 1) : -1;
         for (int i = 0; i < DIAL_TICKS; i++) {
-            int pct = i * 100 / (DIAL_TICKS - 1);
-            d.color = k->has_battery && k->battery > 0 && pct <= k->battery ? COLOR_ACCENT
-                    : k->has_battery && k->has_limit && pct <= k->limit ? COLOR_DIM : COLOR_OFF;
+            if (s_car_page == UI_CAR_CAR) {
+                int pct = i * 100 / (DIAL_TICKS - 1);
+                d.color = k->has_battery && k->battery > 0 && pct <= k->battery ? COLOR_ACCENT
+                        : k->has_battery && k->has_limit && pct <= k->limit ? COLOR_DIM : COLOR_OFF;
+            } else if (s_car_page == UI_CAR_CLIMATE) {
+                int t = -100 + 500 * i / (DIAL_TICKS - 1);
+                d.color = i == out_i ? COLOR_TEXT
+                        : k->has_inside && t <= k->inside ? (k->climate ? COLOR_ACCENT : COLOR_DIM) : COLOR_OFF;
+            } else {
+                d.color = !k->has_locked ? COLOR_OFF : secure ? COLOR_DIM : COLOR_LIMIT;
+            }
             d.p1.x = c.x1 + s_cr_in[i].x;  d.p1.y = c.y1 + s_cr_in[i].y;
             d.p2.x = c.x1 + s_cr_out[i].x; d.p2.y = c.y1 + s_cr_out[i].y;
             lv_draw_line(layer, &d);
@@ -1221,6 +1237,18 @@ static void car_ring_draw_cb(lv_event_t *e)
     d.center.x = (c.x1 + c.x2) / 2;
     d.center.y = (c.y1 + c.y2) / 2;
     d.rounded = 1;
+    if (s_car_page == UI_CAR_TYRES) {            /* a piece at each corner: FL, FR, RL, RR */
+        static const int16_t mid[4] = { 225, 315, 135, 45 };
+        d.width = 8;
+        d.radius = (uint16_t)(CAR_RING_R0 + d.width / 2);
+        for (int t = 0; t < 4; t++) {
+            d.color = k->tyre[t] < 0 ? COLOR_OFF : k->tyre_low[t] ? COLOR_LIMIT : COLOR_ACCENT;
+            d.start_angle = (mid[t] - 26 + 360) % 360;
+            d.end_angle = (mid[t] + 26) % 360;
+            lv_draw_arc(layer, &d);
+        }
+        return;
+    }
     for (int ch = 0; ch < k->chargers; ch++) {
         int n = LV_CLAMP(1, k->charger[ch].total, UI_SPOTS), fr = k->charger[ch].free;
         int r = CAR_RING_R0 - ch * CAR_RING_STEP;
@@ -1295,8 +1323,52 @@ static void car_create(lv_obj_t *parent)
     s_bell_icon = label(s_bell, &icons_26, COLOR_MUTED, 0);
     lv_label_set_text(s_bell_icon, ICON_BELL_OFF);
 
+    /* climate: inside big, a line, outside */
+    s_cl_box = container(s_carview);
+    lv_obj_set_size(s_cl_box, LV_PCT(100), LV_PCT(100));
+    set_caps(caps_label(s_cl_box, -104, 140), "Climate");
+    number_row(s_cl_box, -54, &s_cl_value, &s_cl_unit);
+    s_cl_line = dots_label(s_cl_box, &jost_16, COLOR_MUTED, -2, 220);
+    s_cl_out = dots_label(s_cl_box, &jost_16, COLOR_MUTED, 24, 220);
+
+    /* security: the lock, locked or not, what is open, sentry */
+    s_sec_box = container(s_carview);
+    lv_obj_set_size(s_sec_box, LV_PCT(100), LV_PCT(100));
+    set_caps(caps_label(s_sec_box, -104, 140), "Security");
+    s_sec_icon = label(s_sec_box, &icons_56, COLOR_FAINT, -44);
+    lv_label_set_text(s_sec_icon, ICON_LOCK);
+    s_sec_state = dots_label(s_sec_box, &jost_20, COLOR_TEXT, 14, 220);
+    s_sec_open = dots_label(s_sec_box, &jost_16, COLOR_MUTED, 42, 220);
+    s_sec_sentry = dots_label(s_sec_box, &jost_16, COLOR_ACCENT, 68, 220);
+
+    /* tyres: the car from above, a pressure at each corner */
+    s_ty_box = container(s_carview);
+    lv_obj_set_size(s_ty_box, LV_PCT(100), LV_PCT(100));
+    set_caps(caps_label(s_ty_box, -104, 140), "Tyres");
+    lv_obj_t *body = container(s_ty_box);
+    lv_obj_set_size(body, 64, 124);
+    lv_obj_align(body, LV_ALIGN_CENTER, 0, 14);
+    lv_obj_set_style_radius(body, 28, 0);
+    lv_obj_set_style_border_width(body, 2, 0);
+    lv_obj_set_style_border_color(body, COLOR_FAINT, 0);
+    for (int t = 0; t < 4; t++) {
+        s_ty_val[t] = label(s_ty_box, &jost_light_26, COLOR_TEXT, 0);
+        lv_obj_align(s_ty_val[t], LV_ALIGN_CENTER, t % 2 ? 76 : -76, t < 2 ? -22 : 50);
+    }
+    lv_obj_t *bar = label(s_ty_box, &jost_14, COLOR_MUTED, 102);
+    lv_label_set_text(bar, "bar");
+
     lv_obj_set_hidden(s_carview, true);
     lv_obj_set_hidden(s_chg_box, true);
+    lv_obj_set_hidden(s_cl_box, true);
+    lv_obj_set_hidden(s_sec_box, true);
+    lv_obj_set_hidden(s_ty_box, true);
+}
+
+/* tenths as "21.5" or "-3.2" */
+static void tenths_text(int v, char *buf, size_t n)
+{
+    lv_snprintf(buf, n, "%s%d.%d", v < 0 ? "-" : "", LV_ABS(v) / 10, LV_ABS(v) % 10);
 }
 
 static void car_update(void)
@@ -1317,6 +1389,43 @@ static void car_update(void)
     set_text(s_chg_value, buf);
     set_text(s_chg_name, k->name);
     lv_obj_set_hidden(s_bell, !k->has_wish);
+
+    if (k->has_inside) tenths_text(k->inside, buf, sizeof buf);
+    else lv_strlcpy(buf, "-", sizeof buf);
+    set_text(s_cl_value, buf);
+    set_text(s_cl_unit, "\xC2\xB0");
+    set_text(s_cl_line, !k->has_climate ? "" : k->climate ? "Climate on" : "Climate off");
+    set_color(s_cl_line, k->climate ? COLOR_ACCENT : COLOR_MUTED);
+    if (k->has_outside) {
+        char t[12];
+        tenths_text(k->outside, t, sizeof t);
+        lv_snprintf(buf, sizeof buf, "Outside %s\xC2\xB0", t);
+    } else buf[0] = 0;
+    set_text(s_cl_out, buf);
+
+    bool secure = k->has_locked && k->locked && !k->open;
+    set_text(s_sec_icon, k->has_locked && !k->locked ? ICON_LOCK_OPEN : ICON_LOCK);
+    set_color(s_sec_icon, !k->has_locked ? COLOR_FAINT : secure ? COLOR_ACCENT : COLOR_LIMIT);
+    set_text(s_sec_state, !k->has_locked ? "-" : k->locked ? "Locked" : "Unlocked");
+    char open[48] = "";
+    static const char *const what[] = { "Doors", "Windows", "Trunk", "Frunk" };
+    size_t len = 0;
+    for (int b = 0; b < 4; b++) {
+        if (!(k->open & (1 << b)) || len >= sizeof open) continue;
+        len += (size_t)lv_snprintf(open + len, sizeof open - len, "%s%s", len ? " \xC2\xB7 " : "", what[b]);
+    }
+    if (open[0] && len < sizeof open) lv_snprintf(open + len, sizeof open - len, " open");
+    else if (!open[0] && k->has_locked) lv_strlcpy(open, "All closed", sizeof open);
+    set_text(s_sec_open, open);
+    set_color(s_sec_open, k->open ? COLOR_LIMIT : COLOR_MUTED);
+    set_text(s_sec_sentry, k->has_sentry && k->sentry ? "Sentry on" : "");
+
+    for (int t = 0; t < 4; t++) {
+        if (k->tyre[t] >= 0) tenths_text(k->tyre[t], buf, sizeof buf);
+        else lv_strlcpy(buf, "-", sizeof buf);
+        set_text(s_ty_val[t], buf);
+        set_color(s_ty_val[t], k->tyre_low[t] ? COLOR_LIMIT : COLOR_TEXT);
+    }
     bool on = k->has_wish && k->wish;
     lv_obj_set_style_bg_color(s_bell, on ? COLOR_ACCENT : lv_color_black(), 0);
     lv_obj_set_style_border_color(s_bell, on ? COLOR_ACCENT : COLOR_FAINT, 0);
@@ -1328,7 +1437,11 @@ void ui_set_car(const ui_car_t *c)
 {
     bool ring = s_car.battery != c->battery || s_car.limit != c->limit
              || s_car.has_battery != c->has_battery || s_car.has_limit != c->has_limit
-             || s_car.chargers != c->chargers || memcmp(s_car.charger, c->charger, sizeof c->charger);
+             || s_car.chargers != c->chargers || memcmp(s_car.charger, c->charger, sizeof c->charger)
+             || s_car.has_inside != c->has_inside || s_car.inside != c->inside
+             || s_car.has_outside != c->has_outside || s_car.outside != c->outside || s_car.climate != c->climate
+             || s_car.has_locked != c->has_locked || s_car.locked != c->locked || s_car.open != c->open
+             || memcmp(s_car.tyre, c->tyre, sizeof c->tyre) || memcmp(s_car.tyre_low, c->tyre_low, sizeof c->tyre_low);
     s_car = *c;
     car_update();
     if (ring) lv_obj_invalidate(s_car_ring);
@@ -1341,6 +1454,9 @@ void ui_show_car(int page)
     s_car_page = page;
     lv_obj_set_hidden(s_car_box, page != UI_CAR_CAR);
     lv_obj_set_hidden(s_chg_box, page != UI_CAR_CHARGERS);
+    lv_obj_set_hidden(s_cl_box, page != UI_CAR_CLIMATE);
+    lv_obj_set_hidden(s_sec_box, page != UI_CAR_SECURITY);
+    lv_obj_set_hidden(s_ty_box, page != UI_CAR_TYRES);
     if (lv_obj_is_hidden(s_carview)) show_view(s_carview);
     car_update();
 }

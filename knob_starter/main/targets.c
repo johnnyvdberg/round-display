@@ -19,11 +19,13 @@ static const char *const ENERGY_KEY[EN_COUNT] = {
 };
 
 static int s_car[CAR_COUNT];
-static uint16_t s_car_has;            /* bit per car_key_t */
+static uint32_t s_car_has;            /* bit per car_key_t */
 static char s_car_state[CAR_STATE_MAX + 1];
 static charger_t s_chargers[CHARGERS_MAX];
 static const char *const CAR_KEY[CAR_COUNT] = {
     "battery", "limit", "range", "power", "charging", "plugged", "wish",
+    "inside", "outside", "climate", "locked", "doors", "windows", "trunk", "frunk", "sentry",
+    "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr",
 };
 
 static void car_forget(void)
@@ -126,9 +128,10 @@ void targets_demo(void)
     s_energy_has = (1u << EN_GRID) | (1u << EN_SOLAR) | (1u << EN_BATTERY)
                  | (1u << EN_DAY_IN) | (1u << EN_DAY_OUT) | (1u << EN_DAY_SOLAR)
                  | (1u << EN_GAS_DAY) | (1u << EN_GAS_RATE) | (1u << EN_GAS_AVG);
-    static const int car[CAR_COUNT] = { 640, 800, 3120, 110, 10, 10, 0 };
+    static const int car[CAR_COUNT] = { 640, 800, 3120, 110, 10, 10, 0,
+                                        215, 82, 0, 10, 0, 0, 0, 0, 10, 29, 29, 28, 29 };
     memcpy(s_car, car, sizeof s_car);
-    s_car_has = (1u << CAR_COUNT) - 1;
+    s_car_has = (uint32_t)((1ull << CAR_COUNT) - 1);
     strcpy(s_car_state, "charging");
     s_chargers[0] = (charger_t){ true, 2, 2, "Charger 1" };
     s_chargers[1] = (charger_t){ true, 0, 2, "Charger 2" };
@@ -194,7 +197,7 @@ void targets_car_set(car_key_t k, int tenths)
 {
     if (k >= CAR_COUNT) return;
     s_car[k] = tenths;
-    s_car_has |= (uint16_t)(1u << k);
+    s_car_has |= (uint32_t)(1u << k);
 }
 
 const char *targets_car_state(void) { return s_car_state; }
@@ -204,7 +207,7 @@ const charger_t *targets_charger(int k)
     return k >= 0 && k < CHARGERS_MAX && s_chargers[k].known ? &s_chargers[k] : NULL;
 }
 
-bool targets_has_car(void) { return (s_car_has & (1u << CAR_BATTERY)) || s_chargers[0].known || s_chargers[1].known; }
+bool targets_has_car(void) { return s_car_has || s_chargers[0].known || s_chargers[1].known; }
 
 bool targets_from_ha(void) { return s_from_ha; }
 int targets_count(void) { return s_count; }
@@ -455,8 +458,8 @@ tgt_change_t targets_apply(const char *line, int *slot)
         word(&p, key, sizeof key);
         for (int k = 0; k < CAR_COUNT; k++) {
             if (strcmp(key, CAR_KEY[k])) continue;
-            if (parse_tenths(&p, &v)) { s_car[k] = v; s_car_has |= (uint16_t)(1u << k); }
-            else s_car_has &= (uint16_t)~(1u << k);
+            if (parse_tenths(&p, &v)) { s_car[k] = v; s_car_has |= (uint32_t)(1u << k); }
+            else s_car_has &= ~(uint32_t)(1u << k);
             return TGT_CAR;
         }
         return TGT_NONE;

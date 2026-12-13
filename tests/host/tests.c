@@ -682,6 +682,52 @@ static void test_car_screens(void)
     CHECK(!fake_car.has_wish);
 }
 
+/* climate, security and tyres: their own pages, each only once its values are known */
+static void test_car_more(void)
+{
+    int v;
+    apply("L 1");
+    apply("K inside -3.2");
+    CHECK(targets_has_car() && targets_car(CAR_INSIDE, &v) && v == -32);
+    apply("K tyre_rr 2.9");
+    CHECK(targets_car(CAR_TYRE_RR, &v) && v == 29);
+
+    connect("V 2\nL 1\nD 0 0 100 1 % Hall Lamp\nR 0 light Hall\nS 0 0\nX 0 off\n"
+            "K battery 64\nK inside 21.5\nK outside 7.8\nK climate 1\n"
+            "K locked 0\nK doors 1\nK trunk 1\nK windows 0\nK frunk 0\nK sentry 1\n"
+            "K tyre_fl 2.9\nK tyre_fr 2.9\nK tyre_rl 2.5\nK tyre_rr 2.2\n");
+    app_on_menu_pick(APP_MENU_CAR);
+    tick(10);
+    CHECK(fake_car_page == UI_CAR_CAR);
+    CHECK(fake_car.has_inside && fake_car.inside == 215 && fake_car.outside == 78 && fake_car.climate);
+    CHECK(fake_car.has_locked && !fake_car.locked && fake_car.sentry);
+    CHECK(fake_car.open == (UI_OPEN_DOORS | UI_OPEN_TRUNK));
+    CHECK(fake_car.tyre[0] == 29 && fake_car.tyre[3] == 22);
+    /* 2.5 is 0.4 below the fullest; 2.2 is under 2.4 as well */
+    CHECK(!fake_car.tyre_low[0] && !fake_car.tyre_low[1] && fake_car.tyre_low[2] && fake_car.tyre_low[3]);
+    static const int order[] = { UI_CAR_CLIMATE, UI_CAR_SECURITY, UI_CAR_TYRES, UI_CAR_CAR };
+    for (int i = 0; i < 4; i++) {
+        app_knob(1, 200);
+        tick(10);
+        CHECK(fake_car_page == order[i]);
+    }
+
+    /* only the tyres known: the car page and the tyres, nothing between */
+    connect("V 2\nL 1\nD 0 0 100 1 % Hall Lamp\nR 0 light Hall\nS 0 0\nX 0 off\n"
+            "K battery 64\nK tyre_fl 2.9\n");
+    app_on_menu_pick(APP_MENU_CAR);
+    tick(10);
+    CHECK(fake_car.tyre[0] == 29 && fake_car.tyre[1] == -1 && !fake_car.tyre_low[0]);
+    app_knob(1, 200);
+    tick(10);
+    CHECK(fake_car_page == UI_CAR_TYRES);
+    app_knob(1, 200);
+    tick(10);
+    CHECK(fake_car_page == UI_CAR_CAR);
+    app_on_tap();
+    tick(10);
+}
+
 /* ---------------------------------------------------------- integration ---- */
 /* the screen going off and on, the knob's battery, and Home Assistant's own requests */
 static void test_integration(void)
@@ -802,6 +848,7 @@ int main(void)
         { "haptics", test_haptics },
         { "car lines", test_car_lines },
         { "car screens", test_car_screens },
+        { "car climate, security, tyres", test_car_more },
         { "integration", test_integration },
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {

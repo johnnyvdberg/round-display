@@ -623,6 +623,20 @@ static void car_get(ui_car_t *c)
     if ((c->has_range = targets_car(CAR_RANGE, &v))) c->range = MAX2(0, (v + 5) / 10);
     if ((c->has_wish = targets_car(CAR_WISH, &v))) c->wish = v > 0;
     car_line(false, c->line, sizeof c->line);
+    if ((c->has_inside = targets_car(CAR_INSIDE, &v))) c->inside = v;
+    if ((c->has_outside = targets_car(CAR_OUTSIDE, &v))) c->outside = v;
+    if ((c->has_climate = targets_car(CAR_CLIMATE, &v))) c->climate = v > 0;
+    if ((c->has_locked = targets_car(CAR_LOCKED, &v))) c->locked = v > 0;
+    if ((c->has_sentry = targets_car(CAR_SENTRY, &v))) c->sentry = v > 0;
+    static const car_key_t OPEN[4] = { CAR_DOORS, CAR_WINDOWS, CAR_TRUNK, CAR_FRUNK };
+    for (int b = 0; b < 4; b++) if (targets_car(OPEN[b], &v) && v > 0) c->open |= 1 << b;
+    /* a tyre is low under 2.4 bar, or 0.3 bar under the fullest */
+    int top = -1;
+    for (int t = 0; t < 4; t++) {
+        c->tyre[t] = targets_car((car_key_t)(CAR_TYRE_FL + t), &v) && v >= 0 ? v : -1;
+        top = MAX2(top, c->tyre[t]);
+    }
+    for (int t = 0; t < 4; t++) c->tyre_low[t] = c->tyre[t] >= 0 && (c->tyre[t] < 24 || c->tyre[t] <= top - 3);
     for (int k = 0; k < CHARGERS_MAX && c->chargers < UI_CHARGERS; k++) {
         const charger_t *ch = targets_charger(k);
         if (!ch) continue;
@@ -638,6 +652,10 @@ static int car_pages(int page[UI_CAR_PAGES])
 {
     int n = 0, v;
     if (targets_car(CAR_BATTERY, &v)) page[n++] = UI_CAR_CAR;
+    if (targets_car(CAR_INSIDE, &v) || targets_car(CAR_OUTSIDE, &v)) page[n++] = UI_CAR_CLIMATE;
+    if (targets_car(CAR_LOCKED, &v)) page[n++] = UI_CAR_SECURITY;
+    for (int t = 0; t < 4; t++)
+        if (targets_car((car_key_t)(CAR_TYRE_FL + t), &v)) { page[n++] = UI_CAR_TYRES; break; }
     if (targets_charger(0) || targets_charger(1) || targets_car(CAR_WISH, &v)) page[n++] = UI_CAR_CHARGERS;
     return n;
 }
@@ -708,7 +726,7 @@ void app_knob(int delta, uint32_t dt_ms)
         if (plat_lock()) { ui_show_energy(s_en_page); plat_unlock(); }
         return;
     }
-    if (v == UI_VIEW_CAR) {                               /* the car <-> the chargers */
+    if (v == UI_VIEW_CAR) {                               /* through the car's pages, round and round */
         int page[UI_CAR_PAGES], n = car_pages(page), at = 0;
         if (n < 2) {
             plat_haptic(PLAT_LIMIT_AGAIN);

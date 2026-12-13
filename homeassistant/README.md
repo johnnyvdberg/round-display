@@ -25,7 +25,7 @@ More: [supported devices, energy and car pages](devices.md) · [how it works](pr
    device. Devices without an area share a room. A device name that starts with its area's name is
    shortened ("Living Room Lamp" shows as "Lamp").
 6. **More, optional:** *Configure* on the integration: devices and curtain presets, energy sensors,
-   car and chargers with the charge-wish bell.
+   the car (battery, climate, locks, tyres) and chargers with the charge-wish bell.
 
 **Coming from the blueprint?** Remove the `knob` package from the proxy's YAML and install it, and
 delete the blueprint's automation. While the package is there the proxy holds the knob's

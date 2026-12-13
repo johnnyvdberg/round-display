@@ -21,8 +21,15 @@ SPOTS = sel.NumberSelector(sel.NumberSelectorConfig(min=1, max=4, step=1, mode=s
 TEXT = sel.TextSelector()
 BOOL = sel.BooleanSelector()
 
+OPEN = sel.EntitySelector(sel.EntitySelectorConfig(domain=["binary_sensor", "cover", "sensor"]))
 CAR_SELECTORS = {"battery": SENSOR, "limit": SENSOR, "range": SENSOR, "power": SENSOR,
-                 "charging": STATE, "plugged": STATE, "wish": WISH}
+                 "charging": STATE, "plugged": STATE, "wish": WISH,
+                 "inside": SENSOR, "outside": SENSOR,
+                 "climate": sel.EntitySelector(sel.EntitySelectorConfig(
+                     domain=["climate", "switch", "binary_sensor", "sensor"])),
+                 "locked": sel.EntitySelector(sel.EntitySelectorConfig(domain=["lock", "binary_sensor", "sensor"])),
+                 "doors": OPEN, "windows": OPEN, "trunk": OPEN, "frunk": OPEN, "sentry": STATE,
+                 "tyre_fl": SENSOR, "tyre_fr": SENSOR, "tyre_rl": SENSOR, "tyre_rr": SENSOR}
 
 
 def _knob(info: BluetoothServiceInfoBleak) -> bool:

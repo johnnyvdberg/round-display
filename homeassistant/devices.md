@@ -66,15 +66,26 @@ values only when the knob asks: when it connects, when its screen wakes, and eve
 while an Energy page is open. A power sensor that updates every second doesn't fill the
 Bluetooth link, and nothing is sent while the screen is off.
 
-**Car and chargers.** Fill in the optional *Car and chargers* entities (the car's
-battery, or a public charger's free spots) and the menu gets a Car item, next to Energy. Turning
-goes between its two pages:
+**Car and chargers.** Fill in the optional *Car and chargers* entities (any of the car's, or a
+public charger's free spots) and the menu gets a Car item, next to Energy. Turning goes through
+its pages, each shown only once its entities are set:
 
 - **Car:** your car's picture, its battery (the ring: bright up to the charge, dim up to the
   charge limit), what it does (*Charging · 11 kW*, *Plugged in*, *Driving*, *Parked*, *Asleep*)
   and its range. TeslaMate's MQTT discovery entities fit (battery level, charge limit, range,
   charger power, charging state, plugged in, state); any others do too. Range in km or mi,
   power in kW or W.
+- **Climate:** the inside temperature, big, with the outside one below and whether the climate
+  is on. The ring is a scale from -10 to 40 °C: teal up to the inside temperature while the
+  climate runs, dim when it's off, and a white mark at the outside one. °C or °F; the climate
+  a climate entity (on unless *off*), a switch or a binary sensor.
+- **Security:** a lock, *Locked* or *Unlocked*, what's open (*Doors · Trunk open*, or *All
+  closed*) and *Sentry on*. The ring is dim when locked and all closed, coral otherwise. The lock
+  a `lock` or a binary sensor (one of class `lock` is on when unlocked, TeslaMate's way); doors,
+  windows, trunk and frunk binary sensors or covers, on or open when open.
+- **Tyres:** the car from above with each tyre's pressure at its corner, and an arc per tyre on
+  the ring. A tyre turns coral when it is under 2.4 bar, or 0.3 bar below the fullest. bar, psi
+  or kPa.
 - **Chargers:** a ring per charger, outer the first, inner the second, a piece per spot: thick
   and teal when free, thin and grey in use. The big number is the first charger's free spots.
   The bell is the charge wish (an `input_boolean` or switch): lit and ringing when on, crossed

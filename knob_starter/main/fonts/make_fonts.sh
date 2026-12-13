@@ -40,8 +40,8 @@ gen icons_16 16 --font "$M/material-symbols-rounded-latin-400-normal.woff" -r 0x
 #       volume_up, power_settings_new, toggle_on; energy: bolt, solar_power, electric_meter,
 #       battery_full; radar: radar, flight, flight_land, route, navigation, label, logout,
 #       my_location, layers, info, speed, zoom_in; car: electric_car, notifications_active,
-#       notifications_off
+#       notifications_off; icons_56: usb, wifi, lock, lock_open
 gen icons_26 26 --font "$M/material-symbols-rounded-latin-300-normal.woff" \
   -r 0xe0f0,0xe286,0xec12,0xf168,0xe32d,0xf076,0xe8b8,0xe429,0xe88a,0xe050,0xe8ac,0xe9f6,0xea0b,0xec0f,0xec1b,0xe1a4 \
   -r 0xf04e,0xe539,0xe904,0xeacd,0xe55d,0xe55c,0xe892,0xe9ba,0xe53b,0xe88e,0xe9e4,0xe8ff,0xeb1c,0xe7f7,0xe7f6
-gen icons_56 56 --font "$M/material-symbols-rounded-latin-200-normal.woff" -r 0xe1e0,0xe63e
+gen icons_56 56 --font "$M/material-symbols-rounded-latin-200-normal.woff" -r 0xe1e0,0xe63e,0xe897,0xe898

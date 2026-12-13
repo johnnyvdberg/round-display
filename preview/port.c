@@ -352,6 +352,19 @@ static void ha_car(void)
     ha_send("K plugged 1");
     lv_snprintf(m, sizeof m, "K wish %d", s_car_wish); ha_send(m);
     ha_send(s_car_batt < 800 ? "T charging" : "T online");
+    ha_send("K inside 19.5");
+    ha_send("K outside 7.8");
+    ha_send(s_car_wish ? "K climate 1" : "K climate 0");
+    ha_send("K locked 1");
+    ha_send("K doors 0");
+    ha_send("K windows 0");
+    ha_send(s_chg_free[0] ? "K trunk 0" : "K trunk 1");
+    ha_send("K frunk 0");
+    ha_send("K sentry 1");
+    ha_send("K tyre_fl 2.9");
+    ha_send("K tyre_fr 2.9");
+    ha_send("K tyre_rl 2.5");
+    ha_send("K tyre_rr 2.9");
     lv_snprintf(m, sizeof m, "J 0 %d 2 Abtstraat", s_chg_free[0]); ha_send(m);
     lv_snprintf(m, sizeof m, "J 1 %d 2 Jan v. Abbenbroek", s_chg_free[1]); ha_send(m);
 }

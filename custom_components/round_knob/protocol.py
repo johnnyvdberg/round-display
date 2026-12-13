@@ -21,7 +21,10 @@ MESSAGE_MAX = 80          # an "M" text: a status line on the knob's round scree
 DOMAINS = ("light", "cover", "fan", "media_player", "climate", "number", "input_number", "scene")
 ENERGY_KEYS = ("grid", "solar", "battery", "home", "day_in", "day_out", "day_solar", "day_home",
                "gas_day", "gas_avg", "gas_rate")
-CAR_KEYS = ("battery", "limit", "range", "power", "charging", "plugged", "wish")
+CAR_KEYS = ("battery", "limit", "range", "power", "charging", "plugged", "wish",
+            "inside", "outside", "climate", "locked", "doors", "windows", "trunk", "frunk", "sentry",
+            "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr")
+CAR_ON = ("on", "true", "charging", "starting", "yes", "open", "opening")
 UNKNOWN = ("unavailable", "unknown", None)
 
 
@@ -83,7 +86,7 @@ class Config:
 
     @property
     def has_car(self) -> bool:
-        return bool(self.car.get("battery") or self.car.get("wish") or self.chargers)
+        return bool(any(self.car.values()) or self.chargers)
 
     def watched(self) -> set[str]:
         """Every entity whose state the knob shows."""
@@ -178,11 +181,18 @@ def energy_value(key: str, st: str | None, unit: str, invert: bool, day: int) ->
     return _s(_int(round(v, 0)))
 
 
-def car_value(key: str, st: str | None, unit: str) -> str:
+def car_value(key: str, st: str | None, unit: str, dc: str = "") -> str:
     if st in ("unavailable", "unknown", "none", "", None):
         return "-"
-    if key in ("charging", "plugged", "wish"):
-        return "1" if st.lower() in ("on", "true", "charging", "starting", "yes") else "0"
+    low = st.lower()
+    if key == "climate":                    # a climate entity's mode, or on/off
+        return "0" if low in ("off", "false", "no") else "1"
+    if key == "locked":                     # a lock; a binary sensor of class lock is on when unlocked
+        if low in ("on", "true"):
+            return "0" if dc == "lock" else "1"
+        return "1" if low in ("locked", "locking") else "0"
+    if key in ("charging", "plugged", "wish", "doors", "windows", "trunk", "frunk", "sentry"):
+        return "1" if low in CAR_ON else "0"
     v = _float(st)
     if v is None:
         return "-"
@@ -190,6 +200,10 @@ def car_value(key: str, st: str | None, unit: str) -> str:
         return _s(round(v * (1.609344 if unit == "mi" else 1), 1))
     if key == "power":
         return _s(round(v / (1000 if unit == "W" else 1), 1))
+    if key in ("inside", "outside"):
+        return _s(round((v - 32) * 5 / 9 if unit == "°F" else v, 1))
+    if key.startswith("tyre_"):
+        return _s(round(v * (0.0689476 if unit == "psi" else 0.01 if unit == "kPa" else 1), 1))
     return _s(_int(round(v, 0)))
 
 
@@ -246,7 +260,8 @@ class Renderer:
             if not e:
                 continue
             st, a = self._st(e)
-            out.append(f"K {key} " + car_value(key, st, a.get("unit_of_measurement") or ""))
+            out.append(f"K {key} " + car_value(key, st, a.get("unit_of_measurement") or "",
+                                                a.get("device_class") or ""))
         if self.c.car_state:
             st = str(self._st(self.c.car_state)[0]).lower().replace(" ", "_")
             out.append("T " + (st[:12] if st not in ("unavailable", "unknown") else "-"))

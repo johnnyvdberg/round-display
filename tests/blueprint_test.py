@@ -114,6 +114,17 @@ def reset():
     put("binary_sensor.car_plugged_in", "on", {})
     put("sensor.car_state", "charging", {})
     put("input_boolean.laadwens", "off", {})
+    put("sensor.car_inside", "70.7", {"unit_of_measurement": "°F"})
+    put("sensor.car_outside", "-3.24", {"unit_of_measurement": "°C"})
+    put("climate.car", "heat_cool", {})
+    put("binary_sensor.car_locked", "on", {"device_class": "lock"})   # TeslaMate: on is unlocked
+    put("binary_sensor.car_doors", "off", {"device_class": "door"})
+    put("cover.car_trunk", "open", {})
+    put("switch.car_sentry", "on", {})
+    put("sensor.car_tyre_fl", "42", {"unit_of_measurement": "psi"})
+    put("sensor.car_tyre_fr", "290", {"unit_of_measurement": "kPa"})
+    put("sensor.car_tyre_rl", "2.46", {"unit_of_measurement": "bar"})
+    put("sensor.car_tyre_rr", "unavailable", {"unit_of_measurement": "bar"})
     put("sensor.laadpaal_abtstraat_vrij", "2", {"friendly_name": "Laadpaal Abtstraat vrij"})
     put("sensor.laadpaal_jan_vrij", "unavailable", {})
     put("zone.home", "0", {"friendly_name": "Home", "latitude": 51.849176, "longitude": 4.243591})
@@ -126,7 +137,12 @@ TARGETS = ["light.living_room_ceiling", "light.living_room_floor", "cover.window
 ENERGY = {"grid": "sensor.grid", "solar": "", "battery": "", "home": "", "day_in": "", "day_out": "",
           "day_solar": "", "day_home": "", "gas_day": "sensor.gas", "gas_avg": "", "gas_rate": ""}
 CAR = {"battery": "sensor.car_battery", "limit": "", "range": "sensor.car_range", "power": "sensor.car_power",
-       "charging": "sensor.car_charging_state", "plugged": "binary_sensor.car_plugged_in", "wish": "input_boolean.laadwens"}
+       "charging": "sensor.car_charging_state", "plugged": "binary_sensor.car_plugged_in", "wish": "input_boolean.laadwens",
+       "inside": "sensor.car_inside", "outside": "sensor.car_outside", "climate": "climate.car",
+       "locked": "binary_sensor.car_locked", "doors": "binary_sensor.car_doors", "windows": "",
+       "trunk": "cover.car_trunk", "frunk": "", "sentry": "switch.car_sentry",
+       "tyre_fl": "sensor.car_tyre_fl", "tyre_fr": "sensor.car_tyre_fr", "tyre_rl": "sensor.car_tyre_rl",
+       "tyre_rr": "sensor.car_tyre_rr"}
 CHARGERS = [{"entity": "sensor.laadpaal_abtstraat_vrij", "name": "Abtstraat", "spots": 2},
             {"entity": "sensor.laadpaal_jan_vrij", "name": "", "spots": 2}]
 BASE = dict(targets=TARGETS, energy_in=ENERGY, car_in=CAR, car_state="sensor.car_state", chargers=CHARGERS, grid_invert=False, battery_invert=False,
@@ -180,7 +196,7 @@ def test_sync():
     check(lines[0] == f"V {PROTOCOL}", "sync starts with the protocol version")
     check(lines[1] == f"L {len(TARGETS)}", "then the list's length")
     check(all(len(x.encode()) <= 240 for x in w), "writes fit 240 bytes")
-    check(len(w) <= 3, f"a sync of {len(lines)} lines packs into few writes ({len(w)})")
+    check(len(w) <= sum(len(x) + 1 for x in lines) // 240 + 1, f"a sync of {len(lines)} lines packs into few writes ({len(w)})")
     check("R 0 light Living Room" in lines, "areas go out with R")
     check("R 4 scene Living room" in lines, "a Hue scene gets its Hue room")
     check("P 2 100 60" in lines, "cover presets")
@@ -248,6 +264,8 @@ def test_energy_and_set():
 
 
 CAR_LINES = ["K battery 64", "K range 312.2", "K power 11.0", "K charging 1", "K plugged 1", "K wish 0",
+             "K inside 21.5", "K outside -3.2", "K climate 1", "K locked 0", "K doors 0", "K trunk 1",
+             "K sentry 1", "K tyre_fl 2.9", "K tyre_fr 2.9", "K tyre_rl 2.5", "K tyre_rr -",
              "T charging", "J 0 2 2 Abtstraat", "J 1 - 2 sensor.laadpaal_jan_vrij"]
 
 
@@ -264,7 +282,7 @@ def test_car():
     act = wish["then"][0]
     check(render(act["action"], dict(BASE, words=["wish", "1"])) == "homeassistant.turn_on"
           and render(act["action"], dict(BASE, words=["wish", "0"])) == "homeassistant.turn_off", "wish switches it")
-    ctx = dict(BASE, car_in=dict(CAR, battery="", wish=""), chargers=[dict(c, entity="") for c in CHARGERS])
+    ctx = dict(BASE, car_in={k: "" for k in CAR}, chargers=[dict(c, entity="") for c in CHARGERS])
     saved = dict(BASE)
     BASE.update(ctx)
     check(run({"id": "command", "event": {"data": {"payload": "car"}}}) == [], "no car configured: nothing sent")

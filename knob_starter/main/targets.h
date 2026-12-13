@@ -23,7 +23,10 @@
  *                                               hour now), gas_avg (an average day this month)
  *   K <key> <value>                             the car ("-" = unknown): battery, limit (charge
  *                                               limit) in %, range in km, power (charging) in kW,
- *                                               charging, plugged, wish (the charge wish) 0 or 1
+ *                                               charging, plugged, wish (the charge wish) 0 or 1;
+ *                                               inside, outside in °C, climate 0 or 1; locked,
+ *                                               doors, windows, trunk, frunk (1 = open), sentry
+ *                                               0 or 1; tyre_fl, tyre_fr, tyre_rl, tyre_rr in bar
  *   T <word>                                    the car's state: asleep, online, driving, ...
  *   J <k> <free> <total> [<name>]               public charger k (0..CHARGERS_MAX-1): free spots
  *                                               of total ("-" = unknown), its name
@@ -94,6 +97,9 @@ typedef enum { EN_GRID, EN_SOLAR, EN_BATTERY, EN_HOME,            /* W */
 
 /* The car (K, T) and public chargers near home (J). Numbers in tenths, like the energy. */
 typedef enum { CAR_BATTERY, CAR_LIMIT, CAR_RANGE, CAR_POWER, CAR_CHARGING, CAR_PLUGGED, CAR_WISH,
+               CAR_INSIDE, CAR_OUTSIDE, CAR_CLIMATE,                    /* °C; climate 0/1 */
+               CAR_LOCKED, CAR_DOORS, CAR_WINDOWS, CAR_TRUNK, CAR_FRUNK, CAR_SENTRY,   /* 0/1, 1 = open */
+               CAR_TYRE_FL, CAR_TYRE_FR, CAR_TYRE_RL, CAR_TYRE_RR,     /* bar */
                CAR_COUNT } car_key_t;
 #define CHARGERS_MAX     2
 #define CHARGER_SPOTS    4       /* spots drawn per charger */
@@ -121,7 +127,7 @@ bool         targets_car(car_key_t k, int *tenths);   /* false if Home Assistant
 void         targets_car_set(car_key_t k, int tenths);  /* the knob's own guess (a wish just sent) */
 const char  *targets_car_state(void);   /* "" = not sent */
 const charger_t *targets_charger(int k);  /* NULL if out of range or not sent */
-bool         targets_has_car(void);     /* the car's battery or a charger known: the car screens make sense */
+bool         targets_has_car(void);     /* something of the car or a charger known: the car screens make sense */
 
 /* Home Assistant's home ("H <lat> <lon>", degrees): where the radar is centred. False if none. */
 bool         targets_home(double *lat, double *lon);

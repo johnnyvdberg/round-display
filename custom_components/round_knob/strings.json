@@ -61,7 +61,7 @@
         }
       },
       "car": {
-        "description": "The car page and the chargers page with the charge-wish bell. Sent only when the knob asks for it.",
+        "description": "The car's pages (battery, climate, locks, tyres) and the chargers page with the charge-wish bell. A page shows once its entities are set. Sent only when the knob asks for it.",
         "data": {
           "car_battery": "Car battery (%)",
           "car_limit": "Charge limit (%)",
@@ -70,6 +70,19 @@
           "car_charging": "Charging",
           "car_plugged": "Plugged in",
           "car_wish": "Charge wish (the bell)",
+          "car_inside": "Inside temperature (°C or °F)",
+          "car_outside": "Outside temperature (°C or °F)",
+          "car_climate": "Climate (on while it heats or cools)",
+          "car_locked": "Lock (a lock, or a binary sensor)",
+          "car_doors": "Doors open",
+          "car_windows": "Windows open",
+          "car_trunk": "Trunk open",
+          "car_frunk": "Frunk open",
+          "car_sentry": "Sentry mode",
+          "car_tyre_fl": "Tyre front left (bar, psi or kPa)",
+          "car_tyre_fr": "Tyre front right",
+          "car_tyre_rl": "Tyre rear left",
+          "car_tyre_rr": "Tyre rear right",
           "car_state": "Car state (asleep, driving, ...)",
           "charger_1": "Charger 1: free spots",
           "charger_1_name": "Charger 1: name",

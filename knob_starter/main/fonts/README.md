@@ -15,7 +15,7 @@ after changing a size or a character range; it downloads the sources from npm.
 | `jost_light_64.c` | Jost Light | 64 | the car's battery under its picture (digits, `-`) |
 | `icons_16.c` | Material Symbols Rounded 400 | 16 | Bluetooth, battery, charging |
 | `icons_26.c` | Material Symbols Rounded 300 | 26 | menu icons, the chargers' bell |
-| `icons_56.c` | Material Symbols Rounded 200 | 56 | USB drive screen |
+| `icons_56.c` | Material Symbols Rounded 200 | 56 | USB drive screen, Wi-Fi, the car's lock |
 
 The text fonts cover Latin-1 and Latin Extended-A (`jost_14`, `jost_16`, `jost_20`), so
 device and room names from Home Assistant in most European languages show correctly.
