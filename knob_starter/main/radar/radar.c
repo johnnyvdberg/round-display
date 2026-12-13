@@ -21,7 +21,7 @@ static const char *TAG = "radar";
 
 #define BOOT_RADAR   0x52414452u      /* "RADR" */
 #define BOOT_BACK    0x4241434Bu      /* "BACK": Exit, back to the knob's Radar cover */
-#define START_ZOOM   12               /* 20 NM */
+#define START_ZOOM   17               /* 47.6 NM: the Radar cover's picture, out to the coast */
 #define BATCH        1200             /* aircraft read from one answer, before the nearest are kept */
 #define ASK_MARGIN   1.15f            /* ask for a little past the edge: aircraft coming in */
 

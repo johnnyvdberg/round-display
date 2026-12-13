@@ -324,7 +324,7 @@ static void covers_show(void)
     else if (cur >= 0) copy_utf8(state, pnames[cur], sizeof state);
     else copy_utf8(state, app_cover_word(t), sizeof state);
     ui_covers_text(target_short_name(t), "", value, state);
-    ui_covers_presets(pnames, s_order_n, cur);
+    ui_covers_presets(pnames, 0, -1);        /* one cover: the knob sets where, not a preset */
 }
 
 /* ring -1: all the room's covers */
@@ -435,7 +435,7 @@ static void lights_show(void)
 
     s_names[0] = "Off";
     for (int k = 0; k < s_scn_n; k++) s_names[1 + k] = target_short_name(targets_get(s_scn[k]));
-    ui_covers_presets(s_names, 1 + s_scn_n, s_scene == SCENE_NONE ? -1 : s_scene + 1);
+    ui_covers_presets(s_names, s_scenes_on ? 1 + s_scn_n : 0, s_scene == SCENE_NONE ? -1 : s_scene + 1);
 
     char value[12] = "", state[40] = "";
     const char *big = "";

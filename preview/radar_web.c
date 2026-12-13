@@ -25,7 +25,7 @@
 #include "radar/radar_ui.h"
 #include "radar_sim.h"
 
-#define START_ZOOM   12               /* radar.c */
+#define START_ZOOM   17               /* radar.c */
 #define BATCH        1200             /* radar.c: read from one answer, before the nearest are kept */
 #define ASK_MARGIN   1.15f            /* radar.c: a little past the edge, for aircraft coming in */
 

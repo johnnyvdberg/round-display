@@ -365,12 +365,19 @@ void ui_flash_limit(void)
  * whose colour changes. */
 #define RING_TICKS    51
 #define RING_SEL_NONE (-1)
-#define PILLS_SHOWN   3
-#define PILLS_Y       128                 /* in the rings' open gap, instead of the status line */
+/* the presets: a column of pills like Settings' inside the rings, the current one lit in the
+ * middle and its neighbours peeking above and below */
+#define PRESET_MAX    24
+#define PRESET_W      176
+#define PRESET_H      44
+#define PRESET_GAP    10
+#define PRESET_VIEW_H 156                 /* inside the innermost ring (radius 116) */
 
 static lv_obj_t *s_covview, *s_rings, *s_c_name, *s_c_big, *s_c_numrow, *s_c_value,
-                *s_c_unit, *s_c_state, *s_c_legend_row, *s_c_legend[UI_RINGS], *s_c_pills,
-                *s_c_pill[PILLS_SHOWN];
+                *s_c_unit, *s_c_state, *s_c_legend_row, *s_c_legend[UI_RINGS], *s_c_list,
+                *s_c_pill[PRESET_MAX], *s_c_head, *s_c_foot;
+static int s_c_pill_n, s_c_pill_cur = -1;
+static bool s_c_big_on, s_c_legend_on[UI_RINGS];
 static lv_point_t s_r_in[UI_RINGS][RING_TICKS], s_r_out[UI_RINGS][RING_TICKS];
 static uint8_t s_r_state[UI_RINGS][RING_TICKS];
 static int s_r_count, s_r_sel = RING_SEL_NONE;
@@ -512,24 +519,49 @@ static void covers_create(lv_obj_t *parent)
         lv_label_set_text(s_c_legend[k], "");
     }
 
-    s_c_pills = container(s_covview);
-    lv_obj_set_size(s_c_pills, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(s_c_pills, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(s_c_pills, 2, 0);
-    lv_obj_align(s_c_pills, LV_ALIGN_CENTER, 0, PILLS_Y);
-    for (int i = 0; i < PILLS_SHOWN; i++) {
-        lv_obj_t *l = lv_label_create(s_c_pills);
-        lv_obj_set_style_text_font(l, &jost_14, 0);
-        lv_obj_set_style_text_letter_space(l, 1, 0);
+    s_c_list = container(s_covview);             /* scrolled by the knob alone: a tap goes through */
+    lv_obj_set_size(s_c_list, PRESET_W + 8, PRESET_VIEW_H);
+    lv_obj_center(s_c_list);
+    lv_obj_set_flex_flow(s_c_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_c_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_c_list, PRESET_GAP, 0);
+    lv_obj_set_style_pad_ver(s_c_list, (PRESET_VIEW_H - PRESET_H) / 2, 0);
+    lv_obj_set_scrollbar_mode(s_c_list, LV_SCROLLBAR_MODE_OFF);
+    for (int i = 0; i < PRESET_MAX; i++) {
+        lv_obj_t *l = lv_label_create(s_c_list);
+        lv_obj_set_size(l, PRESET_W, PRESET_H);
+        lv_obj_set_style_text_font(l, &jost_20, 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_pad_top(l, (PRESET_H - lv_font_get_line_height(&jost_20)) / 2, 0);
+        lv_obj_set_style_pad_hor(l, 14, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_style_radius(l, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(l, COLOR_ACCENT, 0);
-        lv_obj_set_style_pad_hor(l, 9, 0);
-        lv_obj_set_style_pad_ver(l, 3, 0);
+        lv_obj_set_style_bg_opa(l, LV_OPA_COVER, 0);
         lv_label_set_text(l, "");
+        lv_obj_set_hidden(l, true);
         s_c_pill[i] = l;
     }
+    lv_obj_set_hidden(s_c_list, true);
+    s_c_head = caps_label(s_covview, -(PRESET_VIEW_H / 2 + 16), 120);    /* with the list: the name */
+    s_c_foot = dots_label(s_covview, &jost_14, COLOR_ACCENT, PRESET_VIEW_H / 2 + 16, 120);   /* the state */
     lv_obj_set_hidden(s_covview, true);
 }
+
+/* the list, or the name, the number or word, the state and the legend: never both */
+static void covers_mid_update(void)
+{
+    bool list = s_c_pill_n > 0 && s_c_pill_cur >= 0;
+    lv_obj_set_hidden(s_c_list, !list);
+    lv_obj_set_hidden(s_c_head, !list);
+    lv_obj_set_hidden(s_c_foot, !list);
+    lv_obj_set_hidden(s_c_name, list);
+    lv_obj_set_hidden(s_c_state, list);
+    lv_obj_set_hidden(s_c_big, list || !s_c_big_on);
+    lv_obj_set_hidden(s_c_numrow, list || s_c_big_on);
+    for (int k = 0; k < UI_RINGS; k++) lv_obj_set_hidden(s_c_legend[k], list || !s_c_legend_on[k]);
+}
+
+static void preset_scroll_exec(void *obj, int32_t y) { lv_obj_scroll_to_y((lv_obj_t *)obj, y, LV_ANIM_OFF); }
 
 void ui_covers_set(const char *const *names, int rings, int sel)
 {
@@ -545,6 +577,7 @@ void ui_covers_set(const char *const *names, int rings, int sel)
     int w = rings ? (162 - 6 * (rings - 1)) / rings : 0;
     for (int k = 0; k < UI_RINGS; k++) {
         bool shown = k < rings && rings > 1;
+        s_c_legend_on[k] = shown;
         lv_obj_set_hidden(s_c_legend[k], !shown);
         if (!shown) continue;
         lv_obj_set_width(s_c_legend[k], w);
@@ -553,6 +586,7 @@ void ui_covers_set(const char *const *names, int rings, int sel)
         set_color(s_c_legend[k], sel == k ? COLOR_ACCENT : sel == RING_SEL_NONE ? COLOR_MUTED : COLOR_FAINT);
     }
     rings_update();
+    covers_mid_update();
 }
 
 void ui_covers_fill(bool from_left)
@@ -575,29 +609,50 @@ void ui_covers_ring(int k, int actual, int goal)
 void ui_covers_text(const char *name, const char *big, const char *value, const char *state)
 {
     set_text(s_c_name, name);
-    lv_obj_set_hidden(s_c_big, !big[0]);
-    lv_obj_set_hidden(s_c_numrow, big[0] != 0);
+    set_caps(s_c_head, name);
+    set_text(s_c_foot, state);
+    s_c_big_on = big[0] != 0;
     set_text(s_c_big, big);
     set_text(s_c_value, value);
     set_text(s_c_unit, value[0] ? "%" : "");
     set_text(s_c_state, state);
     lv_obj_align(s_c_state, LV_ALIGN_CENTER, 0, big[0] ? 32 : 44);
+    covers_mid_update();
 }
 
 void ui_covers_presets(const char *const *names, int count, int current)
 {
-    int start = count <= PILLS_SHOWN ? 0 : LV_CLAMP(0, current - 1, count - PILLS_SHOWN);
-    for (int i = 0; i < PILLS_SHOWN; i++) {
-        int k = start + i;
+    count = LV_CLAMP(0, count, PRESET_MAX);
+    if (current >= count) current = -1;
+    bool was = s_c_pill_n > 0 && s_c_pill_cur >= 0, moved = current != s_c_pill_cur;
+    for (int i = 0; i < PRESET_MAX; i++) {
         lv_obj_t *l = s_c_pill[i];
-        lv_obj_set_hidden(l, k >= count);
-        if (k >= count) continue;
-        set_caps(l, names[k]);
-        bool on = k == current;
-        set_color(l, on ? COLOR_ON_ACC : COLOR_FAINT);
-        if (lv_obj_get_style_bg_opa(l, LV_PART_MAIN) != (on ? LV_OPA_COVER : LV_OPA_TRANSP))
-            lv_obj_set_style_bg_opa(l, on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_hidden(l, i >= count);
+        if (i >= count) continue;
+        set_text(l, names[i]);
+        bool on = i == current;
+        set_color(l, on ? COLOR_ON_ACC : COLOR_TEXT);
+        lv_obj_set_style_bg_color(l, on ? COLOR_ACCENT : COLOR_BUTTON, 0);
     }
+    s_c_pill_n = count;
+    s_c_pill_cur = current;
+    covers_mid_update();
+    if (count == 0 || current < 0 || (!moved && was)) return;
+    lv_obj_update_layout(s_c_list);
+    int32_t y = current * (PRESET_H + PRESET_GAP);
+    lv_anim_delete(s_c_list, preset_scroll_exec);
+    if (!was || lv_obj_is_hidden(s_covview)) {   /* coming up: already there */
+        lv_obj_scroll_to_y(s_c_list, y, LV_ANIM_OFF);
+        return;
+    }
+    lv_anim_t a;                             /* as the Settings list: quick enough for a knob */
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_c_list);
+    lv_anim_set_exec_cb(&a, preset_scroll_exec);
+    lv_anim_set_values(&a, lv_obj_get_scroll_y(s_c_list), y);
+    lv_anim_set_duration(&a, 120);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
 }
 
 /* ------------------------------------------------------------------ home ----
@@ -1776,13 +1831,12 @@ static void menu_release(void)
 static lv_obj_t *s_info, *s_link, *s_batt_icon, *s_batt, *s_status, *s_fps;
 static lv_timer_t *s_status_timer;
 
-/* The curtains' presets take the status line's place; a status text covers both. */
+/* Off on the screens with a ring of their own; a status text shows instead. */
 static void info_update(void)
 {
     bool status = lv_label_get_text(s_status)[0] != 0;
     lv_obj_set_hidden(s_info, status || !lv_obj_is_hidden(s_covview) || !lv_obj_is_hidden(s_enview)
                              || !lv_obj_is_hidden(s_carview));
-    lv_obj_set_hidden(s_c_pills, status);
 }
 
 static void status_end_cb(lv_timer_t *t)

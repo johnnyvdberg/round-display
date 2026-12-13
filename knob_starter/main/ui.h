@@ -102,7 +102,9 @@ void ui_flash_limit(void);
  *   ui_covers_set:     the rings' names, the selected ring
  *   ui_covers_ring:    what ring k's cover reports, and where it was sent (-1 = nowhere)
  *   ui_covers_text:    big = a preset name, or "" for value with a % sign; state = accent line
- *   ui_covers_presets: the presets in the ring's gap, most open first; current -1 = none
+ *   ui_covers_presets: the presets the knob steps through, most open first: a column of
+ *                      pills in the middle, the current one lit (count 0 or current -1: none,
+ *                      the text shows)
  *   ui_covers_fill:    from_left = the lights' screen: one ring, the brightness, lit from the
  *                      left end like the dial; the presets are Off and the room's scenes
  * A tap on a ring calls on_ring(k), anywhere else on_tap. */
