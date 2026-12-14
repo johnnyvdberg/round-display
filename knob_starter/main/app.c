@@ -90,11 +90,40 @@ static bool req_take(int *r, uint32_t *seq)
 }
 
 /* ------------------------------------------------------------- helpers ---- */
-int app_accel(uint32_t dt_ms, int steps)
+/* ---------------------------------------------------------- acceleration ----
+ * Slow turns move one step per detent, so a value can be set exactly. Faster, each detent moves
+ * more, growing smoothly with the speed, up to a gain at which a fast spin of ACCEL_SPAN_DETENTS
+ * detents crosses the whole range, however fine it is. The speed is the average over the last
+ * few detents in one direction: one gap alone jitters. A reversal or a pause starts afresh, so
+ * correcting an overshoot is precise again. Lists (scenes, presets, pages, menus) don't use it:
+ * one item per detent. */
+static uint16_t s_acc_dt[ACCEL_WINDOW];      /* the last gaps between detents, newest first */
+static int s_acc_n, s_acc_dir;
+
+static float accel_rate(int delta, uint32_t dt_ms)   /* detents per second */
 {
-    int k = dt_ms < 12 ? 4 : dt_ms < 30 ? 2 : 1;
-    if (steps > 200) k *= steps / 100;       /* fine ranges: a fast spin still crosses them */
-    return k;
+    int dir = delta > 0 ? 1 : -1;
+    if (dir != s_acc_dir || dt_ms >= ACCEL_RESET_MS) {   /* reversed or paused: this one is slow */
+        s_acc_dir = dir;
+        s_acc_n = 0;
+        return 0;
+    }
+    for (int i = MIN2(s_acc_n, ACCEL_WINDOW - 1); i > 0; i--) s_acc_dt[i] = s_acc_dt[i - 1];
+    s_acc_dt[0] = (uint16_t)MAX2(dt_ms, 1u);
+    if (s_acc_n < ACCEL_WINDOW) s_acc_n++;
+    if (s_acc_n < 2) return 0;               /* one gap is no speed yet: a flick stays exact */
+    uint32_t sum = 0;
+    for (int i = 0; i < s_acc_n; i++) sum += s_acc_dt[i];
+    return 1000.0f * (float)s_acc_n / (float)sum;
+}
+
+int app_accel(int delta, uint32_t dt_ms, int steps)
+{
+    float rate = accel_rate(delta, dt_ms);
+    float top = MAX2(1.0f, (float)steps / ACCEL_SPAN_DETENTS);
+    if (rate <= ACCEL_SLOW || top <= 1.0f) return 1;
+    float f = MIN2(1.0f, (rate - ACCEL_SLOW) / (ACCEL_FAST - ACCEL_SLOW));
+    return (int)(1.0f + (top - 1.0f) * f * f + 0.5f);   /* gentle at first, steeper towards fast */
 }
 
 /* the first turn into an end: the end-stop; every turn after it: a soft bump, so the knob
@@ -669,7 +698,7 @@ bool app_dial_step(int delta, uint32_t dt_ms)
     target_t *t = targets_get(app_sel);
     if (!t) return false;
     int n = target_steps(t);
-    int next = MAX2(0, MIN2(n, app_cmd + delta * app_accel(dt_ms, n)));
+    int next = MAX2(0, MIN2(n, app_cmd + delta * app_accel(delta, dt_ms, n)));
     if (next == app_cmd) {
         if (!app_at_limit && app_view() == UI_VIEW_DIAL && plat_lock()) { ui_flash_limit(); plat_unlock(); }
         app_hit_limit();

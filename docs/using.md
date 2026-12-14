@@ -17,7 +17,10 @@ The screens carry no gesture hints; this is the whole vocabulary.
   Energy or Car pages, the radar, Settings); coming back lands on the same cover.
   **Swipe** left or right: the next or previous room, on the same cover if it has one.
 - **Device:** the dial. **Turn:** set it; the value goes to Home Assistant once the knob rests
-  (0.3 s), not at every detent. **Long press:** back to its cover.
+  (0.3 s), not at every detent. Turned slowly, each detent is one step; the faster you turn, the
+  more each detent moves (a quick spin crosses the whole range, light brightness too), and a
+  reversal or a pause is exact again. Lists (scenes, presets, pages, the menu) always move one
+  item per detent. **Long press:** back to its cover.
 - **Curtains** (a room's covers): one ring each, nested, the first outermost; a ring is lit as far
   as its cover is open. **Turn left:** all of them to the next more open preset (Closed →
   Default → Open), **right:** the next more closed one; the presets are a column of pills in the

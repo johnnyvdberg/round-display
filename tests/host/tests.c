@@ -211,6 +211,53 @@ static void test_home(void)
     CHECK(fake_home_lat == -33.9 && fake_home_lon == 151.2);
 }
 
+/* knob acceleration (app_accel): exact when slow, smooth with speed, a fast turn crosses the range */
+static int spin(int dir, uint32_t dt_ms, int detents, int steps)   /* steps moved, after a pause */
+{
+    int moved = app_accel(dir, 1000, steps);
+    for (int i = 1; i < detents; i++) moved += app_accel(dir, dt_ms, steps);
+    return moved;
+}
+
+static void test_accel(void)
+{
+    /* slow (5 detents a second): one step per detent, on any range */
+    CHECK(spin(1, 200, 20, 100) == 20);
+    CHECK(spin(1, 200, 20, 1000) == 20);
+    CHECK(spin(-1, 130, 20, 1000) == 20);    /* just under ACCEL_SLOW */
+
+    /* a coarse range (21 steps: a thermostat 20-30 in halves) never jumps */
+    CHECK(spin(1, 10, 20, 21) == 20);
+
+    /* the gain only grows with speed, on a fine range */
+    int last = 0;
+    bool grows = true;
+    for (uint32_t dt = 150; dt >= 8; dt -= 2) {
+        app_accel(1, 1000, 1000);            /* a pause: afresh */
+        int g = 0;
+        for (int i = 0; i < ACCEL_WINDOW + 1; i++) g = app_accel(1, dt, 1000);
+        grows &= g >= last;
+        last = g;
+    }
+    CHECK(grows);
+    CHECK(last == 1000 / ACCEL_SPAN_DETENTS + 1 || last == 1000 / ACCEL_SPAN_DETENTS);   /* the top */
+
+    /* a fast spin of about ACCEL_SPAN_DETENTS crosses the whole range, fine or coarse */
+    int m100 = spin(1, 20, ACCEL_SPAN_DETENTS, 100), m1000 = spin(1, 20, ACCEL_SPAN_DETENTS, 1000);
+    CHECK(m100 >= 85 && m100 <= 110);
+    CHECK(m1000 >= 850 && m1000 <= 1100);
+
+    /* a single quick flick stays exact: one gap is no speed yet */
+    CHECK(spin(1, 15, 2, 1000) == 2);
+
+    /* a reversal or a pause starts slow again: correcting an overshoot is exact */
+    spin(1, 15, 10, 1000);
+    CHECK(app_accel(-1, 15, 1000) == 1);     /* reversed */
+    CHECK(app_accel(-1, 15, 1000) == 1);     /* one gap in the new direction */
+    spin(1, 15, 10, 1000);
+    CHECK(app_accel(1, ACCEL_RESET_MS, 1000) == 1);   /* paused */
+}
+
 static void test_lights_pacing(void)
 {
     connect(LIVING);
@@ -629,17 +676,18 @@ static void test_haptics(void)
     CHECK(felt() == PLAT_TICK);
     app_knob(1, 45);                         /* 22 */
     CHECK(felt() == PLAT_TICK_MED);
-    app_knob(1, 20);                         /* 24 (x2) */
+    app_knob(1, 20);                         /* faster: more than one step (app_accel) */
     CHECK(felt() == PLAT_TICK_FAST);
-    for (int i = 0; i < 25; i++) app_knob(1, 200);   /* 49 */
+    CHECK(app_cmd > 23);
+    while (app_cmd < 49) app_knob(1, 200);   /* 49, slowly */
     felt();
     app_knob(1, 200);                        /* 50 */
     CHECK(felt() == PLAT_MARK);
     app_knob(1, 200);                        /* 51 */
     CHECK(felt() == PLAT_TICK);
-    app_knob(-1, 10);                        /* 47 (x4): across 50 going down */
+    app_knob(-1, 10);                        /* 50: a reversal is one exact step, onto 50 */
     CHECK(felt() == PLAT_MARK);
-    app_knob(-1, 200);                       /* 46: leaving isn't crossing */
+    app_knob(-1, 200);                       /* 49: leaving isn't crossing */
     CHECK(felt() == PLAT_TICK);
 
     /* the end: the end-stop once, then a soft bump for every turn further */
@@ -1108,6 +1156,7 @@ int main(void)
         { "requests and menu", test_requests_and_menu },
         { "big menu", test_big_menu },
         { "home for the radar", test_home },
+        { "acceleration", test_accel },
         { "lights pacing", test_lights_pacing },
         { "dial settles", test_dial_settles },
         { "curtains settle", test_curtains_settle },

@@ -15,6 +15,11 @@
                                     one "set" per turn, not one per detent on the way */
 #define COVER_SETTLE_MS    400   /* curtains wait a bit longer, so a motor isn't started and
                                     reversed while the hand is still deciding */
+#define ACCEL_SLOW         8.0f  /* detents a second: up to this, one step per detent */
+#define ACCEL_FAST        40.0f  /* ... and from this, the most: ACCEL_SPAN_DETENTS cross the range */
+#define ACCEL_SPAN_DETENTS   24  /* about one turn of the knob; tune on the device */
+#define ACCEL_WINDOW          4  /* the speed: the average of the last this many gaps */
+#define ACCEL_RESET_MS      250  /* a pause this long starts slow again */
 #define ADOPT_AFTER_MS    2000   /* a state from HA replaces the knob's value once it rests */
 #define DEMO_MS_PER_STEP    60   /* demo devices: "actual" follows at ~17 steps/s */
 #define REPEAT_AFTER_MS    700   /* the last "set" of a quick run of them goes out once more */
@@ -45,7 +50,7 @@ extern const app_kind_t APP_KIND[DOM_COUNT];
 void        app_hit_limit(void);
 plat_haptic_t app_tick_feel(uint32_t dt_ms);          /* PLAT_TICK, _MED or _FAST by speed */
 bool        app_passes(int from, int to, int mark);   /* moving from -> to reaches or crosses mark */
-int         app_accel(uint32_t dt_ms, int steps);
+int         app_accel(int delta, uint32_t dt_ms, int steps);   /* steps this detent moves (app.c) */
 bool        app_dial_step(int delta, uint32_t dt_ms);   /* app_cmd one detent; false at an end */
 void        app_flush_send(void);    /* a turn not sent yet goes out now */
 bool        app_may_send(uint32_t now);

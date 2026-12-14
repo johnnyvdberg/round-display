@@ -492,7 +492,7 @@ static void lights_step(int delta, uint32_t dt_ms)
         return;
     }
     if (!goals_active(s_lit, s_lit_n) && now - app_last_turn_ms > ADOPT_AFTER_MS) s_lcmd = avg_pct(s_lit, s_lit_n);
-    int next = s_lcmd + (delta > 0 ? 1 : -1) * app_accel(dt_ms, 100);
+    int next = s_lcmd + (delta > 0 ? 1 : -1) * app_accel(delta, dt_ms, 100);
     next = MAX2(0, MIN2(100, next));
     if (next == s_lcmd) {
         app_hit_limit();
