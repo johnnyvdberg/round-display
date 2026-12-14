@@ -605,6 +605,30 @@ void ui_covers_text(const char *name, const char *big, const char *value, const 
     covers_mid_update();
 }
 
+/* the pill list's scroll, once it is laid out (ui_covers_presets) */
+static int32_t s_c_scroll_y;
+static bool s_c_scroll_anim, s_c_scroll_due;
+
+static void preset_scroll_cb(void *unused)
+{
+    (void)unused;
+    s_c_scroll_due = false;
+    lv_obj_update_layout(s_c_list);
+    lv_anim_delete(s_c_list, preset_scroll_exec);
+    if (!s_c_scroll_anim) {
+        lv_obj_scroll_to_y(s_c_list, s_c_scroll_y, LV_ANIM_OFF);
+        return;
+    }
+    lv_anim_t a;                             /* as the Settings list: quick enough for a knob */
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_c_list);
+    lv_anim_set_exec_cb(&a, preset_scroll_exec);
+    lv_anim_set_values(&a, lv_obj_get_scroll_y(s_c_list), s_c_scroll_y);
+    lv_anim_set_duration(&a, 120);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
 void ui_covers_presets(const char *const *names, int count, int current)
 {
     count = LV_CLAMP(0, count, PRESET_MAX);
@@ -624,21 +648,11 @@ void ui_covers_presets(const char *const *names, int count, int current)
     s_c_pill_cur = current;
     covers_mid_update();
     if (count == 0 || current < 0 || (!moved && was)) return;
-    lv_obj_update_layout(s_c_list);
-    int32_t y = current * (PRESET_H + PRESET_GAP);
-    lv_anim_delete(s_c_list, preset_scroll_exec);
-    if (!was || lv_obj_is_hidden(s_covview)) {   /* coming up: already there */
-        lv_obj_scroll_to_y(s_c_list, y, LV_ANIM_OFF);
-        return;
-    }
-    lv_anim_t a;                             /* as the Settings list: quick enough for a knob */
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, s_c_list);
-    lv_anim_set_exec_cb(&a, preset_scroll_exec);
-    lv_anim_set_values(&a, lv_obj_get_scroll_y(s_c_list), y);
-    lv_anim_set_duration(&a, 120);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-    lv_anim_start(&a);
+    /* Scrolling needs the pills laid out. That happens in the LVGL task, not here (often the
+     * app task, whose stack is small): the async call runs before the next frame is drawn. */
+    s_c_scroll_y = current * (PRESET_H + PRESET_GAP);
+    s_c_scroll_anim = was && !lv_obj_is_hidden(s_covview);   /* coming up: already there */
+    if (!s_c_scroll_due) s_c_scroll_due = lv_async_call(preset_scroll_cb, NULL) == LV_RESULT_OK;
 }
 
 /* ----------------------------------------------------------------- pulse ----

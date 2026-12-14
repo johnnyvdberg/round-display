@@ -218,36 +218,73 @@ static void test_lights_pacing(void)
     app_on_menu_pick(APP_MENU_LIGHTS);
     tick(10);
     CHECK(fake_view == UI_VIEW_COVERS);
-    /* scenes first: one detent right is the first scene, at once */
+    /* scenes first: one detent right is the first scene, sent once the knob rests */
     app_knob(1, 200);
     tick(10);
+    CHECK(fake_sent() == NULL);
+    tick(KNOB_SETTLE_MS);
     CHECK_STR(fake_sent(), "set 3 1");
     tick(200);                               /* the gap after any message */
 
-    /* a press anywhere: brightness. The first detent goes at once (no light was sent lately)... */
-    app_on_tap();
-    tick(10);
-    app_knob(1, 200);
-    tick(10);
-    CHECK_STR(fake_sent(), "set 0,1,2 34");  /* the three lights at once, one past 33 */
-    /* ... the next ones once the knob rests, the lights fading there themselves */
-    app_knob(1, 200);
-    tick(150);
-    CHECK(fake_sent() == NULL);
-    app_knob(1, 200);
-    tick(250);
-    CHECK(fake_sent() == NULL);              /* 250 ms rest: not yet */
+    /* Off, the scene, Off again before resting: only where it rests goes out */
+    app_knob(-1, 200);
     tick(100);
-    CHECK_STR(fake_sent(), "set 0,1,2 36");  /* rested: the last level only, not 35 */
+    app_knob(1, 200);
+    tick(100);
+    app_knob(-1, 200);
+    tick(100);
+    CHECK(fake_sent() == NULL);
+    tick(KNOB_SETTLE_MS);
+    CHECK_STR(fake_sent(), "set 0,1,2 0");
+    tick(2 * KNOB_SETTLE_MS);
+    CHECK(fake_sent() == NULL);              /* not the scene as well */
 
-    /* a long turn: a new level about once a second, not one per detent */
+    /* brightness: nothing while turning, the last level once the knob rests */
+    connect(LIVING);
+    fake_clear_sent();
+    app_on_menu_pick(APP_MENU_LIGHTS);
+    tick(10);
+    app_on_tap();                            /* a press anywhere: brightness */
+    tick(10);
+    for (int i = 0; i < 3; i++) {
+        app_knob(1, 200);
+        tick(150);
+        CHECK(fake_sent() == NULL);
+    }
+    tick(KNOB_SETTLE_MS - 150 - 50);
+    CHECK(fake_sent() == NULL);              /* rested, but not long enough yet */
+    tick(100);
+    CHECK_STR(fake_sent(), "set 0,1,2 36");  /* 33 + 3: the last level only, not 34 and 35 */
+
+    /* a long turn: nothing at all until the knob rests, then one message */
+    tick(500);
     int sent = 0;
     for (int i = 0; i < 25; i++) {           /* 2.5 s of turning, a detent every 100 ms */
         app_knob(1, 200);
         tick(100);
         if (fake_sent()) sent++;
     }
-    CHECK(sent >= 2 && sent <= 3);
+    CHECK(sent == 0);
+    tick(KNOB_SETTLE_MS);
+    CHECK_STR(fake_sent(), "set 0,1,2 61");
+    CHECK(fake_sent() == NULL);
+}
+
+/* fans, speakers, heating: the dial too sends once the knob rests, not per detent */
+static void test_dial_settles(void)
+{
+    connect(LIVING);
+    app_on_menu_pick(8);                     /* the fan's dial */
+    tick(10);
+    fake_clear_sent();
+    for (int i = 0; i < 10; i++) {
+        app_knob(1, 200);
+        tick(100);
+    }
+    CHECK(fake_sent() == NULL);
+    tick(KNOB_SETTLE_MS);
+    CHECK_STR(fake_sent(), "set 8 10");
+    CHECK(fake_sent() == NULL);
 }
 
 static void test_curtains_settle(void)
@@ -345,7 +382,7 @@ static void test_goals_expire(void)
     app_on_ring(0);                          /* brightness, not the scenes */
     tick(10);
     app_knob(1, 200);
-    tick(10);
+    tick(KNOB_SETTLE_MS);
     CHECK(fake_sent() != NULL);
     CHECK(group_busy(false));                /* sent, waiting for the lights */
     tick(2 * ADOPT_AFTER_MS + 100);          /* no state comes: an on/off light, say */
@@ -378,10 +415,10 @@ static void test_last_set_repeated(void)
     tick(10);
     fake_clear_sent();
     app_knob(1, 200);
-    tick(200);
+    tick(KNOB_SETTLE_MS + 50);
     CHECK_STR(fake_sent(), "set 6 21");
     app_knob(1, 200);
-    tick(200);
+    tick(KNOB_SETTLE_MS + 50);
     CHECK_STR(fake_sent(), "set 6 22");
     tick(REPEAT_AFTER_MS);                   /* resting: the last one once more */
     CHECK_STR(fake_sent(), "set 6 22");
@@ -389,7 +426,7 @@ static void test_last_set_repeated(void)
     CHECK(fake_sent() == NULL);
 
     app_knob(1, 200);                        /* a single set is not repeated */
-    tick(200);
+    tick(KNOB_SETTLE_MS + 50);
     CHECK_STR(fake_sent(), "set 6 23");
     tick(2 * REPEAT_AFTER_MS);
     CHECK(fake_sent() == NULL);
@@ -402,15 +439,15 @@ static void test_repeat_per_device(void)
     tick(10);
     fake_clear_sent();
     app_knob(1, 200);
-    tick(200);
+    tick(KNOB_SETTLE_MS + 50);
     app_knob(1, 200);
-    tick(200);
+    tick(KNOB_SETTLE_MS + 50);
     CHECK_STR(fake_sent(), "set 6 21");
     CHECK_STR(fake_sent(), "set 6 22");
     app_on_menu_pick(8);                     /* then at once another device: the fan */
     tick(10);
     app_knob(1, 200);
-    tick(200);
+    tick(KNOB_SETTLE_MS + 50);
     CHECK_STR(fake_sent(), "set 8 1");
     tick(REPEAT_AFTER_MS);
     CHECK_STR(fake_sent(), "set 6 22");      /* the speaker's pair is what needs it */
@@ -421,9 +458,9 @@ static void test_repeat_per_device(void)
     app_on_menu_pick(6);
     tick(10);
     app_knob(1, 200);
-    tick(200);
+    tick(KNOB_SETTLE_MS + 50);
     app_knob(1, 200);
-    tick(200);
+    tick(KNOB_SETTLE_MS + 50);
     fake_clear_sent();
     fake_lost = true;
     tick(SEND_EVERY_MS);
@@ -1072,6 +1109,7 @@ int main(void)
         { "big menu", test_big_menu },
         { "home for the radar", test_home },
         { "lights pacing", test_lights_pacing },
+        { "dial settles", test_dial_settles },
         { "curtains settle", test_curtains_settle },
         { "dial press", test_dial_press },
         { "resync on wake", test_resync_on_wake },

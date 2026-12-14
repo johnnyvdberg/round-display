@@ -18,10 +18,11 @@ stripes are what Home Assistant reports, for example a light that is still fadin
 moving. When a device is changed somewhere else, the knob follows once you stop turning.
 
 **Lights and scenes.** A room's lights are one item in the knob's menu and share one screen.
-It opens on the room's scenes: each detent turns on the next scene, and left of the first is Off.
+It opens on the room's scenes: each detent moves to the next scene, and left of the first is Off;
+the one the knob rests on (0.3 s) is turned on.
 A tap anywhere on the screen switches to brightness: turning dims or brightens all of them to the same level
-(all the way left is off). The knob sends a level once it rests (0.3 s), or about once a second
-on a long turn, and Home Assistant asks the lights to fade there (`transition: 0.8`), so a Hue
+(all the way left is off). The knob sends a level once it rests (0.3 s), nothing while it turns,
+and Home Assistant asks the lights to fade there (`transition: 0.8`), so a Hue
 light glides to it instead of being stepped through every level. Add the scenes to the knob's
 devices with the lights, in the order the knob should offer them; *Configure → Scene order*
 reorders them by dragging (Home Assistant 2025 and later; before that, remove one and add it

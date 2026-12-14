@@ -10,8 +10,8 @@
  * Lights: the room's scenes first, if it has any: one detent to the next scene, left of the first
  * one is Off. A tap on the ring switches to one ring, the room's brightness (the lights on
  * average, off counting as 0): turning dims or brightens every light of the room to the same
- * level; at 0 they are off. Lights get a new level once the knob rests (LIGHT_SETTLE_MS), or
- * once a second on a long turn, and fade there themselves.
+ * level; at 0 they are off. Lights, scenes and curtains get their new level once the knob rests
+ * (KNOB_SETTLE_MS, COVER_SETTLE_MS): one message per turn, and lights fade there themselves.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,12 +144,10 @@ void group_send(uint32_t now)
 {
     if (!app_may_send(now)) return;
     int n = slots(), first = -1;
-    bool settle = now - s_goal_ms < COVER_SETTLE_MS;    /* curtains wait for the knob to rest */
-    bool dim = !app_light_due(now, s_goal_ms);          /* lights too, or a second on a long turn */
-    for (int i = 0; i < n && first < 0; i++) {
-        target_dom_t d = targets_get(i)->dom;
-        if (s_goal[i].pending && !(settle && d == DOM_COVER) && !(dim && d == DOM_LIGHT)) first = i;
-    }
+    /* nothing while the knob turns: lights, scenes and curtains go once it rests (s_goal_ms
+     * is the last detent's goal) */
+    for (int i = 0; i < n && first < 0; i++)
+        if (s_goal[i].pending && app_settled(targets_get(i)->dom, now, s_goal_ms)) first = i;
     if (first < 0) return;
     const target_t *t = targets_get(first);
     char msg[LINK_LINE_MAX], v[16], w[16];
@@ -481,6 +479,7 @@ static void lights_step(int delta, uint32_t dt_ms)
         }
         app_at_limit = false;
         s_scene = next;
+        for (int k = 0; k < s_scn_n; k++) goal_clear(s_scn[k]);   /* only the one it rests on goes out */
         if (next < 0) {
             lights_to(0);
             s_lcmd = 0;

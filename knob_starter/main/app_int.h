@@ -8,20 +8,18 @@
 #include "ui.h"
 #include "targets.h"
 
-#define SEND_EVERY_MS      150   /* at most ~7 "set" messages per second while turning */
+#define SEND_EVERY_MS      150   /* at most ~7 messages a second to Home Assistant */
 #define LIGHT_GAP_MS       100   /* per light in one "set": a Hue bridge takes ~10 light
                                     commands a second, so 3 lights dimmed together: 300 ms */
-#define COVER_SETTLE_MS    400   /* curtains: sent once the knob rests this long, so a motor
-                                    isn't started and reversed for every detent on the way */
-#define LIGHT_SETTLE_MS    300   /* lights: sent once the knob rests this long ... */
-#define LIGHT_EVERY_MS    1000   /* ... or this long after the last, on a long turn: a light fades
-                                    to each level itself (Home Assistant's transition), it isn't
-                                    stepped through every one on the way */
+#define KNOB_SETTLE_MS     300   /* a turn's value goes out once the knob rests this long:
+                                    one "set" per turn, not one per detent on the way */
+#define COVER_SETTLE_MS    400   /* curtains wait a bit longer, so a motor isn't started and
+                                    reversed while the hand is still deciding */
 #define ADOPT_AFTER_MS    2000   /* a state from HA replaces the knob's value once it rests */
 #define DEMO_MS_PER_STEP    60   /* demo devices: "actual" follows at ~17 steps/s */
 #define REPEAT_AFTER_MS    700   /* the last "set" of a quick run of them goes out once more */
 
-bool app_light_due(uint32_t now, uint32_t last_turn_ms);   /* a light's new level may go out */
+bool app_settled(int dom, uint32_t now, uint32_t last_turn_ms);   /* the knob rested: dom's value may go out */
 
 #define MIN2(a, b) ((a) < (b) ? (a) : (b))
 #define MAX2(a, b) ((a) > (b) ? (a) : (b))

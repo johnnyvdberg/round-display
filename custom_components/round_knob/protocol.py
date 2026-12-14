@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterable, Protocol as _Protocol
 PROTOCOL = 2              # TARGETS_PROTOCOL in knob_starter/main/targets.h
 WRITE_MAX = 240           # LINK_WRITE_MAX in knob_starter/main/link.h
 LINE_MAX = 160            # LINK_LINE_MAX
-LIGHT_FADE = 0.8          # s: a light's transition to the level the knob sent (it sends about once a second)
+LIGHT_FADE = 0.8          # s: a light's transition to the level the knob sent (once the knob rests)
 MESSAGE_MAX = 80          # an "M" text: a status line on the knob's round screen
 
 DOMAINS = ("light", "cover", "fan", "media_player", "climate", "number", "input_number", "scene")
