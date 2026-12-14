@@ -60,3 +60,7 @@ void       settings_ha_home(double lat, double lon);   /* saved when it moved (~
 bool       settings_radar_home(double *lat, double *lon);   /* false: no home known */
 void       settings_radar_centre(const char *ident);        /* saved when it changed; "" home */
 void       settings_radar_prefs(uint8_t layers, uint8_t flags, uint8_t limit);   /* saved when changed */
+/* The last device list from Home Assistant, for a cold boot (app.h, plat_list_*): its own NVS
+ * namespace, written only when the list's layout changed. */
+bool       settings_list_save(const char *buf, size_t n);   /* n = 0: forget it */
+size_t     settings_list_load(char *buf, size_t cap);
