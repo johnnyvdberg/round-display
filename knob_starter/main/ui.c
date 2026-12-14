@@ -2079,13 +2079,14 @@ void ui_menu_cancel(void)
     menu_close();
 }
 
+static void settings_open_now(void);
 static void menu_release(void)
 {
     int k = s_m_hover;
     ui_menu_item_t it = k >= 0 ? s_m_items[k] : (ui_menu_item_t){ .id = -1 };
     menu_close();
     if (k < 0) return;
-    if (it.id == UI_MENU_SETTINGS) ui_open_settings();
+    if (it.id == UI_MENU_SETTINGS) settings_open_now();   /* the LVGL task: at once */
     else if (s_cb && s_cb->on_menu_pick) s_cb->on_menu_pick(it.id);
 }
 
@@ -2515,7 +2516,8 @@ static const char *set_wake_text(void)
 {
     return s_cb && s_cb->wake_home_on && s_cb->wake_home_on() ? "After sleep: home" : "After sleep: last screen";
 }
-static void set_debug(void) { ui_open_debug(); }
+static void debug_open_now(void);
+static void set_debug(void) { debug_open_now(); }   /* the LVGL task: at once */
 
 #define SET_DEBUG_ROW 7
 static const list_item_t SET_ITEMS[] = {
@@ -2530,10 +2532,19 @@ static const list_item_t SET_ITEMS[] = {
     { "Back",          NULL, set_back, true },
 };
 
-void ui_open_settings(void)
+static void settings_open_now(void)
 {
     if (s_set_scr) return;
     list_open("settings", "SETTINGS", SET_ITEMS, sizeof SET_ITEMS / sizeof SET_ITEMS[0], 0);
+}
+
+/* list_open lays the list out (lv_obj_update_layout) to scroll to its pill: that needs the
+ * LVGL task's stack, not the app task's or the console's, so other tasks hand it over. The
+ * async call runs before the next frame is drawn. */
+static void settings_open_cb(void *unused) { (void)unused; settings_open_now(); }
+void ui_open_settings(void)
+{
+    if (lv_async_call(settings_open_cb, NULL) != LV_RESULT_OK) settings_open_now();
 }
 
 /* ------------------------------------------------------------------ debug ----
@@ -2564,13 +2575,19 @@ static const list_item_t DBG_ITEMS[] = {
     { "Back",  NULL,         dbg_back, true },
 };
 
-void ui_open_debug(void)
+static void debug_open_now(void)
 {
     static list_item_t items[sizeof DBG_ITEMS / sizeof DBG_ITEMS[0]];
     int n = 0;
     for (size_t i = 0; i < sizeof DBG_ITEMS / sizeof DBG_ITEMS[0]; i++)
         if (DBG_ITEMS[i].pick != dbg_touch || (s_cb && s_cb->touch_log)) items[n++] = DBG_ITEMS[i];
     list_open("debug", "DEBUG", items, n, 0);
+}
+
+static void debug_open_cb(void *unused) { (void)unused; debug_open_now(); }
+void ui_open_debug(void)                     /* from another task: as ui_open_settings */
+{
+    if (lv_async_call(debug_open_cb, NULL) != LV_RESULT_OK) debug_open_now();
 }
 
 bool ui_fps_wanted(void) { return s_dbg_fps || s_stress; }
