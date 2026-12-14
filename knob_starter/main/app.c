@@ -559,9 +559,16 @@ static void cover_fill(const cov_t *cv, ui_cover_t *c)
 }
 
 /* The cover's data; ui.c keeps it while a category, the dial or the menu is up. */
+/* A new list arrives a few lines at a time: rooms, then their devices, energy and the car last.
+ * Home keeps what it showed until the list is complete (no line for LIST_QUIET_MS), then
+ * changes once, rather than counting its covers up as they come in. */
+static bool s_list_loading, s_home_held;
+static uint32_t s_list_start_ms, s_list_line_ms;
+
 void app_refresh_home(void)
 {
     static ui_cover_t c;
+    if (s_list_loading) { s_home_held = true; return; }
     if (app_room >= targets_room_count()) app_room = 0;
     covers_build();
     int at = cover_at();
@@ -738,6 +745,7 @@ static void open_device(int slot)
 void app_init(void)
 {
     s_screen_on = true;
+    s_list_loading = s_home_held = false;
     cover_follow(COV_LIGHTS, -1);
     targets_demo();
     list_changed();
@@ -1342,6 +1350,7 @@ static void receive(uint32_t now)
     bool locked = plat_lock();               /* the device list doesn't change mid-frame */
     while (link_recv(line, sizeof line)) {
         int slot;
+        s_list_line_ms = now;
         if ((line[0] == 'M' || line[0] == 'F' || line[0] == 'U') && (line[1] == ' ' || !line[1])) {
             ha_request(line);
             continue;
@@ -1356,6 +1365,8 @@ static void receive(uint32_t now)
             s_version_ok = targets_version() == TARGETS_PROTOCOL;
             break;
         case TGT_LIST:
+            if (!s_list_loading) s_list_start_ms = now;
+            s_list_loading = true;           /* home waits for the rest (app_refresh_home) */
             s_mismatch = !s_version_ok;      /* "V" comes first, else an older blueprint */
             s_version_ok = false;
             list_new = true;
@@ -1423,6 +1434,11 @@ static void receive(uint32_t now)
         show_value(targets_get(app_sel));
         show_actual(targets_get(app_sel));
         plat_unlock();
+    }
+    if (s_list_loading && (now - s_list_line_ms >= LIST_QUIET_MS || now - s_list_start_ms >= LIST_HOLD_MAX_MS)) {
+        s_list_loading = false;              /* complete: home shows it, in one go */
+        home_dirty |= s_home_held;
+        s_home_held = false;
     }
     if (home_dirty || energy_dirty || car_dirty) app_refresh_home();
     if (group_dirty && app_view() == UI_VIEW_COVERS) group_update();

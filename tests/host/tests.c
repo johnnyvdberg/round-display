@@ -372,6 +372,52 @@ static void test_playground(void)
     CHECK(no_set_sent());
 }
 
+/* a list comes a few lines at a time: home's covers (its dots) change once, when it's complete */
+static void test_list_settles(void)
+{
+    fake_reset();
+    app_init();
+    tick(10);
+    fake_connected = true;
+    tick(10);
+    tick(200);
+    int demo = fake_cover.dots;
+    fake_cover_dots_changes = 0;
+    /* LIVING, a write at a time, 60 ms apart */
+    char buf[4096];
+    snprintf(buf, sizeof buf, "%s", LIVING);
+    char *line = strtok(buf, "\n");
+    int n = 0;
+    while (line) {
+        fake_ha(line);
+        if (++n % 3 == 0) {                  /* three lines a write */
+            tick(60);
+            CHECK(fake_cover.dots == demo);  /* held while it comes */
+        }
+        line = strtok(NULL, "\n");
+    }
+    fake_ha("E grid 500");                   /* energy last: one more cover */
+    tick(60);
+    CHECK(fake_cover.dots == demo);
+    tick(LIST_QUIET_MS);
+    CHECK(fake_cover_dots_changes == 1);     /* once, to the whole list */
+    CHECK_STR(fake_cover.title, "Living \xC2\xB7 Lights");
+    int full = fake_cover.dots;
+
+    /* the same list again (a resync): nothing moves */
+    fake_cover_dots_changes = 0;
+    fake_ha(LIVING);
+    fake_ha("E grid 500");
+    tick(10);
+    tick(LIST_QUIET_MS);
+    CHECK(fake_cover.dots == full && fake_cover_dots_changes == 0);
+
+    /* lines that never stop: shown after LIST_HOLD_MAX_MS all the same */
+    fake_ha("L 1");
+    for (uint32_t t = 0; t <= LIST_HOLD_MAX_MS; t += 100) { fake_ha("S 0 5"); tick(100); }
+    CHECK(fake_cover.dots != full);
+}
+
 static void test_lights_pacing(void)
 {
     connect(LIVING);
@@ -1273,6 +1319,7 @@ int main(void)
         { "acceleration", test_accel },
         { "knob feel", test_feel },
         { "playground", test_playground },
+        { "list settles", test_list_settles },
         { "lights pacing", test_lights_pacing },
         { "dial settles", test_dial_settles },
         { "curtains settle", test_curtains_settle },

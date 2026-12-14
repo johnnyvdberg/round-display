@@ -64,7 +64,8 @@ The screens carry no gesture hints; this is the whole vocabulary.
   (0-1000). The setup page has the same values, with a curve of steps per detent against speed.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
   when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
-  device list, the knob shows two demo rooms.
+  device list, the knob shows two demo rooms. A list comes in a few writes; home keeps what it
+  showed until the whole list is in, then changes once.
 - **Look:** the housing is bright red, so the screen is black with warm whites and one accent,
   chosen in Settings > Display > *Colours*: **Teal** (`#5FD4CC`, the red's complement; the
   default), **Brass** (amber, red for heat and limits), **Ember** (orange), **Signal** (the

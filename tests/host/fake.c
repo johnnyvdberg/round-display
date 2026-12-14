@@ -104,7 +104,13 @@ void ui_play_show(const ui_play_t *p) { LOCKED(); fake_play_shown = *p; fake_pla
 void ui_show_home(void) { LOCKED(); fake_view = UI_VIEW_HOME; }
 ui_cover_t fake_cover;
 int fake_settings;
-void ui_set_cover(const ui_cover_t *c) { LOCKED(); fake_cover = *c; }
+int fake_cover_dots_changes;
+void ui_set_cover(const ui_cover_t *c)
+{
+    LOCKED();
+    if (c->dots != fake_cover.dots) fake_cover_dots_changes++;
+    fake_cover = *c;
+}
 void ui_open_settings(void) { LOCKED(); fake_settings++; }
 void ui_show_dial(void) { LOCKED(); fake_view = UI_VIEW_DIAL; }
 void ui_set_target(const char *name, const char *unit, int steps) { LOCKED(); (void)name; (void)unit; (void)steps; }
