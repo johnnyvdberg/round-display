@@ -1896,11 +1896,21 @@ static bool s_menu_wanted;               /* long press, the finger still down: o
 static float deg360(float d) { return d >= 360.0f ? d - 360.0f : d < 0 ? d + 360.0f : d; }  /* |d| < 720 */
 static float seg_center_deg(int k) { return 90.0f + 360.0f * (float)k / (float)s_m_count; }
 
+/* The ring's centre, absolute. It is centred on the full-screen menu, so this is known without
+ * a layout pass: the menu is built in the app task, whose stack is small, and the finger's next
+ * PRESSING event hit-tests against it before LVGL has laid the menu out. (c.x1 + c.x2) / 2 of
+ * the laid-out ring, for its even size. */
+static void menu_center(int *cx, int *cy)
+{
+    lv_display_t *d = lv_obj_get_display(s_menu);
+    *cx = (lv_display_get_horizontal_resolution(d) - 1) / 2;
+    *cy = (lv_display_get_vertical_resolution(d) - 1) / 2;
+}
+
 static void seg_area(int k, lv_area_t *a)   /* bounding box of segment k, absolute */
 {
-    lv_area_t c;
-    lv_obj_get_coords(s_menu_ring, &c);
-    int cx = (c.x1 + c.x2) / 2, cy = (c.y1 + c.y2) / 2;
+    int cx, cy;
+    menu_center(&cx, &cy);
     float half = 180.0f / (float)s_m_count;
     a->x1 = a->y1 = INT16_MAX;
     a->x2 = a->y2 = INT16_MIN;
@@ -1983,9 +1993,9 @@ static void menu_hover(int k)
 
 static int menu_hit(const lv_point_t *p)
 {
-    lv_area_t c;
-    lv_obj_get_coords(s_menu_ring, &c);
-    int dx = p->x - (c.x1 + c.x2) / 2, dy = p->y - (c.y1 + c.y2) / 2;
+    int cx, cy;
+    menu_center(&cx, &cy);
+    int dx = p->x - cx, dy = p->y - cy;
     if (dx * dx + dy * dy < MENU_R_HIT * MENU_R_HIT) return -1;
     int deg = ((int)lv_atan2(dy, dx) + 270) % 360;      /* 0 = bottom, clockwise, like the segments */
     return (deg * s_m_count + 180) / 360 % s_m_count;   /* nearest segment centre */
@@ -2058,11 +2068,7 @@ bool ui_menu_show(const ui_menu_item_t *items, int count)
     s_m_state = dots_label(s_menu, &jost_14, COLOR_MUTED, 38, 140);
     s_m_hover = -1;
     menu_center_update();
-    /* Positions now, not at the next refresh: the finger's next PRESSING event hit-tests
-     * against the ring's coordinates, and before layout they are (0,0), which put the middle
-     * of the screen on the last segment for one frame. */
-    lv_obj_update_layout(s_menu);
-    return true;
+    return true;                         /* laid out by LVGL before it draws; menu_hit needs none */
 }
 
 void ui_menu_request(void) { s_menu_wanted = true; }
