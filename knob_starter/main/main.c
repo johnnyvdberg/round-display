@@ -95,6 +95,8 @@ int plat_battery(bool *ext, bool *charging)
     return b.valid ? b.soc : -1;
 }
 const char *plat_version(void) { return esp_app_get_description()->version; }
+bool plat_list_save(const char *buf, size_t n) { return settings_list_save(buf, n); }
+size_t plat_list_load(char *buf, size_t cap) { return settings_list_load(buf, cap); }
 
 void plat_haptic(plat_haptic_t h)
 {
@@ -151,6 +153,18 @@ static bool toggle_wake_home(void)
 }
 
 static bool wake_home_on(void) { return settings_get().wake_home; }
+
+/* Debug > Demo mode: kept, so the knob starts in it too */
+static bool toggle_demo(void)
+{
+    settings_t s = settings_get();
+    s.demo = !s.demo;
+    settings_put(&s);
+    app_set_demo(s.demo);
+    return s.demo;
+}
+
+static bool demo_on(void) { return app_demo(); }
 
 static void update_request(void) { ota_request(false); }   /* restarts */
 
@@ -233,6 +247,8 @@ static const ui_cb_t s_ui_cb = {
     .rooms_on = rooms_on,
     .toggle_wake_home = toggle_wake_home,
     .wake_home_on = wake_home_on,
+    .toggle_demo = toggle_demo,
+    .demo_on = demo_on,
     .brightness = brightness,
     .rotation = rotation,
     .palette = palette,
@@ -510,6 +526,7 @@ void app_main(void)
     haptic_set_enabled(set.haptics);
     targets_show_rooms(set.rooms);
     app_set_wake_home(set.wake_home);
+    app_set_demo(set.demo);                    /* before app_init: how the knob starts */
     feel_set_all(set.feel);
     display_set_rotation(set.rotation);        /* before the first frame: the backlight is still off */
     palette_set(set.palette);                  /* before any screen is built */

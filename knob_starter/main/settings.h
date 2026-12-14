@@ -4,6 +4,7 @@
  * through flash_safe_run() (flash_safe.h), so a task with its stack in PSRAM may call it. */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "feel.h"
 
@@ -30,6 +31,7 @@ typedef struct {
     bool     rooms;           /* room names on the home screen's titles */
     bool     wake_home;       /* after the screen slept: home (true), or the screen it showed */
     uint16_t feel[FEEL_N];    /* Settings > Knob feel: feel.h's tunables */
+    bool     demo;            /* Debug > Demo mode */
 } settings_t;
 
 enum { RADAR_SHOW_STATUS = 1, RADAR_SHOW_FPS = 2, RADAR_SHOW_ZOOM = 4 };

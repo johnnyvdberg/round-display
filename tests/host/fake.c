@@ -13,6 +13,9 @@ bool fake_lock_ok = true;
 int fake_unlocked;
 char fake_status[64];
 int fake_menu_count = -1;
+char fake_list[PLAT_LIST_MAX + 1];
+size_t fake_list_n;
+int fake_list_saves;
 ui_menu_item_t fake_menu[UI_MENU_LIMIT];
 
 static char s_in[512][LINK_LINE_MAX];
@@ -30,6 +33,8 @@ void fake_reset(void)
     fake_menu_count = -1;
     fake_haptic = -1;
     fake_play = false;
+    fake_list_n = 0;                      /* a fresh knob; a test keeps it for a cold boot */
+    fake_list_saves = 0;
     fake_play_shows = 0;
     s_in_r = s_in_w = s_out_r = s_out_w = 0;
 }
@@ -54,6 +59,8 @@ void fake_clear_sent(void) { s_out_r = s_out_w; }
 
 /* ------------------------------------------------------------- platform ---- */
 uint32_t plat_ms(void) { return fake_now; }
+bool plat_list_save(const char *buf, size_t n) { memcpy(fake_list, buf, n); fake_list[n] = 0; fake_list_n = n; fake_list_saves++; return true; }
+size_t plat_list_load(char *buf, size_t cap) { if (fake_list_n > cap) return 0; memcpy(buf, fake_list, fake_list_n); return fake_list_n; }
 static int s_depth;                        /* the display lock, recursive like the device's */
 bool plat_lock(void) { if (!fake_lock_ok) return false; s_depth++; return true; }
 void plat_unlock(void) { s_depth--; }

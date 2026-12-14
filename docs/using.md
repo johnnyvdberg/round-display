@@ -49,7 +49,9 @@ The screens carry no gesture hints; this is the whole vocabulary.
 - **Settings:** Wi-Fi & setup, display (brightness, rotation and colours: tap one, turn the knob), knob feel, USB drive, haptics,
   room names (on the home screen's titles: "Living room · Lights", or just "Lights"), after sleep
   (*home*, or *last screen*: what the screen shows when it wakes; the last screen by default), update, and
-  *Debug* (fps counter, full-screen stress test, touch log; all off at every start). Turn the knob to light a row (it
+  *Debug* (demo mode, kept across restarts; fps counter, full-screen stress test, touch log, off
+  at every start). **Demo mode** shows the two demo rooms whatever Home Assistant has: its lists
+  are ignored and nothing that changes a device goes to it, so the knob can be shown around. Turn the knob to light a row (it
   scrolls to the middle) and tap it; a finger scrolls the list too.
 - **Knob feel** (Settings): the knob's tunables, in use as soon as they change, saved when you
   leave, no new firmware needed. Tap one and turn the knob to change it; *Defaults* puts them all
@@ -65,7 +67,9 @@ The screens carry no gesture hints; this is the whole vocabulary.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
   when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
   device list, the knob shows two demo rooms. A list comes in a few writes; home keeps what it
-  showed until the whole list is in, then changes once.
+  showed until the whole list is in, then changes once. The knob keeps the last list (names,
+  rooms, presets; not the states, up to about 95 devices) in flash, so after a restart or a
+  power cut it shows your own rooms at once, the values blank until Home Assistant reconnects.
 - **Look:** the housing is bright red, so the screen is black with warm whites and one accent,
   chosen in Settings > Display > *Colours*: **Teal** (`#5FD4CC`, the red's complement; the
   default), **Brass** (amber, red for heat and limits), **Ember** (orange), **Signal** (the

@@ -120,6 +120,15 @@ void plat_wake_screen(void) {}
 void plat_update(void) {}
 int plat_battery(bool *ext, bool *charging) { *ext = *charging = false; return 72; }
 const char *plat_version(void) { return "preview"; }
+static char s_list_kept[PLAT_LIST_MAX];          /* until the page reloads */
+static size_t s_list_kept_n;
+bool plat_list_save(const char *buf, size_t n) { lv_memcpy(s_list_kept, buf, n); s_list_kept_n = n; return true; }
+size_t plat_list_load(char *buf, size_t cap)
+{
+    if (s_list_kept_n > cap) return 0;
+    lv_memcpy(buf, s_list_kept, s_list_kept_n);
+    return s_list_kept_n;
+}
 
 static bool toggle_haptics(void) { s_haptics = !s_haptics; if (s_haptics) s_haptic_events++; return s_haptics; }
 static bool haptics_on(void) { return s_haptics; }
@@ -130,6 +139,7 @@ static bool toggle_wake_home(void) { s_wake_home = !s_wake_home; app_set_wake_ho
 static bool wake_home_on(void) { return s_wake_home; }
 /* Display screen: values only; the browser's screen does not dim or turn */
 static int s_bright = 80, s_rot;
+static bool toggle_demo(void) { bool on = !app_demo(); app_set_demo(on); return on; }
 static int brightness(int d) { s_bright += d * 5; s_bright = s_bright < 5 ? 5 : s_bright > 100 ? 100 : s_bright; return s_bright; }
 static int rotation(int d) { s_rot = (s_rot + d) & 3; return s_rot; }
 /* Display > Colours: kept by the page (localStorage), which starts a new instance with it */
@@ -160,6 +170,8 @@ static const ui_cb_t s_ui_cb = {
     .rooms_on = rooms_on,
     .toggle_wake_home = toggle_wake_home,
     .wake_home_on = wake_home_on,
+    .toggle_demo = toggle_demo,
+    .demo_on = app_demo,
     .brightness = brightness,
     .rotation = rotation,
     .palette = palette,

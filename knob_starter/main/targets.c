@@ -2,6 +2,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <stdio.h>
+
+#define LINE_MAX_SNAP 160            /* LINK_LINE_MAX: a "D" line with a long name */
 
 static target_t *s_t;                 /* s_cap entries, s_count used; grows, never shrinks */
 static int s_count, s_cap;
@@ -327,6 +330,12 @@ bool targets_home(double *lat, double *lon)
     return true;
 }
 
+static const struct { const char *word; target_dom_t dom; } kinds[] = {
+    { "light", DOM_LIGHT }, { "cover", DOM_COVER }, { "fan", DOM_FAN },
+    { "media_player", DOM_MEDIA }, { "climate", DOM_CLIMATE },
+    { "number", DOM_NUMBER }, { "input_number", DOM_NUMBER }, { "scene", DOM_SCENE },
+};
+
 tgt_change_t targets_apply(const char *line, int *slot)
 {
     const char *p = line + 1;
@@ -388,11 +397,6 @@ tgt_change_t targets_apply(const char *line, int *slot)
         return TGT_STATE;
     }
     case 'R': {
-        static const struct { const char *word; target_dom_t dom; } kinds[] = {
-            { "light", DOM_LIGHT }, { "cover", DOM_COVER }, { "fan", DOM_FAN },
-            { "media_player", DOM_MEDIA }, { "climate", DOM_CLIMATE },
-            { "number", DOM_NUMBER }, { "input_number", DOM_NUMBER }, { "scene", DOM_SCENE },
-        };
         char kind[16];
         if (!parse_int(&p, &i) || i < 0 || i >= s_count) return TGT_NONE;
         word(&p, kind, sizeof kind);
@@ -494,4 +498,124 @@ tgt_change_t targets_apply(const char *line, int *slot)
     default:
         return TGT_NONE;
     }
+}
+
+/* ------------------------------------------------------------- snapshot ----
+ * The list as the lines Home Assistant sent, for the next cold boot: the devices (D, R, P), the
+ * presets (N), which room temperatures, energy and car values there are, with their last
+ * values (C, E, K, T, J). Not the devices' states (S, X): they're unknown until the link is up.
+ * The hash covers what decides the screens (not the values), so it changes with the list. */
+#define SNAP_MAGIC "#knob-list 1\n"
+
+typedef struct { char *buf; size_t cap, n; bool full; } snap_t;
+
+static void snap_put(snap_t *s, const char *a, const char *b, const char *c)
+{
+    const char *parts[3] = { a, b, c };
+    for (int k = 0; k < 3; k++) {
+        if (!parts[k]) continue;
+        size_t l = strlen(parts[k]);
+        if (s->n + l + 1 >= s->cap) { s->full = true; return; }
+        memcpy(s->buf + s->n, parts[k], l);
+        s->n += l;
+    }
+    s->buf[s->n] = 0;
+}
+
+static void snap_line(snap_t *s, const char *line) { snap_put(s, line, "\n", NULL); }
+
+static void tenths_str(int v, char *buf, size_t n) { put_tenths(v, v % 10 != 0, buf, n); }
+
+static uint32_t fnv(uint32_t h, const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    while (n--) { h ^= *b++; h *= 16777619u; }
+    return h;
+}
+
+size_t targets_snapshot(char *buf, size_t cap, uint32_t *layout)
+{
+    snap_t s = { buf, cap, 0, false };
+    char line[LINE_MAX_SNAP], a[16], b[16], c[16];
+    if (!s_from_ha || cap < 64) return 0;
+    snap_put(&s, SNAP_MAGIC, NULL, NULL);
+    snprintf(line, sizeof line, "V %d", TARGETS_PROTOCOL); snap_line(&s, line);
+    snprintf(line, sizeof line, "L %d", s_count); snap_line(&s, line);
+    for (int k = 0; k < s_preset_count; k++) { snprintf(line, sizeof line, "N %d %s", k, s_preset_name[k]); snap_line(&s, line); }
+    for (int i = 0; i < s_count; i++) {
+        const target_t *t = &s_t[i];
+        tenths_str(t->min, a, sizeof a); tenths_str(t->max, b, sizeof b); tenths_str(t->step, c, sizeof c);
+        snprintf(line, sizeof line, "D %d %s %s %s %s %s", i, a, b, c, t->unit[0] ? t->unit : "-", t->name);
+        snap_line(&s, line);
+        const char *kind = "other";
+        for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+            if (kinds[k].dom == t->dom) { kind = kinds[k].word; break; }
+        snprintf(line, sizeof line, "R %d %s %s", i, kind, t->area);
+        snap_line(&s, line);
+        bool presets = false;
+        for (int k = 0; k < PRESETS_MAX; k++) presets |= t->preset[k] >= 0;
+        if (t->dom == DOM_COVER && presets) {
+            int o = snprintf(line, sizeof line, "P %d", i);
+            for (int k = 0; k < PRESETS_MAX; k++)
+                o += snprintf(line + o, sizeof line - (size_t)o, t->preset[k] < 0 ? " -" : " %d", t->preset[k]);
+            snap_line(&s, line);
+        }
+    }
+    uint32_t h = fnv(2166136261u, buf, s.n);           /* the layout, then what shows a cover */
+    for (int i = 0; i < s_count; i++) h = fnv(h, &s_t[i].has_current, sizeof s_t[i].has_current);
+    uint16_t eh = s_energy_has & ((1u << EN_GRID) | (1u << EN_GAS_DAY));
+    h = fnv(h, &eh, sizeof eh);
+    bool car = targets_has_car();
+    h = fnv(h, &car, sizeof car);
+    if (layout) *layout = h;
+
+    for (int i = 0; i < s_count; i++) {
+        if (!s_t[i].has_current) continue;
+        tenths_str(s_t[i].current, a, sizeof a);
+        snprintf(line, sizeof line, "C %d %s", i, a); snap_line(&s, line);
+    }
+    for (int k = 0; k < EN_COUNT; k++) {
+        if (!(s_energy_has & (1u << k))) continue;
+        tenths_str(s_energy[k], a, sizeof a);
+        snprintf(line, sizeof line, "E %s %s", ENERGY_KEY[k], a); snap_line(&s, line);
+    }
+    for (int k = 0; k < CAR_COUNT; k++) {
+        if (!(s_car_has & (1u << k))) continue;
+        tenths_str(s_car[k], a, sizeof a);
+        snprintf(line, sizeof line, "K %s %s", CAR_KEY[k], a); snap_line(&s, line);
+    }
+    if (s_car_state[0]) { snprintf(line, sizeof line, "T %s", s_car_state); snap_line(&s, line); }
+    for (int k = 0; k < CHARGERS_MAX; k++) {
+        const charger_t *ch = &s_chargers[k];
+        if (!ch->known) continue;
+        if (ch->free < 0) snprintf(line, sizeof line, "J %d - %d %s", k, ch->total, ch->name);
+        else snprintf(line, sizeof line, "J %d %d %d %s", k, ch->free, ch->total, ch->name);
+        snap_line(&s, line);
+    }
+    return s.full ? 0 : s.n;
+}
+
+bool targets_restore(const char *buf, size_t n)
+{
+    size_t m = strlen(SNAP_MAGIC);
+    char vline[16];
+    snprintf(vline, sizeof vline, "V %d\n", TARGETS_PROTOCOL);
+    if (n < m || memcmp(buf, SNAP_MAGIC, m) || n - m < strlen(vline) || memcmp(buf + m, vline, strlen(vline)))
+        return false;                          /* another format, or another protocol: not ours */
+    char line[LINE_MAX_SNAP];
+    bool listed = false;
+    for (size_t at = m; at < n;) {
+        size_t l = 0;
+        while (at + l < n && buf[at + l] != '\n') l++;
+        if (l < sizeof line) {
+            memcpy(line, buf + at, l);
+            line[l] = 0;
+            int slot;
+            if (targets_apply(line, &slot) == TGT_LIST) listed = true;
+        }
+        at += l + 1;
+    }
+    if (!listed) return false;
+    rooms_rebuild();
+    return true;
 }

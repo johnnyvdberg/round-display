@@ -2574,7 +2574,18 @@ static const char *dbg_touch_text(void)
     return s_cb && s_cb->touch_log && s_cb->touch_log(false) ? "Touch log on" : "Touch log off";
 }
 
+static void dbg_demo(void)
+{
+    if (!s_cb || !s_cb->toggle_demo) return;
+    ui_set_status(s_cb->toggle_demo() ? "demo: nothing goes to Home Assistant" : "back to Home Assistant");
+}
+static const char *dbg_demo_text(void)
+{
+    return s_cb && s_cb->demo_on && s_cb->demo_on() ? "Demo mode on" : "Demo mode off";
+}
+
 static const list_item_t DBG_ITEMS[] = {
+    { NULL, dbg_demo_text,   dbg_demo, false },
     { NULL, dbg_fps_text,    dbg_fps, false },
     { NULL, dbg_stress_text, dbg_stress, false },
     { NULL, dbg_touch_text,  dbg_touch, false },     /* last but Back: left out without a console */

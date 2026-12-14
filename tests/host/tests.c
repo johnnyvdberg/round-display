@@ -418,6 +418,121 @@ static void test_list_settles(void)
     CHECK(fake_cover.dots != full);
 }
 
+/* the list is kept: a cold boot shows the same home at once, before the link is up */
+static void cold_boot(void)
+{
+    static char kept[PLAT_LIST_MAX];
+    size_t n = fake_list_n;
+    memcpy(kept, fake_list, n);
+    fake_reset();                            /* the RAM is gone, the flash isn't */
+    memcpy(fake_list, kept, n);
+    fake_list[n] = 0;
+    fake_list_n = n;
+    app_init();
+    tick(10);
+}
+
+static void test_list_kept(void)
+{
+    static char sync[4096];
+    snprintf(sync, sizeof sync, "%sE grid 500\nK battery 64\n", LIVING);   /* a sync ends with them */
+    connect(sync);
+    tick(LIST_QUIET_MS + 10);
+    CHECK(fake_list_saves == 1 && fake_list_n > 0);
+    ui_cover_t live = fake_cover;
+    CHECK(strstr(fake_list, "D 2 0 100 1 % Living Corner") && strstr(fake_list, "R 4 cover Living"));
+    CHECK(strstr(fake_list, "P 4 100 0 - - - -") && strstr(fake_list, "N 1 Closed"));
+    CHECK(!strstr(fake_list, "\nS ") && !strstr(fake_list, "\nX "));   /* no states */
+
+    /* a resync with the same list, other values: not written again */
+    fake_ha(LIVING);
+    fake_ha("E grid -300\nK battery 70");
+    tick(10);
+    tick(LIST_QUIET_MS + 10);
+    CHECK(fake_list_saves == 1);
+
+    /* a cold boot: the same home, the link still down, the states unknown */
+    cold_boot();
+    CHECK(!fake_connected);
+    CHECK(targets_from_ha() && targets_count() == 9);
+    CHECK(fake_cover.dots == live.dots);
+    CHECK_STR(fake_cover.title, live.title);
+    CHECK(targets_get(0)->actual == -1 && targets_get(4)->preset[1] == 0);
+    CHECK(targets_has_energy() && targets_has_car());
+    /* the link comes up: a sync, and the same list doesn't change home or the flash */
+    fake_connected = true;
+    tick(10);
+    tick(200);
+    const char *m;
+    bool synced = false;
+    while ((m = fake_sent())) synced |= !strcmp(m, "sync");
+    CHECK(synced);
+    fake_cover_dots_changes = 0;
+    fake_ha(LIVING);
+    fake_ha("E grid 500\nK battery 64");
+    tick(10);
+    tick(LIST_QUIET_MS + 10);
+    CHECK(fake_cover_dots_changes == 0 && fake_list_saves == 0);
+    CHECK(targets_get(0)->actual == 50);
+
+    /* a room added: kept again */
+    fake_ha("V 2\nL 2\nD 0 0 100 1 % Hall Lamp\nR 0 light Hall\nD 1 0 100 1 % Den Lamp\nR 1 light Den");
+    tick(10);
+    tick(LIST_QUIET_MS + 10);
+    CHECK(fake_list_saves == 1 && strstr(fake_list, "Den Lamp") && !strstr(fake_list, "Living"));
+
+    /* another firmware's list (another protocol), or none: the demo */
+    char *v = strstr(fake_list, "V 2");
+    CHECK(v != NULL);
+    if (v) v[2] = '9';
+    cold_boot();
+    CHECK(!targets_from_ha());
+    fake_reset();
+    app_init();
+    CHECK(!targets_from_ha());
+}
+
+/* Debug > Demo mode: the demo rooms; Home Assistant's lines ignored, no device commands out */
+static void test_demo_mode(void)
+{
+    connect(LIVING);
+    tick(LIST_QUIET_MS + 10);
+    fake_clear_sent();
+    app_set_demo(true);
+    CHECK(app_demo());
+    tick(10);
+    CHECK(!targets_from_ha() && app_demo());
+    CHECK_STR(fake_cover.title, "Living room \xC2\xB7 Lights");
+    fake_ha(LIVING);                         /* ignored */
+    tick(LIST_QUIET_MS + 10);
+    CHECK(!targets_from_ha());
+    app_on_menu_pick(0);                     /* a demo light */
+    tick(10);
+    app_knob(1, 300);
+    tick(KNOB_SETTLE_MS + 50);
+    tick(1000);
+    CHECK(no_set_sent());
+    CHECK(fake_list_saves == 1);             /* the real list stays kept */
+
+    /* the demo mode at a cold boot */
+    app_set_demo(true);
+    cold_boot();
+    CHECK(!targets_from_ha());
+
+    /* off: the kept list at once, and a sync */
+    fake_connected = true;
+    tick(10);
+    fake_clear_sent();
+    app_set_demo(false);
+    tick(10);
+    CHECK(targets_from_ha() && targets_count() == 9);
+    tick(200);
+    const char *m;
+    bool synced = false;
+    while ((m = fake_sent())) synced |= !strcmp(m, "sync");
+    CHECK(synced);
+}
+
 static void test_lights_pacing(void)
 {
     connect(LIVING);
@@ -1320,6 +1435,8 @@ int main(void)
         { "knob feel", test_feel },
         { "playground", test_playground },
         { "list settles", test_list_settles },
+        { "list kept", test_list_kept },
+        { "demo mode", test_demo_mode },
         { "lights pacing", test_lights_pacing },
         { "dial settles", test_dial_settles },
         { "curtains settle", test_curtains_settle },

@@ -43,6 +43,8 @@ typedef struct {
     bool (*rooms_on)(void);
     bool (*toggle_wake_home)(void);   /* settings button: after sleep, home or the last screen; new state */
     bool (*wake_home_on)(void);
+    bool (*toggle_demo)(void);        /* Debug: demo mode (kept across restarts); the new state */
+    bool (*demo_on)(void);
     int  (*brightness)(int delta);    /* Display screen: knob detents (0 = read); returns percent */
     int  (*rotation)(int delta);      /* likewise, quarter turns clockwise; returns 0-3 */
     int  (*palette)(int set);         /* Display > Colours: the saved palette (set < 0), or save `set`
@@ -236,7 +238,7 @@ extern void (*ui_hover_trace)(int k, const char *label);
 /* Settings (the menu's Settings item): Wi-Fi & setup, display, knob feel, USB drive, haptics, update and
  * Debug. A list scrolled with the knob or a finger; a tap picks. */
 void ui_open_settings(void);
-/* Debug (Settings > Debug): fps counter, stress test, touch log. Off at every start. */
+/* Debug (Settings > Debug): demo mode (kept), fps counter, stress test, touch log (off at every start). */
 void ui_open_debug(void);
 /* Display: brightness and rotation, set with the knob (tap one to choose which). */
 void ui_open_display(void);

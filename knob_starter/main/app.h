@@ -13,6 +13,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 void app_init(void);                          /* after ui_create(), display lock not held */
@@ -27,6 +28,10 @@ void app_home_radar(void);                    /* back from the radar: home on th
 void app_on_tap(void);
 void app_on_back(void);
 void app_set_wake_home(bool home);   /* after the screen slept: home, or (false) the screen it showed */
+/* Debug > Demo mode: the demo rooms, whatever Home Assistant has; nothing goes to it but the
+ * knob's own news (hello, battery, screen). Any task; before app_init() it is how the knob starts. */
+void app_set_demo(bool on);
+bool app_demo(void);
 void app_on_ring(int k);
 void app_on_wish(void);                       /* the chargers page's bell: the charge wish */
 void app_on_swipe(int dir);                   /* home: +1 the next room, -1 the one before */
@@ -61,3 +66,8 @@ void     plat_wake_screen(void);              /* Home Assistant wants the screen
 void     plat_update(void);                   /* restart into the update screen and install */
 int      plat_battery(bool *ext, bool *charging);   /* 0-100 %, -1 = not known yet */
 const char *plat_version(void);               /* the firmware's version, "v1.2.3" */
+/* The last device list, kept for a cold boot (targets_snapshot): at most PLAT_LIST_MAX bytes.
+ * save: n = 0 forgets it; false if it couldn't be kept. load: its length, 0 = none. */
+#define PLAT_LIST_MAX 6144              /* ~60 bytes a device: ~95 devices; NVS is 24 KB in all */
+bool     plat_list_save(const char *buf, size_t n);
+size_t   plat_list_load(char *buf, size_t cap);

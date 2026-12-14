@@ -45,6 +45,8 @@ static uint32_t s_sync_ms;       /* last "sync" */
 static bool s_sync_ask;          /* ask for the whole list at the next tick */
 static bool s_version_ok;        /* this sync started with our TARGETS_PROTOCOL */
 static bool s_mismatch;          /* the blueprint doesn't go with this firmware */
+static bool s_demo;              /* Debug > Demo mode (app_set_demo) */
+static int s_demo_want = -1;     /* from another task: applied in app_tick */
 /* Home Assistant runs the blueprint in parallel, so two "set"s to one device close together
  * may be carried out in either order. Per slot: the value last sent, and whether another went
  * to it just before; once the slot rests, that value goes out once more. */
@@ -274,8 +276,18 @@ static bool repeat_send(uint32_t now)
 }
 
 
+/* demo mode: what would change a device or ask for the list (sync, set, energy, car, wish) */
+static bool demo_kept(const char *msg)
+{
+    static const char *const WORDS[] = { "set ", "sync", "energy", "car", "wish " };
+    for (size_t i = 0; i < sizeof WORDS / sizeof WORDS[0]; i++)
+        if (!strncmp(msg, WORDS[i], strlen(WORDS[i]))) return true;
+    return false;
+}
+
 bool app_send(const char *msg, int lights)
 {
+    if (s_demo && demo_kept(msg)) return true;   /* as if sent: the demo answers itself */
     if (!link_send(msg)) return false;
     uint32_t now = plat_ms();
     s_next_send_ms = now + send_gap(lights);
@@ -559,6 +571,41 @@ static void cover_fill(const cov_t *cv, ui_cover_t *c)
 }
 
 /* The cover's data; ui.c keeps it while a category, the dial or the menu is up. */
+/* ------------------------------------------------------- cold boot, demo ----
+ * The last list from Home Assistant is kept (plat_list_save) once it is complete, and only
+ * when its layout changed: a cold boot shows the same rooms and covers at once, the devices'
+ * states unknown until the link is up and the sync fills them in. Demo mode shows the demo
+ * rooms instead and keeps Home Assistant out of it: its lines are ignored, and nothing that
+ * would change a device, or ask for one, goes out. */
+static uint32_t s_list_hash;                 /* of the list kept, 0 = none */
+
+void app_set_demo(bool on) { __atomic_store_n(&s_demo_want, on ? 1 : 0, __ATOMIC_RELEASE); plat_poke(); }
+bool app_demo(void) { int w = __atomic_load_n(&s_demo_want, __ATOMIC_ACQUIRE); return w >= 0 ? w : s_demo; }
+
+static bool list_restore(void)               /* the kept list, if any: true if shown */
+{
+    char *buf = malloc(PLAT_LIST_MAX);
+    if (!buf) return false;
+    size_t n = plat_list_load(buf, PLAT_LIST_MAX);
+    bool ok = n && targets_restore(buf, n);
+    if (ok) targets_snapshot(buf, PLAT_LIST_MAX, &s_list_hash);
+    free(buf);
+    return ok;
+}
+
+static void list_keep(void)                  /* a list from Home Assistant is complete */
+{
+    if (s_demo || !targets_from_ha()) return;
+    char *buf = malloc(PLAT_LIST_MAX);
+    if (!buf) return;
+    uint32_t h = 0;
+    size_t n = targets_snapshot(buf, PLAT_LIST_MAX, &h);
+    if (h != s_list_hash || !n) {
+        if (plat_list_save(buf, n)) s_list_hash = n ? h : 0;   /* too big: none kept, demo next boot */
+    }
+    free(buf);
+}
+
 /* A new list arrives a few lines at a time: rooms, then their devices, energy and the car last.
  * Home keeps what it showed until the list is complete (no line for LIST_QUIET_MS), then
  * changes once, rather than counting its covers up as they come in. */
@@ -746,8 +793,11 @@ void app_init(void)
 {
     s_screen_on = true;
     s_list_loading = s_home_held = false;
+    s_list_hash = 0;
+    int w = __atomic_exchange_n(&s_demo_want, -1, __ATOMIC_ACQ_REL);
+    if (w >= 0) s_demo = w;
     cover_follow(COV_LIGHTS, -1);
-    targets_demo();
+    if (s_demo || !list_restore()) targets_demo();
     list_changed();
     app_sel = 0;
     app_cmd = 0;
@@ -1355,6 +1405,7 @@ static void receive(uint32_t now)
             ha_request(line);
             continue;
         }
+        if (s_demo) continue;                /* demo mode: the demo rooms, not these */
         switch (targets_apply(line, &slot)) {
         case TGT_HOME: {
             double lat, lon;
@@ -1439,9 +1490,34 @@ static void receive(uint32_t now)
         s_list_loading = false;              /* complete: home shows it, in one go */
         home_dirty |= s_home_held;
         s_home_held = false;
+        list_keep();
     }
     if (home_dirty || energy_dirty || car_dirty) app_refresh_home();
     if (group_dirty && app_view() == UI_VIEW_COVERS) group_update();
+}
+
+/* Debug > Demo mode on or off: the demo rooms, or the list kept (the sync brings it up to date) */
+static void demo_switch(bool on)
+{
+    s_demo = on;
+    s_send_pending = false;
+    repeat_forget();
+    s_list_loading = s_home_held = false;
+    if (plat_lock()) {
+        if (ui_view() == UI_VIEW_MENU) ui_menu_cancel();
+        plat_unlock();
+    }
+    s_stale_seq = __atomic_load_n(&s_req_in, __ATOMIC_ACQUIRE);   /* picks of the other list */
+    if (on || !list_restore()) targets_demo();
+    s_sync_ask = !on && link_connected();
+    s_mismatch = false;
+    app_sel = 0;
+    app_room = 0;
+    list_changed();
+    bool full = app_view() == UI_VIEW_OTHER;   /* Debug, where it was switched: home is under it */
+    if (full) app_refresh_home(); else show_home();
+    show_link();
+    show_mismatch();
 }
 
 void app_tick(void)
@@ -1458,6 +1534,8 @@ void app_tick(void)
         handle_request(req);
     }
     if (s_play.waiting) play_tick(now);
+    int w = __atomic_exchange_n(&s_demo_want, -1, __ATOMIC_ACQ_REL);
+    if (w >= 0 && w != s_demo) demo_switch(w);
 
     bool up = link_connected();
     if (up != s_was_connected) {

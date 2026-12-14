@@ -53,6 +53,7 @@ void settings_load(void)
     if (nvs_get_u8(h, "rad_flg", &u8) == ESP_OK) s_set.radar_flags = u8;
     if (nvs_get_u8(h, "rad_lim", &u8) == ESP_OK && u8 < 4) s_set.radar_limit = u8;
     if (nvs_get_u8(h, "palette", &u8) == ESP_OK && u8 < PALETTES) s_set.palette = u8;
+    if (nvs_get_u8(h, "demo", &u8) == ESP_OK) s_set.demo = u8;
     for (int i = 0; i < FEEL_N; i++)
         if (nvs_get_u16(h, feel_params[i].key, &u16) == ESP_OK) s_set.feel[i] = (uint16_t)feel_clamp(i, u16);
     nvs_close(h);
@@ -109,6 +110,7 @@ static void put_job(void *arg)                 /* touches flash: via flash_safe_
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_flg", s.radar_flags);
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_lim", s.radar_limit);
         if (e == ESP_OK) e = nvs_set_u8(h, "palette", s.palette);
+        if (e == ESP_OK) e = nvs_set_u8(h, "demo", s.demo);
         for (int i = 0; i < FEEL_N && e == ESP_OK; i++) e = nvs_set_u16(h, feel_params[i].key, s.feel[i]);
         if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
@@ -175,4 +177,38 @@ void settings_radar_centre(const char *ident)
     if (!strncmp(s.radar_centre, ident, sizeof s.radar_centre - 1)) return;
     snprintf(s.radar_centre, sizeof s.radar_centre, "%s", ident);
     settings_put(&s);
+}
+
+/* ------------------------------------------------------------ device list ---- */
+typedef struct { const char *buf; size_t n; bool ok; } list_job_t;
+
+static void list_job(void *arg)              /* touches flash: via flash_safe_run() */
+{
+    list_job_t *j = arg;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("list", NVS_READWRITE, &h);
+    if (e != ESP_OK) { j->ok = false; return; }
+    /* the old one goes first: never two in NVS at once (a power cut between: none, the demo) */
+    e = nvs_erase_key(h, "lines");
+    if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+    if (e == ESP_OK && j->n) e = nvs_set_blob(h, "lines", j->buf, j->n);
+    nvs_commit(h);
+    nvs_close(h);
+    j->ok = e == ESP_OK;
+}
+
+bool settings_list_save(const char *buf, size_t n)
+{
+    list_job_t j = { buf, n, false };
+    return flash_safe_run(list_job, &j) && j.ok;
+}
+
+size_t settings_list_load(char *buf, size_t cap)
+{
+    nvs_handle_t h;
+    if (nvs_open("list", NVS_READONLY, &h) != ESP_OK) return 0;
+    size_t n = cap;
+    if (nvs_get_blob(h, "lines", buf, &n) != ESP_OK) n = 0;
+    nvs_close(h);
+    return n;
 }

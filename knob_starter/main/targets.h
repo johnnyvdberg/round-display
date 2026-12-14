@@ -108,6 +108,11 @@ typedef enum { CAR_BATTERY, CAR_LIMIT, CAR_RANGE, CAR_POWER, CAR_CHARGING, CAR_P
 typedef struct { bool known; int free, total; char name[TARGET_NAME_MAX + 1]; } charger_t;
 
 void         targets_demo(void);
+/* The list as lines for a cold boot (app.c): 0 if it doesn't fit in cap, or is the demo.
+ * layout: a hash of what decides the screens (devices, rooms, presets; which energy, car and
+ * room temperatures there are), not their values: it changes when the list does. */
+size_t       targets_snapshot(char *buf, size_t cap, uint32_t *layout);
+bool         targets_restore(const char *buf, size_t n);   /* false: not a snapshot of this protocol */
 bool         targets_from_ha(void);     /* false while the demo device is shown */
 int          targets_demo_scene_pct(const target_t *t);   /* a demo scene's brightness, else -1 */
 int          targets_count(void);
