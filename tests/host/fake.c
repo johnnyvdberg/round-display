@@ -29,6 +29,8 @@ void fake_reset(void)
     fake_status[0] = 0;
     fake_menu_count = -1;
     fake_haptic = -1;
+    fake_play = false;
+    fake_play_shows = 0;
     s_in_r = s_in_w = s_out_r = s_out_w = 0;
 }
 
@@ -93,6 +95,12 @@ bool link_lost(void) { bool l = fake_lost; fake_lost = false; return l; }
 ui_view_t ui_view(void) { LOCKED(); return fake_view; }
 void ui_wake(void) { LOCKED(); if (fake_view == UI_VIEW_MENU) fake_view = s_under_menu; }
 ui_knob_t ui_knob(int delta) { LOCKED(); (void)delta; return UI_KNOB_NONE; }
+bool fake_play;
+ui_play_mode_t fake_play_mode;
+ui_play_t fake_play_shown;
+int fake_play_shows;
+bool ui_play_active(ui_play_mode_t *m) { LOCKED(); if (fake_play) *m = fake_play_mode; return fake_play; }
+void ui_play_show(const ui_play_t *p) { LOCKED(); fake_play_shown = *p; fake_play_shows++; }
 void ui_show_home(void) { LOCKED(); fake_view = UI_VIEW_HOME; }
 ui_cover_t fake_cover;
 int fake_settings;

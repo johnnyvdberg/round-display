@@ -92,7 +92,7 @@ static bool req_take(int *r, uint32_t *seq)
 /* ------------------------------------------------------------- helpers ---- */
 /* ---------------------------------------------------------- acceleration ----
  * Slow turns move one step per detent, so a value can be set exactly. Faster, each detent moves
- * more, growing smoothly with the speed, up to a gain at which a fast spin of ACCEL_SPAN_DETENTS
+ * more, growing smoothly with the speed, up to a gain at which a fast spin of FEEL_ACC_SPAN
  * detents crosses the whole range, however fine it is. The speed is the average over the last
  * few detents in one direction: one gap alone jitters. A reversal or a pause starts afresh, so
  * correcting an overshoot is precise again. Lists (scenes, presets, pages, menus) don't use it:
@@ -103,7 +103,7 @@ static int s_acc_n, s_acc_dir;
 static float accel_rate(int delta, uint32_t dt_ms)   /* detents per second */
 {
     int dir = delta > 0 ? 1 : -1;
-    if (dir != s_acc_dir || dt_ms >= ACCEL_RESET_MS) {   /* reversed or paused: this one is slow */
+    if (dir != s_acc_dir || dt_ms >= feel_get(FEEL_ACC_PAUSE)) {   /* reversed or paused: this one is slow */
         s_acc_dir = dir;
         s_acc_n = 0;
         return 0;
@@ -117,12 +117,19 @@ static float accel_rate(int delta, uint32_t dt_ms)   /* detents per second */
     return 1000.0f * (float)s_acc_n / (float)sum;
 }
 
+static float s_acc_rate;
+
+float app_accel_rate(void) { return s_acc_rate; }
+
+/* the tunables: Settings > Knob feel (feel.h) */
 int app_accel(int delta, uint32_t dt_ms, int steps)
 {
-    float rate = accel_rate(delta, dt_ms);
-    float top = MAX2(1.0f, (float)steps / ACCEL_SPAN_DETENTS);
-    if (rate <= ACCEL_SLOW || top <= 1.0f) return 1;
-    float f = MIN2(1.0f, (rate - ACCEL_SLOW) / (ACCEL_FAST - ACCEL_SLOW));
+    float rate = s_acc_rate = accel_rate(delta, dt_ms);
+    int span = feel_get(FEEL_ACC_SPAN);
+    float slow = feel_get(FEEL_ACC_FROM), fast = MAX2((float)feel_get(FEEL_ACC_FULL), slow + 1.0f);
+    float top = span ? MAX2(1.0f, (float)steps / (float)span) : 1.0f;   /* span 0: off */
+    if (rate <= slow || top <= 1.0f) return 1;
+    float f = MIN2(1.0f, (rate - slow) / (fast - slow));
     return (int)(1.0f + (top - 1.0f) * f * f + 0.5f);   /* gentle at first, steeper towards fast */
 }
 
@@ -206,7 +213,7 @@ bool app_may_send(uint32_t now) { return (int32_t)(now - s_next_send_ms) >= 0; }
 
 bool app_settled(int dom, uint32_t now, uint32_t last_turn_ms)
 {
-    return now - last_turn_ms >= (dom == DOM_COVER ? COVER_SETTLE_MS : KNOB_SETTLE_MS);
+    return now - last_turn_ms >= feel_get(dom == DOM_COVER ? FEEL_COVER_SETTLE : FEEL_SETTLE);
 }
 
 /* one message to Home Assistant; the next waits SEND_EVERY_MS, longer after several lights */
@@ -965,6 +972,55 @@ static void toggle_wish(void)
     car_refresh();
 }
 
+/* ------------------------------------------------------------ playground ----
+ * Knob feel > Try it: a dial like a real one, that sends nothing. It shows each detent's step
+ * and speed, and the value that would go out once the knob rests, after how many detents. */
+static ui_play_t s_play;
+static int s_play_gen = -1;
+static bool s_play_cover;
+static uint32_t s_play_first_ms, s_play_turn_ms;
+
+static ui_knob_t play_turn(const ui_play_mode_t *m, int delta, uint32_t dt_ms)   /* lock held */
+{
+    uint32_t now = plat_ms();
+    if (m->gen != s_play_gen) {              /* opened, or another kind: afresh, in the middle */
+        s_play_gen = m->gen;
+        s_play_cover = m->cover;
+        memset(&s_play, 0, sizeof s_play);
+        s_play.value = m->steps / 2;
+        s_play.sent = -1;
+    }
+    int step = app_accel(delta, dt_ms, m->steps);
+    int next = MAX2(0, MIN2(m->steps, s_play.value + (delta > 0 ? step : -step)));
+    if (next == s_play.value) return UI_KNOB_LIMIT;
+    if (!s_play.waiting) { s_play.clicks = 0; s_play_first_ms = now; }
+    s_play.value = next;
+    s_play.step = step;
+    s_play.rate = (int)(app_accel_rate() + 0.5f);
+    s_play.waiting = true;
+    s_play.clicks++;
+    s_play_turn_ms = now;
+    ui_play_show(&s_play);
+    return UI_KNOB_MOVED;
+}
+
+static void play_tick(uint32_t now)
+{
+    if (!s_play.waiting || !app_settled(s_play_cover ? DOM_COVER : DOM_LIGHT, now, s_play_turn_ms)) return;
+    if (!plat_lock()) return;                /* next tick */
+    ui_play_mode_t m;
+    if (ui_play_active(&m) && m.gen == s_play_gen) {
+        s_play.waiting = false;
+        s_play.sent = s_play.value;
+        s_play.wait_ms = (int)(now - s_play_turn_ms);
+        s_play.turn_ms = (int)(s_play_turn_ms - s_play_first_ms);
+        ui_play_show(&s_play);
+    } else {
+        s_play.waiting = false;              /* closed meanwhile */
+    }
+    plat_unlock();
+}
+
 /* ------------------------------------------------------------------ knob ---- */
 void app_knob(int delta, uint32_t dt_ms)
 {
@@ -1004,7 +1060,11 @@ void app_knob(int delta, uint32_t dt_ms)
     if (v == UI_VIEW_COVERS) { group_knob(delta, dt_ms); return; }
     if (v == UI_VIEW_OTHER) {                /* a full screen: the Display screen takes turns */
         ui_knob_t r = UI_KNOB_NONE;
-        if (plat_lock()) { r = ui_knob(delta); plat_unlock(); }
+        if (plat_lock()) {
+            ui_play_mode_t m;
+            r = ui_play_active(&m) ? play_turn(&m, delta, dt_ms) : ui_knob(delta);
+            plat_unlock();
+        }
         if (r == UI_KNOB_LIMIT) app_hit_limit();
         if (r == UI_KNOB_MOVED) { app_at_limit = false; plat_haptic(PLAT_TICK); }
         return;
@@ -1381,6 +1441,7 @@ void app_tick(void)
         if (numbered && (int32_t)(seq - s_stale_seq) < 0) continue;
         handle_request(req);
     }
+    if (s_play.waiting) play_tick(now);
 
     bool up = link_connected();
     if (up != s_was_connected) {

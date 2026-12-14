@@ -20,7 +20,8 @@ The screens carry no gesture hints; this is the whole vocabulary.
   (0.3 s), not at every detent. Turned slowly, each detent is one step; the faster you turn, the
   more each detent moves (a quick spin crosses the whole range, light brightness too), and a
   reversal or a pause is exact again. Lists (scenes, presets, pages, the menu) always move one
-  item per detent. **Long press:** back to its cover.
+  item per detent. How fast counts as fast, how far a fast spin goes and how long a turn waits
+  are in Settings > *Knob feel*. **Long press:** back to its cover.
 - **Curtains** (a room's covers): one ring each, nested, the first outermost; a ring is lit as far
   as its cover is open. **Turn left:** all of them to the next more open preset (Closed →
   Default → Open), **right:** the next more closed one; the presets are a column of pills in the
@@ -45,11 +46,22 @@ The screens carry no gesture hints; this is the whole vocabulary.
   Settings at the bottom. A room's lights are one item, *Lights*, and its covers one, *Curtains*. Keep the finger down, slide onto an item (a tick for each one, the
   middle shows its value) and let go. Let go in the middle to close it.
 - **Radar** (its cover on home, or the menu, last before Settings): local air traffic. See [radar.md](radar.md).
-- **Settings:** Wi-Fi & setup, display (brightness, rotation and colours: tap one, turn the knob), USB drive, haptics,
+- **Settings:** Wi-Fi & setup, display (brightness, rotation and colours: tap one, turn the knob), knob feel, USB drive, haptics,
   room names (on the home screen's titles: "Living room · Lights", or just "Lights"), after sleep
   (*home*, or *last screen*: what the screen shows when it wakes; the last screen by default), update, and
   *Debug* (fps counter, full-screen stress test, touch log; all off at every start). Turn the knob to light a row (it
   scrolls to the middle) and tap it; a finger scrolls the list too.
+- **Knob feel** (Settings): the knob's tunables, in use as soon as they change, saved when you
+  leave, no new firmware needed. Tap one and turn the knob to change it; *Defaults* puts them all
+  back. *Speed-up from*: turns slower than this many detents a second move one step per detent.
+  *Full speed at*: from this speed, the biggest steps. *Fast spin*: a fast spin of this many
+  detents crosses the whole range (*Off*: no acceleration). *Exact after*: a pause this long makes
+  the next detent one step again. *Send after*: a turn goes to Home Assistant once the knob rests
+  this long (*Curtains after*: the same for curtains). **Try it** (on the list, or beside a value)
+  is a playground: a dial that sends nothing. It shows each detent's step and speed while you
+  turn, then the value that would have gone out, after how many detents and how long a wait; its
+  left pill switches between a light (0-100), a curtain (0-100, waits longer) and a fine range
+  (0-1000). The setup page has the same values, with a curve of steps per detent against speed.
 - **Status line** at the bottom: the Bluetooth icon (teal when Home Assistant is connected, grey
   when not, hidden when no proxy was ever paired) and the battery. Before Home Assistant sends a
   device list, the knob shows two demo rooms.

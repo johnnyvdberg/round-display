@@ -4,7 +4,7 @@ CC     ?= cc
 CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
           -fsanitize=address,undefined -fno-sanitize-recover=all \
           -I$(MAIN) -Istub -I.
-SRCS   := tests.c fake.c $(MAIN)/app.c $(MAIN)/group.c $(MAIN)/lines.c $(MAIN)/targets.c
+SRCS   := tests.c fake.c $(MAIN)/app.c $(MAIN)/feel.c $(MAIN)/group.c $(MAIN)/lines.c $(MAIN)/targets.c
 RADAR  := radar_tests.c $(MAIN)/radar/radar_json.c $(MAIN)/radar/radar_model.c $(MAIN)/radar/radar_map.c \
           $(MAIN)/radar/radar_gfx.c
 

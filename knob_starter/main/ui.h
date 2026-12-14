@@ -47,6 +47,7 @@ typedef struct {
     int  (*rotation)(int delta);      /* likewise, quarter turns clockwise; returns 0-3 */
     int  (*palette)(int set);         /* Display > Colours: the saved palette (set < 0), or save `set`
                                          and restart to show it everywhere (palette.h) */
+    void (*feel_save)(void);          /* Knob feel: Done (the values, feel.h, are already in use) */
     void (*on_welcome_done)(void);    /* the first-boot setup screen was closed */
     void (*on_update)(void);          /* Settings -> Update: restart into the update screen */
     bool (*touch_log)(bool toggle);   /* Debug: flip the console's touch log (or just read it); its
@@ -232,14 +233,36 @@ void ui_close_screens(void);
 /* Set by the console's touchlog: called whenever the menu's lit segment changes (-1 = none). */
 extern void (*ui_hover_trace)(int k, const char *label);
 
-/* Settings (the menu's Settings item): Wi-Fi & setup, display, USB drive, haptics, update and
+/* Settings (the menu's Settings item): Wi-Fi & setup, display, knob feel, USB drive, haptics, update and
  * Debug. A list scrolled with the knob or a finger; a tap picks. */
 void ui_open_settings(void);
 /* Debug (Settings > Debug): fps counter, stress test, touch log. Off at every start. */
 void ui_open_debug(void);
 /* Display: brightness and rotation, set with the knob (tap one to choose which). */
 void ui_open_display(void);
-/* A knob turn for a full screen that takes it (Display, Settings, Debug). UI_KNOB_NONE: not for the UI. */
+/* Knob feel: the tunables of feel.h, one at a time: the knob changes it, in use at once; arrows
+ * pick another; Done saves; Try it opens the playground. */
+void ui_open_feel(void);
+
+/* The playground (Knob feel > Try it): a dial that goes nowhere, to feel the settings. The app
+ * turns it like a real one (acceleration, the wait before a "set") and shows what would go
+ * out. ui_play_active: the playground is on screen, with what it imitates; gen changes when
+ * it opens and when the kind is changed, so the app starts afresh. Lock held. */
+typedef struct { int gen, steps; bool cover; } ui_play_mode_t;
+typedef struct {
+    int value;        /* 0..steps */
+    int step;         /* the last detent moved this many steps */
+    int rate;         /* detents a second, 0 = slow */
+    bool waiting;     /* turned since the last "set": it goes out when the knob rests */
+    int sent;         /* the last value that would have gone out, -1 none */
+    int clicks;       /* detents it took */
+    int turn_ms;      /* from the first detent to the last */
+    int wait_ms;      /* then how long it waited for the knob to rest */
+} ui_play_t;
+bool ui_play_active(ui_play_mode_t *m);
+void ui_play_show(const ui_play_t *p);
+
+/* A knob turn for a full screen that takes it (Display, Settings, Debug, Knob feel). UI_KNOB_NONE: not for the UI. */
 typedef enum { UI_KNOB_NONE, UI_KNOB_MOVED, UI_KNOB_LIMIT } ui_knob_t;
 ui_knob_t ui_knob(int delta);
 

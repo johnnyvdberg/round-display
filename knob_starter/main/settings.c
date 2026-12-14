@@ -19,6 +19,7 @@ static SemaphoreHandle_t s_mux;
 void settings_load(void)
 {
     s_mux = xSemaphoreCreateMutex();
+    feel_defaults(s_set.feel);
     nvs_handle_t h;
     if (nvs_open("knob", NVS_READONLY, &h) != ESP_OK) return;
     size_t n = sizeof s_set.name;
@@ -52,6 +53,8 @@ void settings_load(void)
     if (nvs_get_u8(h, "rad_flg", &u8) == ESP_OK) s_set.radar_flags = u8;
     if (nvs_get_u8(h, "rad_lim", &u8) == ESP_OK && u8 < 4) s_set.radar_limit = u8;
     if (nvs_get_u8(h, "palette", &u8) == ESP_OK && u8 < PALETTES) s_set.palette = u8;
+    for (int i = 0; i < FEEL_N; i++)
+        if (nvs_get_u16(h, feel_params[i].key, &u16) == ESP_OK) s_set.feel[i] = (uint16_t)feel_clamp(i, u16);
     nvs_close(h);
 }
 
@@ -74,12 +77,14 @@ static void put_job(void *arg)                 /* touches flash: via flash_safe_
     if (s.brightness > 100) s.brightness = 100;
     s.rotation &= 3;
     if (!s.name[0]) strcpy(s.name, "Knob");
+    for (int i = 0; i < FEEL_N; i++) s.feel[i] = (uint16_t)feel_clamp(i, s.feel[i]);
     xSemaphoreTake(s_mux, portMAX_DELAY);
     if (strcmp(s.name, s_set.name)) s_changes |= SET_CHG_NAME;
     if (s.haptics != s_set.haptics) s_changes |= SET_CHG_HAPTICS;
     if (s.sleep_s != s_set.sleep_s) s_changes |= SET_CHG_SLEEP;
     if (s.deep_h != s_set.deep_h) s_changes |= SET_CHG_DEEP;
     if (s.brightness != s_set.brightness || s.rotation != s_set.rotation) s_changes |= SET_CHG_DISPLAY;
+    if (memcmp(s.feel, s_set.feel, sizeof s.feel)) s_changes |= SET_CHG_FEEL;
     s_set = s;
     nvs_handle_t h;
     esp_err_t e = nvs_open("knob", NVS_READWRITE, &h);
@@ -104,6 +109,7 @@ static void put_job(void *arg)                 /* touches flash: via flash_safe_
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_flg", s.radar_flags);
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_lim", s.radar_limit);
         if (e == ESP_OK) e = nvs_set_u8(h, "palette", s.palette);
+        for (int i = 0; i < FEEL_N && e == ESP_OK; i++) e = nvs_set_u16(h, feel_params[i].key, s.feel[i]);
         if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }

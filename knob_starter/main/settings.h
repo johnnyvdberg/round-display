@@ -5,6 +5,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "feel.h"
 
 typedef struct {
     char     name[25];        /* Bluetooth name, shown in Home Assistant's logs */
@@ -28,6 +29,7 @@ typedef struct {
     uint8_t  palette;         /* the screen's colours: palette.h's palette_all[] */
     bool     rooms;           /* room names on the home screen's titles */
     bool     wake_home;       /* after the screen slept: home (true), or the screen it showed */
+    uint16_t feel[FEEL_N];    /* Settings > Knob feel: feel.h's tunables */
 } settings_t;
 
 enum { RADAR_SHOW_STATUS = 1, RADAR_SHOW_FPS = 2, RADAR_SHOW_ZOOM = 4 };
@@ -43,6 +45,7 @@ enum {
     SET_REQ_REBOOT  = 1 << 4,
     SET_CHG_DEEP    = 1 << 5,
     SET_CHG_DISPLAY = 1 << 6,  /* brightness or rotation */
+    SET_CHG_FEEL    = 1 << 7,  /* knob feel (feel.h) */
 };
 
 void       settings_load(void);                  /* after nvs_flash_init() */

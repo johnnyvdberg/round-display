@@ -23,6 +23,10 @@ extern double fake_home_lat, fake_home_lon;   /* plat_home() */
 extern int fake_radar;                    /* plat_radar() calls */
 extern ui_cover_t fake_cover;             /* the last ui_set_cover */
 extern int fake_settings;                 /* ui_open_settings() calls */
+extern bool fake_play;                    /* the playground is on screen (ui_play_active) */
+extern ui_play_mode_t fake_play_mode;
+extern ui_play_t fake_play_shown;         /* the last ui_play_show */
+extern int fake_play_shows;
 
 void fake_reset(void);
 void fake_ha(const char *lines);          /* a write from Home Assistant, '\n' between lines */

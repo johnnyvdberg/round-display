@@ -200,6 +200,18 @@ static int palette(int set)
     return set;
 }
 
+/* Settings > Knob feel: the values are in use as they are turned (feel_set); Done saves them */
+static void feel_save(void)
+{
+    settings_t s = settings_get();
+    bool changed = false;
+    for (int i = 0; i < FEEL_N; i++) {
+        changed |= s.feel[i] != feel_get(i);
+        s.feel[i] = feel_get(i);
+    }
+    if (changed) settings_put(&s);
+}
+
 static void welcome_done(void)
 {
     settings_t s = settings_get();
@@ -224,6 +236,7 @@ static const ui_cb_t s_ui_cb = {
     .brightness = brightness,
     .rotation = rotation,
     .palette = palette,
+    .feel_save = feel_save,
     .on_welcome_done = welcome_done,
     .on_update = update_request,
 #if BOARD_CONSOLE
@@ -238,6 +251,7 @@ static void apply_settings(void)
     if (!c) return;
     settings_t s = settings_get();
     if (c & SET_CHG_HAPTICS) haptic_set_enabled(s.haptics);
+    if (c & SET_CHG_FEEL) feel_set_all(s.feel);  /* no-op when Knob feel already did it */
     if ((c & SET_CHG_NAME) && !S_MODE_OTHER) link_set_name(s.name);
     if (c & SET_CHG_DISPLAY) {                 /* no-ops when the Display screen already did it */
         display_set_level(brightness_duty(s.brightness));
@@ -496,6 +510,7 @@ void app_main(void)
     haptic_set_enabled(set.haptics);
     targets_show_rooms(set.rooms);
     app_set_wake_home(set.wake_home);
+    feel_set_all(set.feel);
     display_set_rotation(set.rotation);        /* before the first frame: the backlight is still off */
     palette_set(set.palette);                  /* before any screen is built */
     if (!s_ota) ota_health_start();            /* a new version on trial: it has 30 s to prove itself */

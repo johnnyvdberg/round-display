@@ -35,6 +35,12 @@
   .dot.on { background: var(--ok); }
   a { color: var(--accent); }
   [hidden] { display: none !important; }
+  .feel { display: grid; grid-template-columns: 1fr 92px; gap: 2px 10px; align-items: center; margin-top: 10px; }
+  .feel label { margin: 0; color: var(--text); font-size: 14.5px; }
+  .feel .note { grid-column: 1 / -1; margin: 0 0 4px; font-size: 12.5px; }
+  .feel input[type=range] { grid-column: 1 / -1; padding: 0; accent-color: var(--accent); }
+  .feel input[type=number] { padding: 6px 8px; text-align: right; }
+  canvas { width: 100%; height: 170px; display: block; margin-top: 12px; background: #0f1113; border-radius: 8px; }
 </style>
 </head>
 <body>
@@ -77,6 +83,20 @@
     <label class="check"><input type="checkbox" id="haptics"> Haptic clicks</label>
     <button id="save" type="button">Save</button>
     <div class="msg" id="saveMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2>Knob feel</h2>
+    <p class="note">How far each click moves when you turn fast, and how long a turn waits before it goes
+      to Home Assistant. Try them on the knob: Settings &rarr; Knob feel &rarr; Try it.</p>
+    <div id="feel"></div>
+    <canvas id="feelChart" width="520" height="170"></canvas>
+    <div class="note" id="feelSum"></div>
+    <div class="row">
+      <button id="saveFeel" type="button">Save</button>
+      <button id="feelDefaults" type="button" class="quiet">Defaults</button>
+    </div>
+    <div class="msg" id="feelMsg"></div>
   </section>
 
   <section class="card">
@@ -180,6 +200,7 @@ async function load() {
   $('sleep').value = String(info.sleep_s);
   if (!$('sleep').value) $('sleep').value = '30';
   $('deep').value = String(info.deep_h ?? 0);
+  feelFill(p => p.value);
   $('homeNote').textContent = info.ha_lat !== undefined
     ? `Home Assistant's home: ${info.ha_lat.toFixed(4)}, ${info.ha_lon.toFixed(4)}. The radar is centred there unless you set a place here.`
     : 'Home Assistant has not sent its home yet (it comes with the blueprint). Until then, or instead, set a place here.';
@@ -284,6 +305,70 @@ $('save').onclick = async () => {
     msg('saveMsg', 'Saved.', 'ok');
   } catch (e) { msg('saveMsg', e.message, 'bad'); }
 };
+
+/* Knob feel: fields from /api/info's "feel" (feel.h), and the curve app_accel() makes of them */
+function feelVals() {
+  const v = {};
+  for (const p of info.feel || []) v[p.key] = +$('f_' + p.key).value;
+  return v;
+}
+function feelSteps(v, rate, range) {          /* app.c, app_accel() */
+  const from = v.acc_from, full = Math.max(v.acc_full, from + 1);
+  const top = v.acc_span ? Math.max(1, range / v.acc_span) : 1;
+  if (rate <= from || top <= 1) return 1;
+  const f = Math.min(1, (rate - from) / (full - from));
+  return Math.round(1 + (top - 1) * f * f);
+}
+function feelDraw() {
+  const v = feelVals(), c = $('feelChart'), g = c.getContext('2d'), W = c.width, H = c.height;
+  const pad = 26, maxRate = 60, ranges = [[1000, '#3da5ff', '0–1000'], [100, '#3ecf8e', '0–100']];
+  const top = Math.max(2, ...ranges.map(r => feelSteps(v, maxRate, r[0])));
+  g.clearRect(0, 0, W, H);
+  g.font = '11px system-ui'; g.fillStyle = '#9aa0a6'; g.strokeStyle = '#2a2d31';
+  for (const r of [0, 10, 20, 30, 40, 50, 60]) {
+    const x = pad + (W - pad - 8) * r / maxRate;
+    g.beginPath(); g.moveTo(x, 6); g.lineTo(x, H - pad); g.stroke();
+    g.fillText(r, x - 5, H - pad + 14);
+  }
+  g.fillText('clicks a second', W - 96, H - 4);
+  g.fillText(top + ' steps a click', pad + 4, 16);
+  for (const [range, col, name] of ranges) {
+    g.strokeStyle = col; g.lineWidth = 2; g.beginPath();
+    for (let r = 0; r <= maxRate; r += 0.25) {
+      const x = pad + (W - pad - 8) * r / maxRate, y = H - pad - (H - pad - 8) * (feelSteps(v, r, range) - 1) / (top - 1 || 1);
+      r ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.stroke(); g.lineWidth = 1;
+    g.fillStyle = col; g.fillText(name, W - 60, range === 1000 ? 30 : 46);
+  }
+  $('feelSum').textContent = v.acc_span
+    ? `Slower than ${v.acc_from} clicks a second: one step a click. From ${Math.max(v.acc_full, v.acc_from + 1)}: a spin of about ${v.acc_span} clicks crosses the whole range. A turn goes out ${v.settle} ms after the knob rests (curtains ${v.cov_settle} ms).`
+    : `No acceleration: one step a click. A turn goes out ${v.settle} ms after the knob rests (curtains ${v.cov_settle} ms).`;
+}
+function feelFill(vals) {
+  const box = $('feel');
+  if (!box.children.length) for (const p of info.feel || []) {
+    const d = document.createElement('div'); d.className = 'feel';
+    const step = p.can_off ? `step="${p.step}" min="0"` : `step="${p.step}" min="${p.min}"`;
+    d.innerHTML = `<label for="f_${p.key}"></label><input type="number" id="f_${p.key}" ${step} max="${p.max}">
+      <input type="range" id="r_${p.key}" ${step} max="${p.max}"><div class="note"></div>`;
+    d.querySelector('label').textContent = p.name + ' (' + p.unit + ')';
+    d.querySelector('.note').textContent = p.help + (p.can_off ? '; 0 turns it off' : '') + `. Default ${p.def}.`;
+    box.appendChild(d);
+    const n = d.querySelector('input[type=number]'), r = d.querySelector('input[type=range]');
+    n.oninput = () => { r.value = n.value; feelDraw(); };
+    r.oninput = () => { n.value = r.value; feelDraw(); };
+  }
+  for (const p of info.feel || []) $('f_' + p.key).value = $('r_' + p.key).value = vals(p);
+  if ((info.feel || []).length) feelDraw();
+}
+$('saveFeel').onclick = async () => {
+  try {
+    await api('/api/settings', { feel: feelVals() });
+    msg('feelMsg', 'Saved. The knob uses it at once.', 'ok');
+  } catch (e) { msg('feelMsg', e.message, 'bad'); }
+};
+$('feelDefaults').onclick = () => { feelFill(p => p.def); msg('feelMsg', 'Defaults: Save to keep them.', ''); };
 
 $('saveHome').onclick = async () => {
   const on = $('homeSet').checked;

@@ -11,7 +11,7 @@
  * one is Off. A tap on the ring switches to one ring, the room's brightness (the lights on
  * average, off counting as 0): turning dims or brightens every light of the room to the same
  * level; at 0 they are off. Lights, scenes and curtains get their new level once the knob rests
- * (KNOB_SETTLE_MS, COVER_SETTLE_MS): one message per turn, and lights fade there themselves.
+ * (Settings > Knob feel, feel.h): one message per turn, and lights fade there themselves.
  */
 #include <stdio.h>
 #include <stdlib.h>

@@ -25,7 +25,7 @@ CFLAGS=(
 RADAR=../knob_starter/main/radar
 SRCS=(port.c radar_web.c radar_sim.c libc/libc.c libc/libm.c
       $RADAR/radar_ui.c $RADAR/radar_model.c $RADAR/radar_map.c $RADAR/radar_gfx.c $RADAR/radar_json.c
-      ../knob_starter/main/ui.c ../knob_starter/main/palette.c ../knob_starter/main/app.c ../knob_starter/main/group.c ../knob_starter/main/lines.c ../knob_starter/main/targets.c)
+      ../knob_starter/main/ui.c ../knob_starter/main/palette.c ../knob_starter/main/app.c ../knob_starter/main/feel.c ../knob_starter/main/group.c ../knob_starter/main/lines.c ../knob_starter/main/targets.c)
 for f in ../knob_starter/main/fonts/*.c ../knob_starter/main/images/*.c; do SRCS+=("$f"); done
 while IFS= read -r f; do SRCS+=("$f"); done < <(find "$LVGL_DIR/src" -name "*.c" | sort)
 

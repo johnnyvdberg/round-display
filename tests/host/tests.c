@@ -258,6 +258,120 @@ static void test_accel(void)
     CHECK(app_accel(1, ACCEL_RESET_MS, 1000) == 1);   /* paused */
 }
 
+/* Settings > Knob feel: the tunables change acceleration and the wait, at once */
+static void test_feel(void)
+{
+    uint16_t d[FEEL_N];
+    feel_defaults(d);
+    CHECK(d[FEEL_SETTLE] == KNOB_SETTLE_MS && d[FEEL_ACC_SPAN] == ACCEL_SPAN_DETENTS);
+
+    /* clamped; the span steps down to off and back */
+    feel_set(FEEL_SETTLE, 5);
+    CHECK(feel_get(FEEL_SETTLE) == feel_params[FEEL_SETTLE].min);
+    feel_set(FEEL_SETTLE, 60000);
+    CHECK(feel_get(FEEL_SETTLE) == feel_params[FEEL_SETTLE].max);
+    int min = feel_params[FEEL_ACC_SPAN].min;
+    CHECK(feel_step(FEEL_ACC_SPAN, min, -1) == 0);
+    CHECK(feel_step(FEEL_ACC_SPAN, 0, -1) == 0);
+    CHECK(feel_step(FEEL_ACC_SPAN, 0, 1) == min);
+    CHECK(feel_step(FEEL_ACC_FROM, feel_params[FEEL_ACC_FROM].min, -1) == feel_params[FEEL_ACC_FROM].min);
+    CHECK(feel_clamp(FEEL_ACC_PAUSE, 0) == feel_params[FEEL_ACC_PAUSE].min);
+
+    /* acceleration off: a fast spin is one step a detent */
+    feel_set_all(d);
+    feel_set(FEEL_ACC_SPAN, 0);
+    CHECK(spin(1, 10, 30, 1000) == 30);
+    /* a shorter span: the same spin goes further */
+    int m24 = spin(1, 20, 12, 100);
+    feel_set(FEEL_ACC_SPAN, 12);
+    int m12 = spin(1, 20, 12, 100);
+    CHECK(m12 >= 75 && m12 <= 110 && m12 > m24 * 3 / 2);   /* about the range, less the first slow detents */
+    /* speed-up from higher: what was fast enough is now slow */
+    feel_set_all(d);
+    feel_set(FEEL_ACC_FROM, 30);
+    CHECK(spin(1, 40, 20, 1000) == 20);      /* 25 detents a second */
+    /* full speed at <= from: no division by zero, still a gain */
+    feel_set(FEEL_ACC_FULL, feel_params[FEEL_ACC_FULL].min);
+    CHECK(spin(1, 10, 10, 1000) > 10);
+    /* exact again after a shorter pause */
+    feel_set_all(d);
+    feel_set(FEEL_ACC_PAUSE, 100);
+    spin(1, 15, 10, 1000);
+    CHECK(app_accel(1, 120, 1000) == 1);
+
+    /* the wait before a "set" */
+    feel_set_all(d);
+    feel_set(FEEL_SETTLE, 1000);
+    connect(LIVING);
+    app_on_menu_pick(8);                     /* the fan's dial */
+    tick(10);
+    fake_clear_sent();
+    app_knob(1, 200);
+    tick(KNOB_SETTLE_MS + 50);
+    CHECK(fake_sent() == NULL);              /* the default would have sent it */
+    tick(1000);
+    CHECK_STR(fake_sent(), "set 8 1");
+    feel_set_all(d);
+}
+
+static bool no_set_sent(void)
+{
+    const char *m;
+    while ((m = fake_sent()))
+        if (!strncmp(m, "set", 3)) return false;
+    return true;
+}
+
+/* Knob feel > Try it: turns like a dial, sends nothing, shows what would go out and when */
+static void test_playground(void)
+{
+    uint16_t d[FEEL_N];
+    feel_defaults(d);
+    feel_set_all(d);
+    connect(LIVING);
+    tick(1000);
+    fake_clear_sent();
+    fake_view = UI_VIEW_OTHER;
+    fake_play = true;
+    fake_play_mode = (ui_play_mode_t){ .gen = 1, .steps = 100, .cover = false };
+    app_knob(1, 1000);
+    CHECK(fake_play_shown.value == 51 && fake_play_shown.step == 1 && fake_play_shown.waiting);
+    for (int i = 0; i < 9; i++) { fake_now += 200; app_knob(1, 200); }
+    CHECK(fake_play_shown.value == 60 && fake_play_shown.clicks == 10 && fake_play_shown.sent == -1);
+    tick(KNOB_SETTLE_MS - 50);
+    CHECK(fake_play_shown.waiting);
+    tick(100);
+    CHECK(!fake_play_shown.waiting && fake_play_shown.sent == 60 && fake_play_shown.clicks == 10);
+    CHECK(fake_play_shown.turn_ms == 1800 && fake_play_shown.wait_ms >= KNOB_SETTLE_MS);
+    CHECK(no_set_sent());                    /* nothing to Home Assistant */
+
+    /* fast: bigger steps; to the end, then the end-stop */
+    for (int i = 0; i < 40; i++) { fake_now += 15; app_knob(1, 15); }
+    CHECK(fake_play_shown.value == 100 && fake_play_shown.step >= 1 && fake_play_shown.rate > 40);
+    fake_haptic = -1;
+    fake_now += 15;
+    app_knob(1, 15);
+    CHECK(fake_haptic == PLAT_LIMIT || fake_haptic == PLAT_LIMIT_AGAIN);
+    CHECK(fake_play_shown.value == 100);
+
+    /* a curtain waits longer; a new kind starts from the middle */
+    fake_play_mode = (ui_play_mode_t){ .gen = 2, .steps = 100, .cover = true };
+    app_knob(-1, 1000);
+    CHECK(fake_play_shown.value == 49 && fake_play_shown.sent == -1);
+    tick(KNOB_SETTLE_MS + 10);
+    CHECK(fake_play_shown.waiting);
+    tick(COVER_SETTLE_MS - KNOB_SETTLE_MS);
+    CHECK(!fake_play_shown.waiting && fake_play_shown.sent == 49);
+
+    /* closed while waiting: nothing shown after */
+    app_knob(1, 1000);
+    int shows = fake_play_shows;
+    fake_play = false;
+    tick(COVER_SETTLE_MS + 10);
+    CHECK(fake_play_shows == shows);
+    CHECK(no_set_sent());
+}
+
 static void test_lights_pacing(void)
 {
     connect(LIVING);
@@ -1157,6 +1271,8 @@ int main(void)
         { "big menu", test_big_menu },
         { "home for the radar", test_home },
         { "acceleration", test_accel },
+        { "knob feel", test_feel },
+        { "playground", test_playground },
         { "lights pacing", test_lights_pacing },
         { "dial settles", test_dial_settles },
         { "curtains settle", test_curtains_settle },

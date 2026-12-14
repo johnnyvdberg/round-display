@@ -70,6 +70,8 @@ static bool s_stress;
 static bool s_dbg_fps;                   /* Debug > FPS counter */
 static lv_obj_t *s_set_scr;              /* settings screen, if open */
 static lv_obj_t *s_disp_scr;             /* display screen, if open */
+static lv_obj_t *s_feel_scr;             /* Knob feel: one value, if open */
+static lv_obj_t *s_play_scr;             /* Knob feel > Try it, if open */
 
 /* --------------------------------------------------------------- helpers ---- */
 static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, int y)
@@ -2496,6 +2498,8 @@ static void set_back(void) { set_close(); }
 static void set_net(void) { set_close(); ui_open_network(false); }
 static void set_usb(void) { set_close(); ui_open_usb_drive(); }
 static void set_disp(void) { set_close(); ui_open_display(); }
+static void feel_list_open(int sel);
+static void set_feel(void) { feel_list_open(0); }
 static void set_update(void)
 {
     if (s_cb && s_cb->on_update) s_cb->on_update();     /* restarts: the screen stays till then */
@@ -2519,10 +2523,12 @@ static const char *set_wake_text(void)
 static void debug_open_now(void);
 static void set_debug(void) { debug_open_now(); }   /* the LVGL task: at once */
 
-#define SET_DEBUG_ROW 7
+#define SET_FEEL_ROW  2
+#define SET_DEBUG_ROW 8
 static const list_item_t SET_ITEMS[] = {
     { "Wi-Fi & setup", NULL, set_net, false },
     { "Display",       NULL, set_disp, false },
+    { "Knob feel",     NULL, set_feel, false },      /* SET_FEEL_ROW */
     { "USB drive",     NULL, set_usb, false },
     { NULL, set_haptics_text, set_haptics, false },
     { NULL, set_rooms_text, set_rooms, false },
@@ -2596,6 +2602,268 @@ const char *ui_list_lit(void)
 {
     if (!s_list || s_list_sel < 0) return NULL;
     return lv_label_get_text(lv_obj_get_child(list_button(s_list_sel), 0));
+}
+
+/* -------------------------------------------------------------- knob feel ----
+ * feel.h's tunables, a pill each ("Send after 300 ms"); a tap opens it to turn. Values are in
+ * use as they change; leaving saves them (feel_save). Try it: the playground, a dial that
+ * sends nothing, to feel them. */
+#define FEEL_TRY_ROW FEEL_N
+
+static int s_feel_id;                       /* the value on the Knob feel screen */
+static int s_play_back = -1;                /* where Try it returns: the value's screen, or -1 the list */
+
+static void feel_text(char *buf, size_t n, int id, int v, bool name)
+{
+    const feel_param_t *p = &feel_params[id];
+    if (p->can_off && !v) lv_snprintf(buf, n, "%s%soff", name ? p->name : "", name ? " " : "");
+    else lv_snprintf(buf, n, "%s%s%d%s%s", name ? p->name : "", name ? " " : "", v,
+                     strcmp(p->unit, "/s") ? " " : "", p->unit);
+}
+
+static void feel_save(void) { if (s_cb && s_cb->feel_save) s_cb->feel_save(); }
+
+/* the list's screen, once a screen opened from it is loaded: gone after this event */
+static void list_drop(lv_obj_t *old)
+{
+    if (!old) return;
+    s_list = NULL;
+    s_list_items = NULL;
+    s_list_n = 0;
+    s_list_sel = -1;
+    s_set_scr = NULL;
+    lv_obj_delete_async(old);
+}
+static void feel_open(int id);
+static void play_open(int back);
+
+#define FEEL_ROW(i)                                                                     \
+    static const char *feel_label_##i(void)                                             \
+    {                                                                                   \
+        static char b[40];                                                              \
+        feel_text(b, sizeof b, i, feel_get(i), true);                                   \
+        return b;                                                                       \
+    }                                                                                   \
+    static void feel_pick_##i(void) { feel_open(i); }
+FEEL_ROW(0) FEEL_ROW(1) FEEL_ROW(2) FEEL_ROW(3) FEEL_ROW(4) FEEL_ROW(5)
+_Static_assert(FEEL_N == 6, "a FEEL_ROW per value");
+
+static void feel_try(void) { play_open(-1); }
+static void feel_reset(void)
+{
+    uint16_t d[FEEL_N];
+    feel_defaults(d);
+    feel_set_all(d);
+    ui_set_status("knob feel: the defaults");
+}
+static void feel_back(void)
+{
+    feel_save();
+    list_open("settings", "SETTINGS", SET_ITEMS, sizeof SET_ITEMS / sizeof SET_ITEMS[0], SET_FEEL_ROW);
+}
+
+static const list_item_t FEEL_ITEMS[] = {
+    { NULL, feel_label_0, feel_pick_0, false },
+    { NULL, feel_label_1, feel_pick_1, false },
+    { NULL, feel_label_2, feel_pick_2, false },
+    { NULL, feel_label_3, feel_pick_3, false },
+    { NULL, feel_label_4, feel_pick_4, false },
+    { NULL, feel_label_5, feel_pick_5, false },
+    { "Try it",   NULL, feel_try, false },        /* FEEL_TRY_ROW */
+    { "Defaults", NULL, feel_reset, false },
+    { "Back",     NULL, feel_back, true },
+};
+
+static void feel_list_open(int sel)
+{
+    list_open("feel", "KNOB FEEL", FEEL_ITEMS, sizeof FEEL_ITEMS / sizeof FEEL_ITEMS[0], sel);
+}
+
+/* the knob, the Knob feel list, a mode: open that, closing what is open (deleted after the event) */
+static void feel_leave(lv_obj_t **scr, int sel)
+{
+    lv_obj_t *old = *scr;
+    *scr = NULL;
+    feel_list_open(sel);                     /* loads its screen */
+    if (old) lv_obj_delete_async(old);
+}
+
+/* one value: big, with what it does and its default; the knob changes it, in use at once */
+static lv_obj_t *s_feel_num, *s_feel_unit, *s_feel_title, *s_feel_help, *s_feel_def;
+
+static void feel_update(void)
+{
+    const feel_param_t *p = &feel_params[s_feel_id];
+    int v = feel_get(s_feel_id);
+    char b[40];
+    set_caps(s_feel_title, p->name);
+    if (p->can_off && !v) { set_text(s_feel_num, "Off"); set_text(s_feel_unit, ""); }
+    else {
+        lv_snprintf(b, sizeof b, "%d", v);
+        set_text(s_feel_num, b);
+        set_text(s_feel_unit, p->unit);
+    }
+    set_text(s_feel_help, p->help);
+    if (v == p->def) set_text(s_feel_def, "the default");
+    else {
+        feel_text(b, sizeof b, s_feel_id, p->def, false);
+        char d[48];
+        lv_snprintf(d, sizeof d, "default %s", b);
+        set_text(s_feel_def, d);
+    }
+}
+
+static void feel_done_cb(lv_event_t *e) { feel_save(); feel_leave(&s_feel_scr, s_feel_id); }
+static void feel_try_cb(lv_event_t *e)
+{
+    int id = s_feel_id;
+    lv_obj_t *old = s_feel_scr;
+    s_feel_scr = NULL;
+    play_open(id);
+    if (old) lv_obj_delete_async(old);
+}
+
+static void feel_open(int id)
+{
+    lv_obj_t *old = s_set_scr;               /* the list, if it came from there */
+    s_feel_id = id;
+    s_feel_scr = screen_new();
+    s_feel_title = caps_label(s_feel_scr, -116, 220);
+    number_row(s_feel_scr, -44, &s_feel_num, &s_feel_unit);
+    s_feel_help = label(s_feel_scr, &jost_14, COLOR_MUTED, 18);
+    lv_obj_set_width(s_feel_help, 250);
+    lv_label_set_long_mode(s_feel_help, LV_LABEL_LONG_MODE_DOTS);
+    s_feel_def = label(s_feel_scr, &jost_14, COLOR_FAINT, 38);
+    lv_obj_t *t = pill(s_feel_scr, "Try it", 104, COLOR_BUTTON, feel_try_cb);
+    lv_obj_align(t, LV_ALIGN_CENTER, -56, 84);
+    lv_obj_t *done = pill(s_feel_scr, "Done", 104, COLOR_BUTTON, feel_done_cb);
+    lv_obj_set_style_border_color(done, COLOR_OFF, 0);
+    lv_obj_set_style_border_width(done, 1, 0);
+    lv_obj_align(done, LV_ALIGN_CENTER, 56, 84);
+    feel_update();
+    lv_screen_load(s_feel_scr);
+    list_drop(old);
+}
+
+static ui_knob_t feel_knob(int delta)
+{
+    int v = feel_get(s_feel_id), next = feel_step(s_feel_id, v, delta);
+    if (next == v) return UI_KNOB_LIMIT;
+    feel_set(s_feel_id, next);
+    feel_update();
+    return UI_KNOB_MOVED;
+}
+
+/* ---------------------------------------------------------------- try it ----
+ * The app turns it (app.c, play_turn): a value like a real dial's, its step and speed while
+ * turning, and what would go out once the knob rests, after how many detents. A tick under
+ * the bar marks the value that went out. The pill changes what it imitates. */
+static const struct { const char *name, *unit; int steps; bool cover; } PLAY_KINDS[] = {
+    { "Light", "%", 100, false }, { "Curtain", "%", 100, true }, { "Fine", "", 1000, false },
+};
+#define PLAY_KINDS_N ((int)(sizeof PLAY_KINDS / sizeof PLAY_KINDS[0]))
+#define PLAY_BAR_W 220
+static lv_obj_t *s_play_num, *s_play_unit, *s_play_bar, *s_play_mark, *s_play_speed, *s_play_sent,
+                *s_play_how, *s_play_kind;
+static int s_play_kind_i, s_play_gen_ui;
+
+bool ui_play_active(ui_play_mode_t *m)
+{
+    if (!s_play_scr || lv_screen_active() != s_play_scr) return false;
+    m->gen = s_play_gen_ui;
+    m->steps = PLAY_KINDS[s_play_kind_i].steps;
+    m->cover = PLAY_KINDS[s_play_kind_i].cover;
+    return true;
+}
+
+void ui_play_show(const ui_play_t *p)
+{
+    if (!s_play_scr) return;
+    int steps = PLAY_KINDS[s_play_kind_i].steps;
+    char b[64];
+    lv_snprintf(b, sizeof b, "%d", p->value);
+    set_text(s_play_num, b);
+    lv_bar_set_range(s_play_bar, 0, steps);
+    lv_bar_set_value(s_play_bar, p->value, LV_ANIM_OFF);
+    lv_obj_set_hidden(s_play_mark, p->sent < 0);
+    if (p->sent >= 0)
+        lv_obj_align(s_play_mark, LV_ALIGN_CENTER, (p->sent * PLAY_BAR_W) / steps - PLAY_BAR_W / 2, -6);
+    if (p->waiting) {
+        if (p->step > 1 || p->rate) lv_snprintf(b, sizeof b, "\xC3\x97%d  \xC2\xB7  %d clicks/s", p->step, p->rate);
+        else lv_snprintf(b, sizeof b, "\xC3\x97%d  \xC2\xB7  slow", p->step);
+        set_text(s_play_speed, b);
+        set_text(s_play_sent, "waiting for the knob to rest");
+        set_color(s_play_sent, COLOR_MUTED);
+        lv_snprintf(b, sizeof b, "%d click%s so far", p->clicks, p->clicks == 1 ? "" : "s");
+        set_text(s_play_how, b);
+    } else if (p->sent >= 0) {
+        set_text(s_play_speed, "");
+        lv_snprintf(b, sizeof b, "sent %d%s", p->sent, PLAY_KINDS[s_play_kind_i].unit);
+        set_text(s_play_sent, b);
+        set_color(s_play_sent, COLOR_ACCENT);
+        lv_snprintf(b, sizeof b, "%d click%s in %d.%d s, sent %d ms later", p->clicks, p->clicks == 1 ? "" : "s",
+                     p->turn_ms / 1000, p->turn_ms % 1000 / 100, p->wait_ms);
+        set_text(s_play_how, b);
+    }
+}
+
+static void play_reset(void)                 /* a new kind, or just opened: the middle, nothing sent */
+{
+    s_play_gen_ui++;
+    set_text(lv_obj_get_child(s_play_kind, 0), PLAY_KINDS[s_play_kind_i].name);
+    set_text(s_play_unit, PLAY_KINDS[s_play_kind_i].unit);
+    ui_play_t p = { .value = PLAY_KINDS[s_play_kind_i].steps / 2, .sent = -1 };
+    ui_play_show(&p);
+    set_text(s_play_speed, "");
+    set_text(s_play_sent, "turn the knob");
+    set_color(s_play_sent, COLOR_MUTED);
+    set_text(s_play_how, PLAY_KINDS[s_play_kind_i].cover ? "like a curtain: it waits longer" : "");
+}
+
+static void play_kind_cb(lv_event_t *e)
+{
+    s_play_kind_i = (s_play_kind_i + 1) % PLAY_KINDS_N;
+    play_reset();
+}
+
+static void play_done_cb(lv_event_t *e)
+{
+    if (s_play_back < 0) { feel_leave(&s_play_scr, FEEL_TRY_ROW); return; }
+    lv_obj_t *old = s_play_scr;
+    s_play_scr = NULL;
+    feel_open(s_play_back);
+    if (old) lv_obj_delete_async(old);
+}
+
+static void play_open(int back)
+{
+    lv_obj_t *old = s_set_scr;               /* the list, if Try it came from there */
+    s_play_back = back;
+    s_play_scr = screen_new();
+    lv_obj_t *title = caps_label(s_play_scr, -128, 200);
+    lv_label_set_text(title, "TRY IT");
+    number_row(s_play_scr, -62, &s_play_num, &s_play_unit);
+    s_play_bar = lv_bar_create(s_play_scr);
+    lv_obj_set_size(s_play_bar, PLAY_BAR_W, 6);
+    lv_obj_set_style_bg_color(s_play_bar, COLOR_OFF, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_play_bar, COLOR_ACCENT, LV_PART_INDICATOR);
+    lv_obj_align(s_play_bar, LV_ALIGN_CENTER, 0, -6);
+    s_play_mark = container(s_play_scr);     /* the value that went out */
+    lv_obj_set_size(s_play_mark, 3, 16);
+    lv_obj_set_style_bg_opa(s_play_mark, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_play_mark, COLOR_TEXT, 0);
+    s_play_speed = label(s_play_scr, &jost_14, COLOR_MUTED, 24);
+    s_play_sent = label(s_play_scr, &jost_16, COLOR_MUTED, 44);
+    s_play_how = label(s_play_scr, &jost_14, COLOR_FAINT, 64);
+    s_play_kind = pill(s_play_scr, "", 104, COLOR_BUTTON, play_kind_cb);
+    lv_obj_align(s_play_kind, LV_ALIGN_CENTER, -56, 104);
+    lv_obj_t *done = pill(s_play_scr, "Done", 104, COLOR_BUTTON, play_done_cb);
+    lv_obj_set_style_border_color(done, COLOR_OFF, 0);
+    lv_obj_set_style_border_width(done, 1, 0);
+    lv_obj_align(done, LV_ALIGN_CENTER, 56, 104);
+    play_reset();
+    lv_screen_load(s_play_scr);
+    list_drop(old);
 }
 
 /* ---------------------------------------------------------------- display ----
@@ -2698,6 +2966,7 @@ void ui_open_display(void)
 ui_knob_t ui_knob(int delta)
 {
     if (s_set_scr && lv_screen_active() == s_set_scr) return list_knob(delta);
+    if (s_feel_scr && lv_screen_active() == s_feel_scr) return feel_knob(delta);
     if (!s_disp_scr || lv_screen_active() != s_disp_scr || !s_cb) return UI_KNOB_NONE;
     int step = delta > 0 ? 1 : -1;
     if (s_disp_sel == 2) {
@@ -2980,6 +3249,8 @@ const char *ui_screen_name(void)
     if (s_usb_scr) return "usb";
     if (s_net_scr) return "wifi";
     if (s_disp_scr) return "display";
+    if (s_feel_scr) return "feel value";
+    if (s_play_scr) return "try it";
     if (s_set_scr) return s_list_name;
     static const char *const names[] = { "home", "dial", "covers", "energy", "car", "menu", "other" };
     return names[ui_view()];
@@ -2987,7 +3258,9 @@ const char *ui_screen_name(void)
 
 void ui_close_screens(void)
 {
-    if (s_set_scr) set_close();
+    if (s_set_scr) { if (s_list_items == FEEL_ITEMS) feel_save(); set_close(); }
+    if (s_feel_scr) { feel_save(); screen_close(&s_feel_scr); }
+    if (s_play_scr) { feel_save(); screen_close(&s_play_scr); }
     if (s_disp_scr) disp_close();
     if (s_net_scr) { netcfg_stop(); net_close(); }
 }

@@ -7,24 +7,18 @@
 #include "app.h"
 #include "ui.h"
 #include "targets.h"
+#include "feel.h"                       /* KNOB_SETTLE_MS, ACCEL_*: the defaults */
 
 #define SEND_EVERY_MS      150   /* at most ~7 messages a second to Home Assistant */
 #define LIGHT_GAP_MS       100   /* per light in one "set": a Hue bridge takes ~10 light
                                     commands a second, so 3 lights dimmed together: 300 ms */
-#define KNOB_SETTLE_MS     300   /* a turn's value goes out once the knob rests this long:
-                                    one "set" per turn, not one per detent on the way */
-#define COVER_SETTLE_MS    400   /* curtains wait a bit longer, so a motor isn't started and
-                                    reversed while the hand is still deciding */
-#define ACCEL_SLOW         8.0f  /* detents a second: up to this, one step per detent */
-#define ACCEL_FAST        40.0f  /* ... and from this, the most: ACCEL_SPAN_DETENTS cross the range */
-#define ACCEL_SPAN_DETENTS   24  /* about one turn of the knob; tune on the device */
 #define ACCEL_WINDOW          4  /* the speed: the average of the last this many gaps */
-#define ACCEL_RESET_MS      250  /* a pause this long starts slow again */
 #define ADOPT_AFTER_MS    2000   /* a state from HA replaces the knob's value once it rests */
 #define DEMO_MS_PER_STEP    60   /* demo devices: "actual" follows at ~17 steps/s */
 #define REPEAT_AFTER_MS    700   /* the last "set" of a quick run of them goes out once more */
 
 bool app_settled(int dom, uint32_t now, uint32_t last_turn_ms);   /* the knob rested: dom's value may go out */
+float app_accel_rate(void);              /* detents a second at the last app_accel(), 0 = slow */
 
 #define MIN2(a, b) ((a) < (b) ? (a) : (b))
 #define MAX2(a, b) ((a) > (b) ? (a) : (b))

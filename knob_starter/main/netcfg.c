@@ -259,6 +259,22 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddStringToObject(j, "ssid", ssid);
     cJSON_AddBoolToObject(j, "setup", via_ap(req));
     cJSON_AddStringToObject(j, "build", __DATE__ " " __TIME__);
+    cJSON *fa = cJSON_AddArrayToObject(j, "feel");     /* Knob feel: the page builds its fields from this */
+    for (int i = 0; i < FEEL_N; i++) {
+        const feel_param_t *p = &feel_params[i];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "key", p->key);
+        cJSON_AddStringToObject(o, "name", p->name);
+        cJSON_AddStringToObject(o, "unit", p->unit);
+        cJSON_AddStringToObject(o, "help", p->help);
+        cJSON_AddNumberToObject(o, "min", p->min);
+        cJSON_AddNumberToObject(o, "max", p->max);
+        cJSON_AddNumberToObject(o, "step", p->step);
+        cJSON_AddNumberToObject(o, "def", p->def);
+        cJSON_AddBoolToObject(o, "can_off", p->can_off);
+        cJSON_AddNumberToObject(o, "value", s.feel[i]);
+        cJSON_AddItemToArray(fa, o);
+    }
     return send_json(req, j);
 }
 
@@ -354,6 +370,11 @@ static esp_err_t settings_post(httpd_req_t *req)
     if (cJSON_IsBool(h)) s.haptics = cJSON_IsTrue(h);
     if (cJSON_IsNumber(sl)) s.sleep_s = (uint16_t)MAX(0, MIN(3600, sl->valueint));
     if (cJSON_IsNumber(dh)) s.deep_h = (uint8_t)MAX(0, MIN(72, dh->valueint));
+    cJSON *fe = cJSON_GetObjectItem(j, "feel");          /* { "settle": 300, ... }: clamped */
+    for (int i = 0; cJSON_IsObject(fe) && i < FEEL_N; i++) {
+        cJSON *v = cJSON_GetObjectItem(fe, feel_params[i].key);
+        if (cJSON_IsNumber(v)) s.feel[i] = (uint16_t)feel_clamp(i, (int)MAX(0, MIN(65535, v->valuedouble)));
+    }
     cJSON *hs = cJSON_GetObjectItem(j, "home_set"), *la = cJSON_GetObjectItem(j, "home_lat"), *lo = cJSON_GetObjectItem(j, "home_lon");
     if (cJSON_IsBool(hs)) {
         bool set = cJSON_IsTrue(hs) && cJSON_IsNumber(la) && cJSON_IsNumber(lo) && fabs(la->valuedouble) <= 90 &&
