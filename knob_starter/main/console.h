@@ -12,6 +12,7 @@
 typedef struct {
     void (*wake)(void);    /* screen on, as a knob turn does (app task's wake path) */
     void (*sleep)(void);   /* screen off now */
+    unsigned (*app_stack_left)(void);   /* bytes of the app task's stack never used */
 } console_hooks_t;
 
 esp_err_t console_start(const console_hooks_t *hooks);

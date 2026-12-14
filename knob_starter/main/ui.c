@@ -1376,6 +1376,9 @@ LV_IMAGE_DECLARE(car);
 #define CAR_BELL_Y    84                  /* below the middle */
 
 #define CAR_CHIPS     3                   /* the row under the charge */
+#define CHIPS_GAP    14                   /* between chips (s_car_chips' pad_column) */
+#define CHIP_GAP     4                    /* icon to text (s_chip's pad_column) */
+#define CHIPS_MAX_W  260                  /* what fits across the screen at the row's height */
 
 static lv_obj_t *s_car_ring, *s_car_box, *s_chg_box;
 static lv_obj_t *s_car_bolt, *s_car_state, *s_car_num, *s_car_unit, *s_car_line, *s_car_power;
@@ -1572,14 +1575,14 @@ static void car_create(lv_obj_t *parent)
     lv_obj_set_size(s_car_chips, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(s_car_chips, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s_car_chips, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_car_chips, 14, 0);
+    lv_obj_set_style_pad_column(s_car_chips, CHIPS_GAP, 0);
     lv_obj_align(s_car_chips, LV_ALIGN_CENTER, 0, 26);
     for (int i = 0; i < CAR_CHIPS; i++) {
         s_chip[i] = container(s_car_chips);
         lv_obj_set_size(s_chip[i], LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(s_chip[i], LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(s_chip[i], LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(s_chip[i], 4, 0);
+        lv_obj_set_style_pad_column(s_chip[i], CHIP_GAP, 0);
         s_chip_icon[i] = label(s_chip[i], &icons_16, COLOR_MUTED, 0);
         s_chip_text[i] = label(s_chip[i], &jost_14, COLOR_MUTED, 0);
     }
@@ -1668,6 +1671,19 @@ static void tenths_text(int v, char *buf, size_t n)
 /* the car page's row: what needs a look first (coral), then the lock, the inside, sentry */
 typedef struct { const char *icon; char text[20]; bool icon_acc, coral; } car_chip_t;
 
+static int32_t text_width(const char *txt, const lv_font_t *font)
+{
+    lv_point_t p;
+    lv_text_get_size(&p, txt, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return p.x;
+}
+
+/* how wide a chip's icon and word are on screen, as the flex row lays them out */
+static int32_t chip_width(const car_chip_t *c)
+{
+    return text_width(c->icon, &icons_16) + CHIP_GAP + text_width(c->text, &jost_14);
+}
+
 static void car_chips(const ui_car_t *k)
 {
     car_chip_t c[8];
@@ -1697,11 +1713,15 @@ static void car_chips(const ui_car_t *k)
         set_color(s_chip_icon[i], c[i].coral ? COLOR_LIMIT : c[i].icon_acc ? COLOR_ACCENT : COLOR_MUTED);
         set_color(s_chip_text[i], c[i].coral ? COLOR_LIMIT : COLOR_MUTED);
     }
-    /* three long words do not fit the round screen: drop from the end until they do */
-    lv_obj_update_layout(s_car_chips);
-    while (n > 1 && lv_obj_get_width(s_car_chips) > 260) {
-        lv_obj_set_hidden(s_chip[--n], true);
-        lv_obj_update_layout(s_car_chips);
+    /* three long words do not fit the round screen: drop from the end until they do. Measured
+     * from the text, not by laying the screen out: this runs in the app task, whose stack is
+     * small, and a layout pass walks the whole screen. */
+    int w = 0;
+    for (int i = 0; i < n; i++) w += (i ? CHIPS_GAP : 0) + chip_width(&c[i]);
+    while (n > 1 && w > CHIPS_MAX_W) {
+        n--;
+        w -= CHIPS_GAP + chip_width(&c[n]);
+        lv_obj_set_hidden(s_chip[n], true);
     }
 }
 

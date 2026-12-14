@@ -83,6 +83,7 @@ static const char *cmd_mem(int argc, char **argv)
     print_heap("dma", MALLOC_CAP_DMA);
     print_heap("psram", MALLOC_CAP_SPIRAM);
     printf("lvgl stack left %u\n", display_stack_left());
+    if (s_hooks && s_hooks->app_stack_left) printf("app stack left %u\n", s_hooks->app_stack_left());
     return NULL;
 }
 

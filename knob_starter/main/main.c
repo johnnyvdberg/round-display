@@ -45,6 +45,33 @@
 #include "lvgl.h"
 
 static const char *TAG = "app";
+
+/* The app task's stack: the app's own work, and LVGL's for every screen it changes (labels,
+ * layouts). Its free stack goes in the log whenever it reaches a new low under APP_STACK_WARN,
+ * so a stack that ran out shows in the log before the crash. */
+#define APP_STACK_BYTES 6144
+#define APP_STACK_WARN  1536
+#define APP_STACK_EVERY_US 5000000
+static TaskHandle_t s_app_task;
+
+static unsigned app_stack_left(void)
+{
+    return s_app_task ? (unsigned)uxTaskGetStackHighWaterMark(s_app_task) : 0;
+}
+
+static void app_stack_check(void)
+{
+    static int64_t last_us;
+    static unsigned low = APP_STACK_WARN;
+    int64_t now = esp_timer_get_time();
+    if (now - last_us < APP_STACK_EVERY_US) return;    /* the check walks the free stack */
+    last_us = now;
+    unsigned left = app_stack_left();
+    if (left >= low) return;
+    low = left;
+    ESP_LOGW(TAG, "app stack: %u of %u bytes never used", left, APP_STACK_BYTES);
+}
+
 static bool s_radar;                       /* booted into the radar: no link, no ui.c screens */
 static ota_boot_t s_ota;                   /* booted into update mode: no link, only its screen */
 #define S_MODE_OTHER (s_radar || s_ota)    /* not the knob's normal mode */
@@ -249,9 +276,10 @@ static void update_fps(void)
         display_unlock();
     }
     /* internal RAM headroom, for sizing BOARD_LCD_BUF_LINES */
-    ESP_LOGI(TAG, "%s  int free/min %u/%u  lvgl stack left %u", txt,
+    ESP_LOGI(TAG, "%s  int free/min %u/%u  lvgl stack left %u  app stack left %u", txt,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), display_stack_left());
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), display_stack_left(),
+             app_stack_left());
 }
 #endif
 
@@ -355,6 +383,7 @@ static void app_task(void *arg)
         apply_settings();
         ota_health_service();                  /* a new version that keeps running is kept */
         if (!S_MODE_OTHER) app_tick();         /* Home Assistant traffic, also while asleep */
+        app_stack_check();
 
         if (display_is_asleep()) {
             /* Long idle: deep sleep (setting deep_h), not on USB, nothing being sent. */
@@ -427,7 +456,8 @@ void app_main(void)
     power_init();                              /* PM locks first: drivers below may take them */
 #if BOARD_CONSOLE
     /* First, while there is RAM: before the display, Bluetooth and the welcome screen's Wi-Fi. */
-    static const console_hooks_t hooks = { .wake = console_wake, .sleep = console_sleep };
+    static const console_hooks_t hooks = { .wake = console_wake, .sleep = console_sleep,
+                                            .app_stack_left = app_stack_left };
     esp_err_t ce = console_start(&hooks);
     if (ce != ESP_OK) ESP_LOGW(TAG, "serial console did not start: %s", esp_err_to_name(ce));
 #endif
@@ -489,7 +519,7 @@ void app_main(void)
         display_unlock();
     }
     display_show(brightness_duty(set.brightness));   /* no power-up noise flash */
-    xTaskCreate(app_task, "app", 6144, NULL, 4, NULL);
+    xTaskCreate(app_task, "app", APP_STACK_BYTES, NULL, 4, &s_app_task);
     /* optional (learning is off without a card), and slow without one: after the first screen */
     xTaskCreate(sd_task, "sd", 4096, NULL, 2, NULL);
 }
