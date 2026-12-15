@@ -27,7 +27,7 @@ page can't read the feed directly) or airplanes.live (with an API key).
   climbing ↑ or descending ↓, and ground speed: `KLM1234` / `035↓ 168`) goes where it covers
   nothing else; the rest go without.
 - **Tap an aircraft:** a card on the other half of the screen (callsign and registration, the type
-  spelt out, operator; feet, knots, NM away) and its path. The feed sends only the type's ICAO
+  spelt out, operator; feet and knots) and its path. The feed sends only the type's ICAO
   designator (`B738`); the card names it ("Boeing 737-800") from a table of ~370 types in
   `radar_types.c`, and shows the designator only for one it doesn't know. The operator, which
   that feed doesn't send either, comes from the callsign: three letters and a flight number

@@ -85,7 +85,7 @@ static rm_t *s_m;
 static lv_obj_t *s_scr, *s_pic, *s_load, *s_row_dot[RADAR_ROWS], *s_row_txt[RADAR_ROWS];
 static lv_obj_t *s_bg, *s_fg, *s_range, *s_status, *s_flash, *s_flash_n;
 static lv_obj_t *s_card, *s_card_id, *s_card_txt, *s_card_csrow, *s_card_cs, *s_card_reg, *s_card_type, *s_card_op, *s_card_credit, *s_card_img;
-static lv_obj_t *s_card_cols, *s_card_v[3], *s_card_c[3];
+static lv_obj_t *s_card_cols, *s_card_v[2], *s_card_c[2];
 static lv_obj_t *s_det, *s_det_cs, *s_det_type, *s_det_sub, *s_det_c[10], *s_det_v[10];
 static lv_obj_t *s_apc, *s_apc_id, *s_apc_name, *s_apc_rwy, *s_apc_use, *s_apc_go;   /* an airport's card */
 static int s_apt = -1;                /* the airport tapped, rmap_t.apt */
@@ -545,7 +545,7 @@ static void fmt_alt(const rm_ac_t *a, char *buf, size_t n)
     if ((a->d.have & RJ_ALT) && !a->d.ground && a->d.alt < 1000) snprintf(buf, n, "%d", (int)a->d.alt);
 }
 
-static void fmt_from_you(const rm_ac_t *a, char *buf, size_t n, bool bearing)
+static void fmt_from_you(const rm_ac_t *a, char *buf, size_t n)
 {
     float x, y, t;
     double lat, lon;
@@ -553,8 +553,7 @@ static void fmt_from_you(const rm_ac_t *a, char *buf, size_t n, bool bearing)
     geo_ll(&s_m->home, x, y, &lat, &lon);          /* the centre's NM, then home's */
     geo_xy(&s_me, lat, lon, &x, &y);
     float d = hypotf(x, y), b = fmodf(atan2f(x, y) / (float)GEO_RAD + 360, 360);
-    if (bearing) snprintf(buf, n, d < 10 ? "%.1f NM %03.0f\xC2\xB0" : "%.0f NM %03.0f\xC2\xB0", d, b);
-    else snprintf(buf, n, d < 10 ? "%.1f" : "%.0f", d);
+    snprintf(buf, n, d < 10 ? "%.1f NM %03.0f\xC2\xB0" : "%.0f NM %03.0f\xC2\xB0", d, b);
 }
 
 /* the type, spelt out: the feed's description, or the designator's name, or the designator */
@@ -628,14 +627,11 @@ static void card_update(void)
     set_text(s_card_v[0], buf);
     snprintf(buf, sizeof buf, a->d.have & RJ_GS ? "%.0f" : "-", a->d.gs);
     set_text(s_card_v[1], buf);
-    fmt_from_you(a, buf, sizeof buf, false);
-    set_text(s_card_v[2], buf);
     /* on top, mirrored: the numbers at the narrow top, the names on the inside */
     lv_obj_set_flex_flow(s_card, s_card_top ? LV_FLEX_FLOW_COLUMN_REVERSE : LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_top(s_card, s_card_top ? 38 : 10, 0);
     lv_obj_set_style_pad_bottom(s_card, s_card_top ? 8 : 30, 0);
     lv_obj_set_style_pad_top(s_card_cols, s_card_top ? 0 : 4, 0);
-    lv_obj_set_width(s_card_cols, s_card_top ? 250 : 270);   /* narrower at the top of the round screen */
     lv_obj_set_style_pad_bottom(s_card_cols, s_card_top ? 4 : 0, 0);
     set_hidden(s_card, false);
     lv_obj_update_layout(s_card);
@@ -721,7 +717,7 @@ static void det_update(void)
         snprintf(v[6], sizeof v[6], "-");
     }
     snprintf(v[7], sizeof v[7], "%s", d->squawk[0] ? d->squawk : "-");
-    fmt_from_you(a, v[8], sizeof v[8], true);
+    fmt_from_you(a, v[8], sizeof v[8]);
     snprintf(v[9], sizeof v[9], "%.0f s ago", (int32_t)(now_ms() - a->fix_ms) / 1000.0f);
     for (int k = 0; k < 10; k++) {
         lv_label_set_text(s_det_v[k], v[k]);
@@ -1529,15 +1525,15 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     lv_obj_t *cols = s_card_cols = lv_obj_create(s_card);
     plain(cols);
     lv_obj_set_clickable(cols, false);              /* a tap anywhere on the card is the card's */
-    lv_obj_set_size(cols, 270, LV_SIZE_CONTENT);
+    lv_obj_set_size(cols, 210, LV_SIZE_CONTENT);   /* two, near the middle: clear of the round edge */
     lv_obj_set_flex_flow(cols, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(cols, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    static const char *const CAP[3] = { "FEET", "KNOTS", "NM AWAY" };
-    for (int k = 0; k < 3; k++) {
+    static const char *const CAP[2] = { "FEET", "KNOTS" };   /* how far: the details' FROM YOU */
+    for (int k = 0; k < 2; k++) {
         lv_obj_t *c = lv_obj_create(cols);
         plain(c);
         lv_obj_set_clickable(c, false);
-        lv_obj_set_size(c, 86, LV_SIZE_CONTENT);
+        lv_obj_set_size(c, 100, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         s_card_v[k] = text(c, &jost_light_26, C_TEXT);
