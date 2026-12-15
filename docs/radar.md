@@ -26,8 +26,11 @@ page can't read the feed directly) or airplanes.live (with an API key).
   after 60 s. The last five positions trail as dots. A label (callsign, then hundreds of feet,
   climbing ↑ or descending ↓, and ground speed: `KLM1234` / `035↓ 168`) goes where it covers
   nothing else; the rest go without.
-- **Tap an aircraft:** a card on the other half of the screen (callsign, type, operator; feet,
-  knots, NM away) and its path. **Tap the card:** details: altitude, vertical speed, ground
+- **Tap an aircraft:** a card on the other half of the screen (callsign and registration, the type
+  spelt out, operator; feet, knots, NM away) and its path. The feed sends only the type's ICAO
+  designator (`B738`); the card names it ("Boeing 737-800") from a table of ~370 types in
+  `radar_types.c`, and shows the designator only for one it doesn't know. With Wi-Fi, a photo
+  of the aircraft comes beside the names a moment later, with its photographer (see *Photos*). **Tap the card:** details: altitude, vertical speed, ground
   speed, airspeed and Mach, track, heading, the wind there (as reported, or from airspeed and
   heading against ground speed and track), squawk, range and bearing from you, how long ago.
   **Tap:** back. **Tap elsewhere:** the card goes.
@@ -80,13 +83,24 @@ page can't read the feed directly) or airplanes.live (with an API key).
   runway stays in use for 10 minutes after its last one.
 - **Home:** Home Assistant's `zone.home`, which the blueprint sends with each sync (`H <lat>
   <lon>`; older knobs skip the line). The setup page (*Radar*) can set another place instead.
+- **Photos** (`radar_photo.c`): when an aircraft is tapped, and only then, its photo is asked of
+  [planespotters.net](https://www.planespotters.net/)'s API (by ICAO address, else registration;
+  at most one question every 1.5 s, quiet for 5 minutes after a refusal). The thumbnail
+  (a progressive JPEG, 200 x 133) is decoded by stb_image (`radar_stb.c`), halved and kept on the
+  SD card as ready RGB565 (`/radar/4c/4ca7b5.rgb`, ~13 KB each), so a photo seen before is one
+  file read: no network, no decoding. The last 12 also stay in PSRAM (all there is without a
+  card). All of it runs in a task of its own at the lowest priority, on the core LVGL doesn't
+  draw on; the UI only copies the finished picture into the card. Aircraft without a photo are
+  remembered until the radar exits. Its User-Agent carries a contact address, as planespotters
+  asks (`CONTACT` in `radar_photo.c`).
 - **Data:** traffic from [adsb.lol](https://adsb.lol/) (`/v2/point`, every 10 s, backing off to 10 min after a refusal (HTTP 429, honouring Retry-After), out to a little
   past the edge, public, no key), or [airplanes.live](https://airplanes.live/) when that fails
   twice (it now asks for an API key, which the knob doesn't have). The radar joins the saved Wi-Fi network itself (set it up on the setup screen first).
 - **Memory:** in PSRAM: the background picture (360 x 360 RGB565, 253 KB), up to 600 aircraft with
   their paths (~330 KB), the answer (up to 1.5 MB, usually 100-400 KB), the 144 pre-rotated
   symbols, the airport, runway and centre tables, the fetch task's stack and mbedTLS's buffers
-  (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`; nothing else uses TLS). Internal RAM keeps what the
+  (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`; only the feed and the photos use TLS), and the photos' (12 kept, ~160 KB;
+  ~350 KB more while one is decoded). Internal RAM keeps what the
   screen needs fast: LVGL's draw buffers.
 - **Drawing:** the background (water, rings, compass, runways, approaches, paths, history dots)
   is a picture drawn by `radar_gfx.c` on a zoom, a layer change or an answer. Over it, one object

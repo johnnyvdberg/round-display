@@ -18,6 +18,8 @@
 #include "palette.h"
 #include "radar_gfx.h"
 #include "radar_mem.h"
+#include "radar_photo.h"
+#include "radar_types.h"
 
 LV_FONT_DECLARE(jost_12)
 LV_FONT_DECLARE(jost_14)
@@ -81,8 +83,9 @@ static const rmap_t *s_map;
 static rm_t *s_m;
 static lv_obj_t *s_scr, *s_pic, *s_load, *s_row_dot[RADAR_ROWS], *s_row_txt[RADAR_ROWS];
 static lv_obj_t *s_bg, *s_fg, *s_range, *s_status, *s_flash, *s_flash_n;
-static lv_obj_t *s_card, *s_card_cs, *s_card_sub, *s_card_v[3], *s_card_c[3];
-static lv_obj_t *s_det, *s_det_cs, *s_det_sub, *s_det_c[10], *s_det_v[10];
+static lv_obj_t *s_card, *s_card_id, *s_card_txt, *s_card_csrow, *s_card_cs, *s_card_reg, *s_card_type, *s_card_op, *s_card_credit, *s_card_img;
+static lv_obj_t *s_card_cols, *s_card_v[3], *s_card_c[3];
+static lv_obj_t *s_det, *s_det_cs, *s_det_type, *s_det_sub, *s_det_c[10], *s_det_v[10];
 static lv_obj_t *s_apc, *s_apc_id, *s_apc_name, *s_apc_rwy, *s_apc_use, *s_apc_go;   /* an airport's card */
 static int s_apt = -1;                /* the airport tapped, rmap_t.apt */
 static int s_row_state[RADAR_ROWS];
@@ -101,6 +104,10 @@ static int s_zoom, s_wdx, s_wdy;
 static float s_ppn;                   /* px a NM */
 static uint32_t s_sel, s_flash_until, s_card_ms;
 static bool s_card_top;
+static uint16_t *s_photo_px;          /* the selected aircraft's photo (radar_ui_photo), PSRAM */
+static lv_image_dsc_t s_photo_dsc;
+static uint32_t s_photo_hex;          /* whose it is, 0: none */
+static char s_photo_credit[PHOTO_CREDIT];
 static char s_why[48];
 
 static void status_update(void);
@@ -549,39 +556,82 @@ static void fmt_from_you(const rm_ac_t *a, char *buf, size_t n, bool bearing)
     else snprintf(buf, n, d < 10 ? "%.1f" : "%.0f", d);
 }
 
-static void sub_text(const rm_ac_t *a, char *buf, size_t n)
+/* the type, spelt out: the feed's description, or the designator's name, or the designator */
+static const char *type_text(const rm_ac_t *a)
 {
-    const char *parts[3] = { a->d.desc[0] ? a->d.desc : a->d.type, a->d.op, a->d.reg };
-    size_t k = 0;
-    buf[0] = 0;
-    for (int i = 0; i < 3; i++) {
-        if (!parts[i][0] || (i == 2 && !a->d.flight[0])) continue;      /* the reg is the title then */
-        k += snprintf(buf + k, k < n ? n - k : 0, "%s%s", k ? " \xC2\xB7 " : "", parts[i]);
-    }
+    const char *name = rt_name(a->d.type);
+    return name ? name : a->d.desc[0] ? a->d.desc : a->d.type;
 }
 
+/* the registration under the callsign (none when it is the title: no callsign) */
+static const char *reg_text(const rm_ac_t *a) { return a->d.flight[0] ? a->d.reg : ""; }
+
+/* operator and registration */
+static void op_text(const rm_ac_t *a, char *buf, size_t n)
+{
+    const char *reg = reg_text(a);
+    snprintf(buf, n, "%s%s%s", a->d.op, a->d.op[0] && reg[0] ? " \xC2\xB7 " : "", reg);
+}
+
+/* only when it changed: a label set again is laid out and drawn again */
+static void set_text(lv_obj_t *l, const char *t)
+{
+    if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
+}
+
+static void set_hidden(lv_obj_t *o, bool h)
+{
+    if (lv_obj_is_hidden(o) != h) lv_obj_set_hidden(o, h);
+}
+
+/* The card: callsign and registration, type (whole: wrapped, never cut), operator (and with a
+ * photo, the photo beside them and its photographer), then feet, knots and NM away. It goes on the half of the screen the
+ * aircraft isn't on, the names on the inside, where the round screen is widest. */
 static void card_update(void)
 {
     int i = sel_index();
     if (i < 0) {
-        lv_obj_set_hidden(s_card, true);
+        set_hidden(s_card, true);
         return;
     }
     const rm_ac_t *a = &s_m->ac[i];
+    bool photo = s_photo_hex == s_sel;
     char buf[64];
     callsign(a, buf, sizeof buf);
-    lv_label_set_text(s_card_cs, buf);
-    sub_text(a, buf, sizeof buf);
-    lv_label_set_text(s_card_sub, buf);
+    set_text(s_card_cs, buf);
+    set_text(s_card_reg, reg_text(a));
+    set_hidden(s_card_reg, !reg_text(a)[0]);
+    set_text(s_card_type, type_text(a));
+    set_hidden(s_card_type, !lv_label_get_text(s_card_type)[0]);
+    set_text(s_card_op, a->d.op);
+    set_hidden(s_card_op, !a->d.op[0]);
+    set_hidden(s_card_img, !photo);
+    set_text(s_card_credit, photo ? s_photo_credit : "");
+    set_hidden(s_card_credit, !photo || !s_photo_credit[0]);
+    lv_text_align_t al = photo ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_CENTER;
+    if (lv_obj_get_style_text_align(s_card_txt, 0) != al) {
+        lv_obj_set_style_text_align(s_card_txt, al, 0);
+        lv_flex_align_t fa = photo ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_CENTER;
+        lv_obj_set_flex_align(s_card_txt, LV_FLEX_ALIGN_START, fa, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_flex_align(s_card_csrow, fa, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+        lv_obj_set_width(s_card_txt, photo ? 186 : 290);
+    }
     fmt_alt(a, buf, sizeof buf);
-    lv_label_set_text(s_card_v[0], buf);
+    set_text(s_card_v[0], buf);
     snprintf(buf, sizeof buf, a->d.have & RJ_GS ? "%.0f" : "-", a->d.gs);
-    lv_label_set_text(s_card_v[1], buf);
+    set_text(s_card_v[1], buf);
     fmt_from_you(a, buf, sizeof buf, false);
-    lv_label_set_text(s_card_v[2], buf);
+    set_text(s_card_v[2], buf);
+    /* on top, mirrored: the numbers at the narrow top, the names on the inside */
+    lv_obj_set_flex_flow(s_card, s_card_top ? LV_FLEX_FLOW_COLUMN_REVERSE : LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_top(s_card, s_card_top ? 38 : 10, 0);
+    lv_obj_set_style_pad_bottom(s_card, s_card_top ? 8 : 30, 0);
+    lv_obj_set_style_pad_top(s_card_cols, s_card_top ? 0 : 4, 0);
+    lv_obj_set_width(s_card_cols, s_card_top ? 250 : 270);   /* narrower at the top of the round screen */
+    lv_obj_set_style_pad_bottom(s_card_cols, s_card_top ? 4 : 0, 0);
+    set_hidden(s_card, false);
+    lv_obj_update_layout(s_card);
     lv_obj_set_y(s_card, s_card_top ? 0 : S - lv_obj_get_height(s_card));
-    lv_obj_set_style_pad_top(s_card, s_card_top ? 56 : 16, 0);
-    lv_obj_set_hidden(s_card, false);
 }
 
 static void select_ac(uint32_t hex)
@@ -598,9 +648,30 @@ static void select_ac(uint32_t hex)
         s_card_top = s_m->ac[i].ui_y > C;          /* the card on the half the aircraft isn't */
         place(&s_m->ac[i], now_ms());
     }
+    if (s_photo_hex != hex) s_photo_hex = 0;
+    if (s_cb && s_cb->photo) s_cb->photo(i >= 0 ? hex : 0, i >= 0 ? s_m->ac[i].d.reg : "");   /* fetched elsewhere */
     declutter();                                    /* its label first, or the label it had gone */
     bg_draw();                                      /* its path */
     lv_obj_invalidate(s_fg);
+    card_update();
+}
+
+void radar_ui_photo(uint32_t hex, const uint16_t *px, int w, int h, const char *credit)
+{
+    if (!s_card || hex != s_sel) return;            /* another one since: not this one's */
+    if (!s_photo_px) s_photo_px = RADAR_CALLOC(PHOTO_W * PHOTO_H, 2);
+    if (!px || w < 1 || h < 1 || w > PHOTO_W || h > PHOTO_H || !s_photo_px) {
+        s_photo_hex = 0;
+    } else {
+        memcpy(s_photo_px, px, (size_t)w * h * 2);
+        s_photo_dsc = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565_SWAPPED,
+                                                    .w = (uint32_t)w, .h = (uint32_t)h, .stride = (uint32_t)w * 2 },
+                                        .data_size = (uint32_t)(w * h * 2), .data = (const uint8_t *)s_photo_px };
+        snprintf(s_photo_credit, sizeof s_photo_credit, "%s", credit ? credit : "");
+        lv_image_set_src(s_card_img, NULL);         /* the same address, new pixels: read again */
+        lv_image_set_src(s_card_img, &s_photo_dsc);
+        s_photo_hex = hex;
+    }
     card_update();
 }
 
@@ -615,9 +686,10 @@ static void det_update(void)
     const rj_ac_t *d = &a->d;
     char buf[48];
     callsign(a, buf, sizeof buf);
-    lv_label_set_text(s_det_cs, buf);
-    sub_text(a, buf, sizeof buf);
-    lv_label_set_text(s_det_sub, buf);
+    set_text(s_det_cs, buf);
+    set_text(s_det_type, type_text(a));
+    op_text(a, buf, sizeof buf);
+    set_text(s_det_sub, buf);
     char v[10][32];
     fmt_alt(a, v[0], sizeof v[0]);
     if (d->have & RJ_ALT && !d->ground) strncat(v[0], " ft", sizeof v[0] - strlen(v[0]) - 1);
@@ -1400,21 +1472,56 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
 
     s_card = lv_obj_create(s_scr);
     plain(s_card);
-    lv_obj_set_size(s_card, S, 150);
+    lv_obj_set_size(s_card, S, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(s_card, COL(C_CARD), 0);
     lv_obj_set_style_bg_opa(s_card, LV_OPA_COVER, 0);   /* opaque: LVGL draws nothing under it */
     lv_obj_set_clickable(s_card, true);
     lv_obj_set_flex_flow(s_card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(s_card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    s_card_cs = text(s_card, &jost_20, C_TEXT);
-    s_card_sub = text(s_card, &jost_14, C_MUTED);
-    lv_obj_set_width(s_card_sub, 240);
-    lv_label_set_long_mode(s_card_sub, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_t *cols = lv_obj_create(s_card);
+    s_card_id = lv_obj_create(s_card);              /* the photo, if any, beside the names */
+    plain(s_card_id);
+    lv_obj_set_clickable(s_card_id, false);         /* a tap anywhere on the card is the card's */
+    lv_obj_set_size(s_card_id, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_card_id, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_card_id, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_card_id, 10, 0);
+    s_card_img = lv_image_create(s_card_id);
+    lv_obj_set_clickable(s_card_img, false);
+    lv_obj_set_style_radius(s_card_img, 6, 0);
+    lv_obj_set_style_clip_corner(s_card_img, true, 0);
+    lv_obj_set_hidden(s_card_img, true);
+    s_card_txt = lv_obj_create(s_card_id);
+    plain(s_card_txt);
+    lv_obj_set_clickable(s_card_txt, false);
+    lv_obj_set_size(s_card_txt, 290, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_card_txt, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_card_txt, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_text_align(s_card_txt, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_pad_row(s_card_txt, -2, 0);
+    s_card_csrow = lv_obj_create(s_card_txt);       /* the callsign, the registration after it */
+    plain(s_card_csrow);
+    lv_obj_set_clickable(s_card_csrow, false);
+    lv_obj_set_size(s_card_csrow, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_card_csrow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_card_csrow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(s_card_csrow, 8, 0);
+    s_card_cs = text(s_card_csrow, &jost_20, C_TEXT);
+    s_card_reg = text(s_card_csrow, &jost_14, C_MUTED);
+    lv_obj_set_style_pad_bottom(s_card_reg, 2, 0);  /* on the callsign's baseline */
+    s_card_type = text(s_card_txt, &jost_14, C_TEXT);
+    s_card_op = text(s_card_txt, &jost_14, C_MUTED);
+    s_card_credit = text(s_card_txt, &jost_14, C_FAINT); /* the photographer: jost_12 lacks accents */
+    lv_obj_t *const tl[3] = { s_card_type, s_card_op, s_card_credit };
+    for (int k = 0; k < 3; k++) {
+        lv_obj_set_width(tl[k], LV_PCT(100));
+        lv_obj_remove_local_style_prop(tl[k], LV_STYLE_TEXT_ALIGN, 0);   /* the column's: centred, or left by a photo */
+        lv_label_set_long_mode(tl[k], k == 0 ? LV_LABEL_LONG_MODE_WRAP : LV_LABEL_LONG_MODE_DOTS);
+        if (k) lv_obj_set_height(tl[k], 20);       /* one line, cut short with dots */
+    }
+    lv_obj_t *cols = s_card_cols = lv_obj_create(s_card);
     plain(cols);
     lv_obj_set_clickable(cols, false);              /* a tap anywhere on the card is the card's */
     lv_obj_set_size(cols, 270, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_top(cols, 6, 0);
     lv_obj_set_flex_flow(cols, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(cols, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     static const char *const CAP[3] = { "FEET", "KNOTS", "NM AWAY" };
@@ -1439,11 +1546,15 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     lv_obj_set_style_bg_opa(s_det, LV_OPA_COVER, 0);
     lv_obj_set_clickable(s_det, true);
     s_det_cs = text(s_det, &jost_light_26, C_TEXT);
-    lv_obj_align(s_det_cs, LV_ALIGN_TOP_MID, 0, 40);
+    lv_obj_align(s_det_cs, LV_ALIGN_TOP_MID, 0, 26);
+    s_det_type = text(s_det, &jost_14, C_TEXT);
+    lv_obj_set_width(s_det_type, 250);
+    lv_label_set_long_mode(s_det_type, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_align(s_det_type, LV_ALIGN_TOP_MID, 0, 62);
     s_det_sub = text(s_det, &jost_14, C_MUTED);
-    lv_obj_set_width(s_det_sub, 250);
+    lv_obj_set_width(s_det_sub, 280);
     lv_label_set_long_mode(s_det_sub, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_align(s_det_sub, LV_ALIGN_TOP_MID, 0, 74);
+    lv_obj_align(s_det_sub, LV_ALIGN_TOP_MID, 0, 80);
     static const char *const DCAP[10] = { "ALTITUDE", "VERTICAL", "GROUND SPEED", "AIRSPEED", "TRACK", "HEADING",
                                           "WIND THERE", "SQUAWK", "FROM YOU", "SEEN" };
     for (int k = 0; k < 10; k++) {
@@ -1484,6 +1595,10 @@ void radar_ui_close(void)
     RADAR_FREE(s_apt_xy);
     RADAR_FREE(s_apt_px);
     RADAR_FREE(s_order);
+    RADAR_FREE(s_photo_px);
+    s_photo_px = NULL;
+    s_photo_hex = 0;
+    s_card = NULL;
     s_px = NULL;
     s_spr = NULL;
     s_spr_px = NULL;
@@ -1607,6 +1722,10 @@ size_t radar_ui_describe(char *buf, size_t n, int what)
                     (unsigned long)(s_sel & 0xFFFFFF), s_apt >= 0 ? s_map->apt[s_apt].ident : "-", top, s_ring_hover, lay,
                     s_shown, s_prefs.status, s_prefs.fps, s_prefs.zoom, LIMITS[s_prefs.limit]);
             k = put(buf, n, k, "line %s\n", lv_obj_is_hidden(s_status) ? "-" : lv_label_get_text(s_status));
+            if (!lv_obj_is_hidden(s_card))                /* where it is, its photo, its type */
+                k = put(buf, n, k, "card %d %d photo %d type %s\n", (int)lv_obj_get_y(s_card),
+                        (int)(lv_obj_get_y(s_card) + lv_obj_get_height(s_card)), !lv_obj_is_hidden(s_card_img),
+                        lv_label_get_text(s_card_type));
             if (!lv_obj_is_hidden(s_apc) && !lv_obj_is_hidden(s_apc_go)) {
                 lv_area_t a;
                 lv_obj_get_coords(s_apc_go, &a);

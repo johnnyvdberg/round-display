@@ -14,6 +14,7 @@
 #include "radar_mem.h"
 #include "radar_model.h"
 #include "radar_net.h"
+#include "radar_photo.h"
 #include "radar_ui.h"
 #include "settings.h"
 
@@ -88,7 +89,20 @@ static void prefs_cb(const radar_prefs_t *p)
                          (p->zoom ? RADAR_SHOW_ZOOM : 0), p->limit);
 }
 
-static const radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb, .prefs = prefs_cb };
+/* with the display lock held (the UI's): an aircraft was tapped; its photo comes in the photo task */
+static void photo_cb(uint32_t hex, const char *reg) { radar_photo_want(hex, reg); }
+
+/* in the photo task: the copy into the card is all that waits for the display */
+static void photo_ready(uint32_t hex, const uint16_t *px, int w, int h, const char *credit)
+{
+    if (display_lock(-1)) {
+        radar_ui_photo(hex, px, w, h, credit);
+        display_unlock();
+    }
+}
+
+static const radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb, .prefs = prefs_cb,
+                                       .photo = photo_cb };
 
 static void collect(const rj_ac_t *a, void *ctx)
 {
@@ -185,6 +199,7 @@ void radar_start(void)
     }
     bool net = ok && radar_net_start(&s_net_cb);
     if (ok && !net) ESP_LOGW(TAG, "no Wi-Fi: nothing to show");
+    if (net && !radar_photo_start(photo_ready)) ESP_LOGW(TAG, "no aircraft photos: no memory");
     ok = ok && rm_init(&s_m, &s_map, s_clat, s_clon);
     s_batch = ok ? RADAR_CALLOC(BATCH, sizeof *s_batch) : NULL;
     ok = ok && s_batch;

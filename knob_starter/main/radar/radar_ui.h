@@ -27,6 +27,8 @@ typedef struct {
     void (*zoomed)(float range_nm);   /* the zoom changed: the next poll can ask for that much */
     void (*centred)(int centre);      /* a new centre (rmap_t.centre): put the model on it */
     void (*prefs)(const radar_prefs_t *p);   /* a layer or setting changed: keep it */
+    /* the aircraft selected (0: none): its photo, if it has one, to radar_ui_photo (may be NULL) */
+    void (*photo)(uint32_t hex, const char *reg);
 } radar_ui_cb_t;
 
 void radar_ui_prefs(const radar_prefs_t *p);   /* before radar_ui_open: the kept ones */
@@ -42,6 +44,9 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
 void radar_ui_close(void);
 bool radar_ui_knob(int delta);              /* zoom (not while a ring is open): moved */
 void radar_ui_polled(bool ok, const char *why);                  /* after a poll went into the model */
+/* the selected aircraft's photo, w x h RGB565 big-endian (radar_photo.h; copied), or none (px
+ * NULL): for the card if hex is still the one selected */
+void radar_ui_photo(uint32_t hex, const uint16_t *px, int w, int h, const char *credit);
 float radar_ui_range(void);
 /* for the serial console: the state (screen, zoom, centre, what is open, the loading rows), or
  * the aircraft or airport names on the scope with where they are drawn; text into buf */

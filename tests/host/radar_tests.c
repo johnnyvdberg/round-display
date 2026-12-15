@@ -9,6 +9,7 @@
 #include "radar/radar_json.h"
 #include "radar/radar_map.h"
 #include "radar/radar_model.h"
+#include "radar/radar_types.h"
 
 static int s_failed, s_checks;
 #define CHECK(c) do { s_checks++; if (!(c)) { s_failed++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -375,9 +376,20 @@ static void test_gfx(void)
     d.type[0] = 0; strcpy(d.desc, "AIRBUS HELICOPTERS H-145"); CHECK(rm_kind(&d) == GFX_HELI);
 }
 
+/* the card's type names: the table sorted for its search, and found */
+static void test_types(void)
+{
+    CHECK(rt_check() == -1);
+    CHECK(rt_name("B738") && !strcmp(rt_name("B738"), "Boeing 737-800"));
+    CHECK(rt_name("A20N") && !strcmp(rt_name("A20N"), "Airbus A320neo"));
+    CHECK(rt_name("E75L") && !strcmp(rt_name("E75L"), "Embraer 175"));
+    CHECK(rt_name("A19N") && rt_name("V22") && rt_name("ZZZZ") == NULL && rt_name("") == NULL && rt_name(NULL) == NULL);
+}
+
 int main(void)
 {
     test_json();
+    test_types();
     test_model();
     test_geo_inverse();
     test_map_and_runways();

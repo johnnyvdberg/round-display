@@ -265,3 +265,10 @@ void radar_net_pause(bool pause)
         esp_wifi_start();                      /* STA_START: connect */
     }
 }
+
+bool radar_net_online(uint32_t wait_ms)
+{
+    if (!s_ev) return false;
+    EventBits_t b = xEventGroupWaitBits(s_ev, BIT_IP | BIT_RUN, pdFALSE, pdTRUE, pdMS_TO_TICKS(wait_ms));
+    return (b & (BIT_IP | BIT_RUN)) == (BIT_IP | BIT_RUN);
+}

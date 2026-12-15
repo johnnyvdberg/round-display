@@ -2,7 +2,7 @@ idf_component_register(
     SRCS "main.c" "display.c" "touch.c" "haptic.c" "knob.c" "ui.c" "palette.c" "audio.c" "battery.c" "batt_est.c" "batlearn.c" "sdcard.c" "usbdisk.c" "profile.c"
          "app.c" "feel.c" "group.c" "lines.c" "targets.c" "link.c" "netcfg.c" "settings.c" "power.c" "console.c" "flash_safe.c" "ota.c" "ota_ver.c"
          "radar/radar.c" "radar/radar_ui.c" "radar/radar_net.c" "radar/radar_map.c" "radar/radar_model.c"
-         "radar/radar_json.c" "radar/radar_gfx.c"
+         "radar/radar_json.c" "radar/radar_gfx.c" "radar/radar_types.c" "radar/radar_photo.c" "radar/radar_stb.c"
          "fonts/jost_12.c" "fonts/jost_14.c" "fonts/jost_16.c" "fonts/jost_20.c" "fonts/jost_medium_14.c"
          "fonts/jost_light_26.c" "fonts/jost_light_44.c" "fonts/jost_light_84.c" "fonts/jost_light_64.c"
          "fonts/icons_16.c" "fonts/icons_26.c" "fonts/icons_56.c"
@@ -15,6 +15,9 @@ idf_component_register(
     PRIV_INCLUDE_DIRS "usb"
     # BOARD_LVGL_FAST_IRAM (Kconfig): LVGL's drawing hot paths in IRAM
     LDFRAGMENTS "lvgl_fast.lf")
+
+# stb_image (radar_stb.c, the radar's aircraft photos) is kept as published: its warnings aren't ours
+set_source_files_properties("radar/radar_stb.c" PROPERTIES COMPILE_OPTIONS "-w")
 
 # TinyUSB (USB drive mode) reads its configuration from usb/tusb_config.h.
 idf_component_get_property(tusb_lib espressif__tinyusb COMPONENT_LIB)

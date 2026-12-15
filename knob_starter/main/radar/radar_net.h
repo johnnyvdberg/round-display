@@ -29,3 +29,5 @@ typedef struct {
 bool radar_net_start(const radar_net_cb_t *cb);   /* false: no network saved, or no memory */
 void radar_net_area(double lat, double lon, float radius_nm);   /* what to ask for; the first one starts the asking */
 void radar_net_pause(bool pause);                  /* screen off: Wi-Fi off, no polls */
+/* for other fetches (radar_photo.c): Wi-Fi is up and the screen on, waiting up to wait_ms for it */
+bool radar_net_online(uint32_t wait_ms);

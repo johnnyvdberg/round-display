@@ -23,9 +23,13 @@ static uint32_t tick(void) { return (uint32_t)(fake_us / 1000); }
 static long s_px, s_frames, s_full, s_frame_px;
 static int s_x, s_y, s_down;
 
+static uint16_t s_fb[360 * 360];     /* what the panel shows (RGB565, big-endian) */
+
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
     long n = (long)lv_area_get_width(a) * lv_area_get_height(a);
+    for (int y = a->y1; y <= a->y2; y++)
+        memcpy(&s_fb[y * 360 + a->x1], px + (size_t)(y - a->y1) * lv_area_get_width(a) * 2, lv_area_get_width(a) * 2);
     s_px += n;
     s_frame_px += n;
     if (lv_display_flush_is_last(d)) {
@@ -119,7 +123,36 @@ static void centred(int k)
 static void zoomed(float r) {}
 static int s_exits;
 static void exited(void) { s_exits++; }
-static const radar_ui_cb_t CB = { .exit = exited, .zoomed = zoomed, .centred = centred };
+static uint32_t s_photo_asked = 1;
+static char s_photo_reg[12];
+static void photo(uint32_t hex, const char *reg)
+{
+    s_photo_asked = hex;
+    snprintf(s_photo_reg, sizeof s_photo_reg, "%s", reg);
+}
+static const radar_ui_cb_t CB = { .exit = exited, .zoomed = zoomed, .centred = centred, .photo = photo };
+
+/* RADAR_SHOTS=dir make ui: the screen as a picture (PPM, round mask), for looking at */
+static void shot(const char *name)
+{
+    const char *dir = getenv("RADAR_SHOTS");
+    if (!dir) return;
+    lv_obj_invalidate(lv_screen_active());
+    run(50);
+    char path[256];
+    snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n360 360\n255\n");
+    for (int i = 0; i < 360 * 360; i++) {
+        uint16_t v = (uint16_t)(s_fb[i] >> 8 | s_fb[i] << 8);
+        int x = i % 360 - 180, y = i / 360 - 180;
+        bool in = x * x + y * y <= 180 * 180;
+        unsigned char rgb[3] = { in ? (v >> 11) << 3 : 40, in ? ((v >> 5) & 63) << 2 : 40, in ? (v & 31) << 3 : 40 };
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
 
 /* n aircraft around the centre, out to most of the range at zoom, every way */
 static void traffic(int n, int zoom)
@@ -133,6 +166,10 @@ static void traffic(int n, int zoom)
         a.have = RJ_POS | RJ_ALT | RJ_GS | RJ_TRK;
         snprintf(a.flight, sizeof a.flight, "KLM%d", 100 + i % 900);
         snprintf(a.cat, sizeof a.cat, "A3");
+        static const char *const TYPE[3] = { "B738", "E75L", "XQ7" };     /* the last one: no name */
+        snprintf(a.type, sizeof a.type, "%s", TYPE[i % 3]);
+        snprintf(a.reg, sizeof a.reg, "PH-%c%c%c", 'A' + i % 26, 'B' + i % 25, 'C' + i % 24);
+        if (i % 2) snprintf(a.op, sizeof a.op, "KLM Royal Dutch Airlines");
         double r = rmap_zoom_nm(&s_map, zoom) * (0.1 + 0.85 * rand() / RAND_MAX), t = 6.283 * rand() / RAND_MAX;
         a.lat = lat + r * cos(t) / 60;
         a.lon = lon + r * sin(t) / 60 / cos(lat * M_PI / 180);
@@ -323,6 +360,63 @@ static void test_aircraft_menu_list(void)
     close_scope();
 }
 
+/* the card: the type spelt out, a photo beside the names once it comes, never over its aircraft */
+static void card_of(int k, unsigned *hex, int *y)
+{
+    const char *p = describe(RADAR_DESCRIBE_AIRCRAFT);
+    int x = 0;
+    for (int i = 0; i <= k && p; i++, p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+        if (sscanf(p, "ac %x %d %d", hex, &x, y) != 3) p = NULL;
+    press(x, *y, 80);
+}
+
+static void test_card_photo(void)
+{
+    puts("aircraft card: type names, the photo");
+    static uint16_t px[100 * 67];
+    for (int i = 0; i < 100 * 67; i++) px[i] = (uint16_t)(i % 100 < 50 ? 0x1F00 : 0xE007);   /* blue | green */
+    int tops = 0, bottoms = 0;
+    for (int k = 0; k < 12; k++) {
+        open_scope(30, 12);
+        unsigned hex;
+        int y;
+        card_of(k, &hex, &y);
+        char want[32];
+        snprintf(want, sizeof want, "sel %06X", hex);
+        STATE_HAS(want);
+        CHECK(s_photo_asked == hex && s_photo_reg[0] == 'P');            /* asked for, with its reg */
+        const char *c = strstr(describe(RADAR_DESCRIBE_STATE), "\ncard ");
+        int y0 = -1, y1 = -1, ph = -1;
+        char type[40] = "";
+        CHECK(c && sscanf(c, "\ncard %d %d photo %d type %39[^\n]", &y0, &y1, &ph, type) == 4);
+        CHECK(ph == 0);
+        int i = (int)(hex - 0x484000);
+        CHECK(!strcmp(type, i % 3 == 0 ? "Boeing 737-800" : i % 3 == 1 ? "Embraer 175" : "XQ7"));
+        radar_ui_photo(hex + 1, px, 100, 67, "x");                         /* another's: not shown */
+        STATE_HAS("photo 0");
+        radar_ui_photo(hex, px, 100, 67, "\xC2\xA9 G\xC3\xBCnther Feniuk");
+        run(100);
+        STATE_HAS("photo 1");
+        c = strstr(describe(RADAR_DESCRIBE_STATE), "\ncard ");
+        CHECK(c && sscanf(c, "\ncard %d %d", &y0, &y1) == 2);
+        if (y0 == 0) tops++;
+        else bottoms++;
+        /* on the half the aircraft isn't: at most a little past the middle */
+        printf("  card %d..%d, aircraft at %d\n", y0, y1, y);
+        CHECK(y0 == 0 ? y1 <= 186 && y > 180 : y0 >= 174 && y1 == 360 && y <= 180);
+        if (k == 0 || (y0 == 0 && tops == 1)) shot(y0 == 0 ? "card_top" : "card_bottom");
+        radar_ui_photo(hex, NULL, 0, 0, "");                               /* none after all */
+        STATE_HAS("photo 0");
+        if (y0 == 0 && tops == 1) shot("card_top_nophoto");
+        press(180, y0 == 0 ? 60 : 320, 80);                                /* the card: details */
+        STATE_HAS("open details");
+        if (k == 0) shot("details");
+        close_scope();
+    }
+    printf("  %d cards on top, %d at the bottom\n", tops, bottoms);
+    CHECK(tops > 0 && bottoms > 0);
+}
+
 static void test_settings(void)
 {
     puts("radar settings: status line, fps, zoom label, aircraft limit; Exit");
@@ -431,6 +525,7 @@ int main(void)
     test_opening();
     test_airport_card();
     test_aircraft_menu_list();
+    test_card_photo();
     test_settings();
     test_zoom();
     test_redraw_cost();
