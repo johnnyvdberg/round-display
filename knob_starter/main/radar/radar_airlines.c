@@ -1,7 +1,6 @@
 /* radar_airlines.c — see radar_airlines.h. ICAO airline designators (Doc 8585), sorted, as
  * ra_operator searches them. */
 #include "radar_airlines.h"
-#include <stdlib.h>
 #include <string.h>
 
 static const struct { char icao[4]; const char *name; } AIRLINES[] = {
@@ -194,8 +193,6 @@ static const struct { char icao[4]; const char *name; } AIRLINES[] = {
 };
 #define N (int)(sizeof AIRLINES / sizeof AIRLINES[0])
 
-static int cmp(const void *key, const void *e) { return strncmp(key, e, 3); }
-
 const char *ra_operator(const char *cs)
 {
     /* three letters, then the flight number: not a registration ("PHBXA", "GABCD") */
@@ -203,8 +200,14 @@ const char *ra_operator(const char *cs)
     for (int i = 0; i < 3; i++)
         if (cs[i] < 'A' || cs[i] > 'Z') return NULL;
     if (cs[3] < '0' || cs[3] > '9') return NULL;
-    const char *e = bsearch(cs, AIRLINES, N, sizeof AIRLINES[0], cmp);
-    return e ? AIRLINES[(e - (const char *)AIRLINES) / sizeof AIRLINES[0]].name : NULL;
+    int lo = 0, hi = N - 1;                       /* by hand: the web preview has no bsearch */
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2, c = strncmp(cs, AIRLINES[mid].icao, 3);
+        if (!c) return AIRLINES[mid].name;
+        if (c < 0) hi = mid - 1;
+        else lo = mid + 1;
+    }
+    return NULL;
 }
 
 int ra_check(void)

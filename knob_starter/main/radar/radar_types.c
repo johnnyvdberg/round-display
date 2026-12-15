@@ -1,7 +1,6 @@
 /* radar_types.c — see radar_types.h. ICAO Doc 8643 designators; the names as commonly given
  * (maker and model). Sorted by designator, as rt_name searches it. */
 #include "radar_types.h"
-#include <stdlib.h>
 #include <string.h>
 
 static const struct { char icao[5]; const char *name; } TYPES[] = {
@@ -382,13 +381,17 @@ static const struct { char icao[5]; const char *name; } TYPES[] = {
 };
 #define N_TYPES (int)(sizeof TYPES / sizeof TYPES[0])
 
-static int cmp(const void *key, const void *t) { return strcmp(key, ((const char *)t)); }
-
 const char *rt_name(const char *icao)
 {
     if (!icao || !icao[0]) return NULL;
-    const char *t = bsearch(icao, TYPES, N_TYPES, sizeof TYPES[0], cmp);
-    return t ? TYPES[(t - (const char *)TYPES) / sizeof TYPES[0]].name : NULL;
+    int lo = 0, hi = N_TYPES - 1;                 /* by hand: the web preview has no bsearch */
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2, c = strcmp(icao, TYPES[mid].icao);
+        if (!c) return TYPES[mid].name;
+        if (c < 0) hi = mid - 1;
+        else lo = mid + 1;
+    }
+    return NULL;
 }
 
 int rt_check(void)
