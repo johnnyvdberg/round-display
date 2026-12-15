@@ -80,6 +80,25 @@ with LVGL on the PC and counts what each frame hands the display, with traffic m
 - **No needless redraw:** a tap that changes no selection no longer redraws the background
   picture; airport positions are worked out once a zoom or centre, not in every draw call.
 
+### Off the drawing core
+
+LVGL draws on core 1. Work that would hold it up runs on core 0:
+
+- **The feed** (`radar_net`, priority 3): TLS and the parse of an answer of up to 1.5 MB. Left to
+  either core, it would take core 1 from LVGL (priority 2) for the length of a parse, every poll.
+- **The background** (`radar_bg`, priority 2, 240 MHz while it draws): after an answer, a tap or
+  a layer change, the UI copies what the background shows (positions, path points, runway ends:
+  a snapshot, under the display lock, quick) and the task draws water, rings, runways, paths and
+  dots from it with no lock held, into a second buffer, swapped in under the lock when done.
+  It used to be drawn under the lock in the feed task, LVGL waiting. Two snapshots, so one is
+  filled while the other is drawn; one atomic word says which is waiting and which is being
+  drawn. A newer one replaces one still waiting; one finished after something newer was drawn
+  is dropped. A zoom or a new centre draws at once, in the buffer on screen: aircraft and
+  water change scale together. Memory: the second buffer (253 KB) and two snapshots (~200 KB
+  each, PSRAM). `make -C tests/host ui` drives it from a second thread under a lock, as on the
+  knob (also clean under ThreadSanitizer).
+- **The photos** (`radar_photo`, priority 1) and **an update's download** (`ota`).
+
 To compare render times, build with `BOARD_PROFILE 1` (a per-frame CSV on the SD card and a
 `profile:` log line with pixels, flushes, CPU and bus time per frame), or time one redraw with the
 console's `refr [full] [n]`.

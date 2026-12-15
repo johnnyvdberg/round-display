@@ -533,7 +533,8 @@ void ota_start(bool install)
         display_unlock();
     }
     ESP_LOGI(TAG, "update mode: running %s, releases of %s", esp_app_get_description()->version, CONFIG_KNOB_OTA_REPO);
-    if (xTaskCreate(task, "ota", STACK, install ? (void *)1 : NULL, 4, &s_task) != pdPASS) {
+    /* core 0: the download's TLS and hashing stay off the core LVGL draws the progress on */
+    if (xTaskCreatePinnedToCore(task, "ota", STACK, install ? (void *)1 : NULL, 4, &s_task, 0) != pdPASS) {
         show("failed", -1, false, false, "Out of memory. Restarting ...");
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();

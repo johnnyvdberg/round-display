@@ -29,6 +29,9 @@ typedef struct {
     void (*prefs)(const radar_prefs_t *p);   /* a layer or setting changed: keep it */
     /* the aircraft selected (0: none): its photo, if it has one, to radar_ui_photo (may be NULL) */
     void (*photo)(uint32_t hex, const char *reg);
+    /* a background is ready to be drawn: radar_ui_bg_work in a task of its own, then
+     * radar_ui_bg_swap. NULL: drawn at once, under the lock (the host) */
+    void (*bg)(void);
 } radar_ui_cb_t;
 
 void radar_ui_prefs(const radar_prefs_t *p);   /* before radar_ui_open: the kept ones */
@@ -44,6 +47,11 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
 void radar_ui_close(void);
 bool radar_ui_knob(int delta);              /* zoom (not while a ring is open): moved */
 void radar_ui_polled(bool ok, const char *why);                  /* after a poll went into the model */
+/* the background (water, rings, runways, paths), drawn off the lock from a snapshot the UI took:
+ * no lock held, draw the newest one into the back buffer (false: none waiting) ... */
+bool radar_ui_bg_work(void);
+/* ... then with the display lock held, show it (unless something newer was drawn since) */
+void radar_ui_bg_swap(void);
 /* the selected aircraft's photo, w x h RGB565 big-endian (radar_photo.h; copied), or none (px
  * NULL): for the card if hex is still the one selected */
 void radar_ui_photo(uint32_t hex, const uint16_t *px, int w, int h, const char *credit);

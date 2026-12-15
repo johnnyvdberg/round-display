@@ -13,7 +13,7 @@
 #include <stdbool.h>
 
 void power_init(void);                 /* first thing in app_main */
-void power_render_begin(void);         /* CPU to 240 MHz (counted; LVGL task) */
+void power_render_begin(void);         /* CPU to 240 MHz (counted: the LVGL task, the radar's background) */
 void power_render_end(void);
 void power_keep_awake(bool on);        /* extra NO_LIGHT_SLEEP holder: USB drive mode (counted) */
 

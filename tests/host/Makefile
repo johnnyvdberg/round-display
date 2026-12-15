@@ -61,7 +61,7 @@ FONT_OBJS := $(patsubst $(MAIN)/fonts/%.c,build/fonts/%.o,$(wildcard $(MAIN)/fon
 
 build/radar_ui_tests: $(LVGL_DIR)/lvgl.h $(UI) $(LV_OBJS) $(FONT_OBJS) $(wildcard $(MAIN)/radar/*.h) ui/esp_timer.h
 	@echo "$(CC) ... $(UI) + LVGL + fonts -o $@"
-	@$(CC) $(CFLAGS) $(LV_FLAGS) $(UI) $(LV_OBJS) $(FONT_OBJS) -lm -o $@
+	@$(CC) $(CFLAGS) $(LV_FLAGS) $(UI) $(LV_OBJS) $(FONT_OBJS) -lm -lpthread -o $@
 
 clean:
 	rm -rf build

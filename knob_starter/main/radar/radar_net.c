@@ -240,7 +240,8 @@ bool radar_net_start(const radar_net_cb_t *cb)
     s_wc = wc;
     configure(true);
     if (esp_wifi_start() != ESP_OK) return false;
-    return xTaskCreatePinnedToCoreWithCaps(task, "radar_net", STACK, NULL, 3, NULL, tskNO_AFFINITY,
+    /* core 0: TLS and the parse of a big answer never hold up LVGL, which draws on core 1 */
+    return xTaskCreatePinnedToCoreWithCaps(task, "radar_net", STACK, NULL, 3, NULL, 0,
                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
 }
 

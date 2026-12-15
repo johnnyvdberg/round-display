@@ -9,6 +9,7 @@
  * a frame rather than the scope. Labels are placed (decluttered) only on a poll or a zoom. */
 #include "radar_ui.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -349,32 +350,68 @@ static void declutter(void)
 }
 
 /* ---------------------------------------------------------- background ---- */
-static void approaches(gfx_t *g, uint32_t now)
+/* ------------------------------------------------------------ background ----
+ * What the background shows is taken from the model as a snapshot, under the display lock (a
+ * copy: quick), and drawn from it with no lock held: on the knob by a task of the radar's own on
+ * core 0 (radar_ui_bg_work), into the back buffer, swapped in when done (radar_ui_bg_swap). So a
+ * poll's paths and dots no longer keep LVGL waiting. A zoom or a new centre draws at once, into
+ * the buffer on screen: aircraft and water must change scale together. Without a task (the
+ * host, the preview) every draw is at once.
+ * Two snapshots: one may be drawn while the other is filled. s_bg_state says which is ready to
+ * draw and which is being drawn; one atomic word, so the two sides never take the same one. */
+typedef struct { float x, y; uint32_t color; uint16_t first, n; bool sel; } bg_ac_t;
+typedef struct {
+    uint32_t gen, now;
+    int centre, zoom, wdx, wdy;
+    float ppn, hx, hy;                    /* px a NM; home, NM from the centre */
+    bool layer[L_N];
+    int n_end, n_ac, n_pt;
+    rm_end_t *end;                        /* the runway ends */
+    bg_ac_t *ac;                          /* the aircraft, and their path points in pt */
+    rm_pt_t *pt;                          /* newest first, as much as is drawn */
+} bg_snap_t;
+
+static bg_snap_t s_snap[2];
+static int s_end_cap;
+static _Atomic int s_bg_state;            /* (ready + 1) | (busy + 1) << 2 */
+static uint16_t *s_back;                  /* drawn into, off screen */
+static uint32_t s_bg_gen;                 /* the newest snapshot (display lock) */
+static uint32_t s_bg_shown;               /* the snapshot on screen (display lock) */
+static uint32_t s_back_gen;               /* the one in s_back (the task's) */
+
+static int st_ready(int s) { return (s & 3) - 1; }
+static int st_busy(int s) { return ((s >> 2) & 3) - 1; }
+static int st(int ready, int busy) { return (ready + 1) | (busy + 1) << 2; }
+
+static float bx(const bg_snap_t *p, float x) { return C + x * p->ppn; }
+static float by(const bg_snap_t *p, float y) { return C - y * p->ppn; }
+
+static void approaches(gfx_t *g, const bg_snap_t *p)
 {
-    for (int k = 0; k < s_m->n_end; k++) {
-        const rm_end_t *e = &s_m->end[k];
-        if (!rm_active(e, now, true)) continue;
-        float x0 = sx(e->tx), y0 = sy(e->ty), x1 = sx(e->tx - 10 * e->ux), y1 = sy(e->ty - 10 * e->uy);
+    for (int k = 0; k < p->n_end; k++) {
+        const rm_end_t *e = &p->end[k];
+        if (!rm_active(e, p->now, true)) continue;
+        float x0 = bx(p, e->tx), y0 = by(p, e->ty), x1 = bx(p, e->tx - 10 * e->ux), y1 = by(p, e->ty - 10 * e->uy);
         gfx_line(g, x0, y0, x1, y1, C_ACCENT, 120);
-        float t = fmaxf(3.0f, 0.25f * s_ppn);                 /* a tick every 2 NM */
-        for (int d = 2; d <= 10 && 2 * s_ppn >= 6; d += 2) {
-            float cx = sx(e->tx - d * e->ux), cy = sy(e->ty - d * e->uy);
+        float t = fmaxf(3.0f, 0.25f * p->ppn);                /* a tick every 2 NM */
+        for (int d = 2; d <= 10 && 2 * p->ppn >= 6; d += 2) {
+            float cx = bx(p, e->tx - d * e->ux), cy = by(p, e->ty - d * e->uy);
             gfx_line(g, cx - e->uy * t, cy - e->ux * t, cx + e->uy * t, cy + e->ux * t, C_ACCENT, 120);
         }
     }
 }
 
-static void runways(gfx_t *g)
+static void runways(gfx_t *g, const bg_snap_t *p)
 {
-    float range = rmap_zoom_nm(s_map, s_zoom);
-    for (int k = 0; k + 1 < s_m->n_end; k += 2) {
-        const rm_end_t *a = &s_m->end[k], *b = &s_m->end[k + 1];
+    float range = rmap_zoom_nm(s_map, p->zoom);
+    for (int k = 0; k + 1 < p->n_end; k += 2) {
+        const rm_end_t *a = &p->end[k], *b = &p->end[k + 1];
         const rmap_apt_t *ap = &s_map->apt[a->apt];
         const rmap_rwy_t *r = &s_map->rwy[a->rwy];
         if (ap->kind == RMAP_SMALL && range > 40) continue;
-        float x0 = sx(a->tx), y0 = sy(a->ty), x1 = sx(b->tx), y1 = sy(b->ty);
+        float x0 = bx(p, a->tx), y0 = by(p, a->ty), x1 = bx(p, b->tx), y1 = by(p, b->ty);
         if (fmaxf(x0, x1) < -10 || fminf(x0, x1) > S + 10 || fmaxf(y0, y1) < -10 || fminf(y0, y1) > S + 10) continue;
-        float w = fminf(fmaxf(r->width_m / 1852.0f * s_ppn, 1.3f), 4.0f);
+        float w = fminf(fmaxf(r->width_m / 1852.0f * p->ppn, 1.3f), 4.0f);
         uint32_t c = r->hard ? C_RWY : C_RWY_SOFT;
         int alpha = ap->kind == RMAP_SMALL ? 150 : 255;
         if (hypotf(x1 - x0, y1 - y0) < 2.5f) gfx_dot(g, (x0 + x1) / 2, (y0 + y1) / 2, 1.4f, c, alpha);
@@ -382,53 +419,134 @@ static void runways(gfx_t *g)
     }
 }
 
-static void paths(gfx_t *g)
+static void paths(gfx_t *g, const bg_snap_t *p)
 {
-    for (int i = 0; i < s_m->n; i++) {
-        const rm_ac_t *a = &s_m->ac[i];
-        bool sel = a->d.hex == s_sel;
-        uint32_t c = ac_color(a);
-        float px = sx(a->x), py = sy(a->y), x, y;
-        if (s_layer[L_PATHS] || sel)
-            for (int k = 0; rm_trail(a, k, &x, &y); k++) {
-                float qx = sx(x), qy = sy(y);
-                int alpha = (sel ? 220 : 110) * (RM_TRAIL - k) / RM_TRAIL;
-                gfx_line(g, px, py, qx, qy, c, alpha);
+    for (int i = 0; i < p->n_ac; i++) {
+        const bg_ac_t *a = &p->ac[i];
+        const rm_pt_t *pt = &p->pt[a->first];
+        float px = bx(p, a->x), py = by(p, a->y);
+        if (p->layer[L_PATHS] || a->sel)
+            for (int k = 0; k < a->n; k++) {
+                float qx = bx(p, pt[k].x / RM_TRAIL_UNIT), qy = by(p, pt[k].y / RM_TRAIL_UNIT);
+                int alpha = (a->sel ? 220 : 110) * (RM_TRAIL - k) / RM_TRAIL;
+                gfx_line(g, px, py, qx, qy, a->color, alpha);
                 px = qx;
                 py = qy;
             }
-        for (int k = 0; k < RM_DOTS && rm_trail(a, k, &x, &y); k++)   /* history dots */
-            if (hypotf(sx(x) - sx(a->x), sy(y) - sy(a->y)) > 4) gfx_dot(g, sx(x), sy(y), 0.9f, c, 200 - 30 * k);
+        for (int k = 0; k < RM_DOTS && k < a->n; k++) {               /* history dots */
+            float qx = bx(p, pt[k].x / RM_TRAIL_UNIT), qy = by(p, pt[k].y / RM_TRAIL_UNIT);
+            if (hypotf(qx - bx(p, a->x), qy - by(p, a->y)) > 4) gfx_dot(g, qx, qy, 0.9f, a->color, 200 - 30 * k);
+        }
     }
 }
 
-static void bg_draw(void)
+/* the background of snapshot p into px: no lock needed, nothing but p and the map is read */
+static void bg_render(const bg_snap_t *p, uint16_t *px)
 {
-    gfx_t g = { s_px, S, S };
+    gfx_t g = { px, S, S };
     uint16_t shade[16];
     for (int i = 0; i < 16; i++)                   /* the bake: water cover * 4 + coast */
         shade[i] = gfx_565s(gfx_mix(gfx_mix(C_LAND, C_WATER, (i / 4) * 255 / 3), C_COAST, (i % 4) * 255 / 3));
-    if (!rmap_water(s_map, s_centre, s_zoom, shade, s_px, s_wdx, s_wdy))
-        for (int i = 0; i < S * S; i++) s_px[i] = shade[0];
+    if (!rmap_water(s_map, p->centre, p->zoom, shade, px, p->wdx, p->wdy))
+        for (int i = 0; i < S * S; i++) px[i] = shade[0];
     /* range rings, a nice step at least 50 px apart */
     static const float STEP[] = { 0.5f, 1, 2, 5, 10, 20, 25, 50, 100 };
     float step = 100;
     for (unsigned k = 0; k < sizeof STEP / sizeof STEP[0]; k++)
-        if (STEP[k] * s_ppn >= 50) { step = STEP[k]; break; }
-    for (float d = step; d * s_ppn < C - 4; d += step) gfx_ring(&g, C, C, d * s_ppn, C_RING, 255);
+        if (STEP[k] * p->ppn >= 50) { step = STEP[k]; break; }
+    for (float d = step; d * p->ppn < C - 4; d += step) gfx_ring(&g, C, C, d * p->ppn, C_RING, 255);
     for (int deg = 0; deg < 360; deg += 5) {        /* compass */
         float t = deg * (float)GEO_RAD, s = sinf(t), c = cosf(t), len = deg % 90 == 0 ? 9 : deg % 30 == 0 ? 6 : 3;
         gfx_line(&g, C + s * (C - 1), C - c * (C - 1), C + s * (C - 1 - len), C - c * (C - 1 - len),
                  deg == 0 ? C_ACCENT : C_FAINT, deg % 30 == 0 ? 220 : 120);
     }
-    uint32_t now = now_ms();
-    if (s_layer[L_APPROACHES]) approaches(&g, now);
-    if (s_layer[L_AIRPORTS]) runways(&g);
-    paths(&g);
-    float hx, hy;                                  /* home: the centre, unless on an airport */
-    geo_xy(&s_m->home, s_me.lat, s_me.lon, &hx, &hy);
-    if (hypotf(sx(hx) - C, sy(hy) - C) < C - 6) gfx_dot(&g, sx(hx), sy(hy), 1.6f, C_ACCENT, 255);
-    /* LV_CACHE_DEF_SIZE is 0: the buffer is drawn straight from s_bg_dsc, no cache to drop */
+    if (p->layer[L_APPROACHES]) approaches(&g, p);
+    if (p->layer[L_AIRPORTS]) runways(&g, p);
+    paths(&g, p);
+    float hx = bx(p, p->hx), hy = by(p, p->hy);     /* home: the centre, unless on an airport */
+    if (hypotf(hx - C, hy - C) < C - 6) gfx_dot(&g, hx, hy, 1.6f, C_ACCENT, 255);
+}
+
+/* display lock held: a snapshot to fill, the one not being drawn; one waiting to be drawn is
+ * given up (this one is newer) */
+static bg_snap_t *snap_claim(int *slot)
+{
+    int s = atomic_load(&s_bg_state), w;
+    do w = st_busy(s) == 0 ? 1 : 0;
+    while (!atomic_compare_exchange_weak(&s_bg_state, &s, st(-1, st_busy(s))));
+    *slot = w;
+    return &s_snap[w];
+}
+
+/* display lock held: what the background shows now */
+static void snap_fill(bg_snap_t *p)
+{
+    p->gen = ++s_bg_gen;
+    p->now = now_ms();
+    p->centre = s_centre;
+    p->zoom = s_zoom;
+    p->wdx = s_wdx;
+    p->wdy = s_wdy;
+    p->ppn = s_ppn;
+    memcpy(p->layer, s_layer, sizeof p->layer);
+    geo_xy(&s_m->home, s_me.lat, s_me.lon, &p->hx, &p->hy);
+    p->n_end = s_m->n_end < s_end_cap ? s_m->n_end : s_end_cap;
+    memcpy(p->end, s_m->end, (size_t)p->n_end * sizeof *p->end);
+    p->n_ac = p->n_pt = 0;
+    for (int i = 0; i < s_m->n && i < RM_MAX; i++) {
+        const rm_ac_t *a = &s_m->ac[i];
+        bg_ac_t *b = &p->ac[p->n_ac++];
+        b->sel = a->d.hex == s_sel;
+        int n = s_layer[L_PATHS] || b->sel ? a->trail_n : a->trail_n < RM_DOTS ? a->trail_n : RM_DOTS;
+        *b = (bg_ac_t){ .x = a->x, .y = a->y, .color = ac_color(a), .first = (uint16_t)p->n_pt, .n = (uint16_t)n, .sel = b->sel };
+        for (int k = 0; k < n; k++) p->pt[p->n_pt++] = a->trail[(a->trail_head + RM_TRAIL - 1 - k) % RM_TRAIL];
+    }
+}
+
+/* The background again. On the knob it is drawn in the radar's task, unless now (a zoom, a new
+ * centre): then here, into the buffer on screen, and whatever the task is drawing is older. */
+static void bg_draw_at(bool now)
+{
+    if (!s_cb || !s_cb->bg) now = true;
+    int w;
+    bg_snap_t *p = snap_claim(&w);
+    snap_fill(p);
+    if (now) {
+        bg_render(p, s_px);
+        s_bg_shown = p->gen;
+        /* LV_CACHE_DEF_SIZE is 0: the buffer is drawn straight from s_bg_dsc, no cache to drop */
+        lv_obj_invalidate(s_bg);
+        return;
+    }
+    int s = atomic_load(&s_bg_state);
+    while (!atomic_compare_exchange_weak(&s_bg_state, &s, st(w, st_busy(s))));
+    s_cb->bg();
+}
+
+static void bg_draw(void) { bg_draw_at(false); }
+
+bool radar_ui_bg_work(void)
+{
+    int s = atomic_load(&s_bg_state), r;
+    do {
+        r = st_ready(s);
+        if (r < 0 || !s_back) return false;
+    } while (!atomic_compare_exchange_weak(&s_bg_state, &s, st(-1, r)));
+    bg_render(&s_snap[r], s_back);
+    s_back_gen = s_snap[r].gen;
+    s = atomic_load(&s_bg_state);
+    while (!atomic_compare_exchange_weak(&s_bg_state, &s, st(st_ready(s), -1)));
+    return true;
+}
+
+void radar_ui_bg_swap(void)
+{
+    if (!s_bg || s_back_gen <= s_bg_shown) return;      /* something newer was drawn at once */
+    uint16_t *t = s_px;
+    s_px = s_back;
+    s_back = t;
+    s_bg_dsc.data = (const uint8_t *)s_px;
+    s_bg_shown = s_back_gen;
     lv_obj_invalidate(s_bg);
 }
 
@@ -777,6 +895,14 @@ static void redraw_all(void)
     lv_obj_invalidate(s_fg);
 }
 
+/* a new scale or centre: the water and the aircraft change together, so it is drawn at once */
+static void redraw_all_now(void)
+{
+    declutter();
+    bg_draw_at(true);
+    lv_obj_invalidate(s_fg);
+}
+
 static void prefs_changed(void)
 {
     s_prefs.layers = 0;
@@ -1095,7 +1221,7 @@ static void centre_on(int k)
     for (int i = 0; i < s_m->n; i++) s_m->ac[i].ui_x = HIDDEN;   /* placed afresh */
     cull();                                        /* the far ones are others now */
     set_zoom(s_zoom);                              /* its water, the label, the feed's area */
-    redraw_all();
+    redraw_all_now();
 }
 
 /* -------------------------------------------------------- airport card ---- */
@@ -1415,7 +1541,20 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     s_apt_xy = RADAR_CALLOC(map->n_apt ? 2 * map->n_apt : 1, sizeof *s_apt_xy);
     s_apt_px = RADAR_CALLOC(map->n_apt ? 2 * map->n_apt : 1, sizeof *s_apt_px);
     s_order = RADAR_CALLOC(RM_MAX, sizeof *s_order);
-    if (!s_px || !s_spr || !s_spr_px || !s_apt_xy || !s_apt_px || !s_order) {
+    bool bg_ok = true;                               /* the background's snapshots, its back buffer */
+    s_end_cap = map->n_rwy ? 2 * map->n_rwy : 1;
+    for (int k = 0; k < 2; k++) {
+        s_snap[k].end = RADAR_CALLOC(s_end_cap, sizeof *s_snap[k].end);
+        s_snap[k].ac = RADAR_CALLOC(RM_MAX, sizeof *s_snap[k].ac);
+        s_snap[k].pt = RADAR_CALLOC(RM_MAX * RM_TRAIL, sizeof *s_snap[k].pt);
+        bg_ok = bg_ok && s_snap[k].end && s_snap[k].ac && s_snap[k].pt;
+    }
+    if (s_cb && s_cb->bg) {
+        s_back = RADAR_CALLOC(S * S, sizeof *s_back);
+        bg_ok = bg_ok && s_back;
+    }
+    atomic_store(&s_bg_state, st(-1, -1));
+    if (!s_px || !s_spr || !s_spr_px || !s_apt_xy || !s_apt_px || !s_order || !bg_ok) {
         radar_ui_close();
         return false;
     }
@@ -1584,15 +1723,25 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     }
     if (s_load) lv_obj_move_foreground(s_load);
     set_zoom(zoom);
-    redraw_all();
+    redraw_all_now();
     s_tick = lv_timer_create(tick_cb, TICK_MS, NULL);
     return true;
 }
 
+/* on the knob the radar never closes (its Exit restarts): nothing waits for the background task */
 void radar_ui_close(void)
 {
     if (s_tick) lv_timer_delete(s_tick);
     s_tick = NULL;
+    for (int k = 0; k < 2; k++) {
+        RADAR_FREE(s_snap[k].end);
+        RADAR_FREE(s_snap[k].ac);
+        RADAR_FREE(s_snap[k].pt);
+        s_snap[k] = (bg_snap_t){ 0 };
+    }
+    RADAR_FREE(s_back);
+    s_back = NULL;
+    s_back_gen = s_bg_shown = 0;
     RADAR_FREE(s_px);
     RADAR_FREE(s_spr);
     RADAR_FREE(s_spr_px);
@@ -1624,7 +1773,7 @@ bool radar_ui_knob(int delta)
     if (z > s_map->n_zoom - 1) z = s_map->n_zoom - 1;
     if (z == s_zoom) return false;
     set_zoom(z);
-    redraw_all();
+    redraw_all_now();
     if (s_prefs.zoom) {                                /* Settings > Zoom: the range, big, a moment */
         lv_obj_set_hidden(s_flash, false);
         s_flash_until = now_ms() + FLASH_MS;
@@ -1731,6 +1880,7 @@ size_t radar_ui_describe(char *buf, size_t n, int what)
                         (int)(lv_obj_get_y(s_card) + lv_obj_get_height(s_card)), !lv_obj_is_hidden(s_card_img),
                         lv_label_get_text(s_card_type));
             if (!lv_obj_is_hidden(s_card)) k = put(buf, n, k, "card_op %s\n", lv_label_get_text(s_card_op));
+            k = put(buf, n, k, "bg %lu %lu\n", (unsigned long)s_bg_shown, (unsigned long)s_bg_gen);   /* shown, newest */
             if (!lv_obj_is_hidden(s_apc) && !lv_obj_is_hidden(s_apc_go)) {
                 lv_area_t a;
                 lv_obj_get_coords(s_apc_go, &a);

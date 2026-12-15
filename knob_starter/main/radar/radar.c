@@ -9,6 +9,10 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "display.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
+#include "power.h"
 #include "radar_json.h"
 #include "radar_map.h"
 #include "radar_mem.h"
@@ -101,8 +105,29 @@ static void photo_ready(uint32_t hex, const uint16_t *px, int w, int h, const ch
     }
 }
 
-static const radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb, .prefs = prefs_cb,
-                                       .photo = photo_cb };
+/* The background (water, rings, runways, paths) is drawn here, from the snapshot the UI took,
+ * with no lock held: on core 0 at 240 MHz while LVGL goes on drawing on core 1, then swapped in
+ * under the lock. A newer request while it draws: once more after (the notification counts). */
+static TaskHandle_t s_bg_task;
+static void bg_kick(void) { xTaskNotifyGive(s_bg_task); }
+
+static void bg_task(void *arg)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        power_render_begin();
+        bool drawn = radar_ui_bg_work();
+        power_render_end();
+        if (drawn && display_lock(-1)) {
+            radar_ui_bg_swap();
+            display_unlock();
+        }
+    }
+}
+
+/* .bg once its task is there (radar_start): without, the UI draws the background itself */
+static radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb, .prefs = prefs_cb,
+                                 .photo = photo_cb };
 
 static void collect(const rj_ac_t *a, void *ctx)
 {
@@ -203,6 +228,12 @@ void radar_start(void)
     ok = ok && rm_init(&s_m, &s_map, s_clat, s_clon);
     s_batch = ok ? RADAR_CALLOC(BATCH, sizeof *s_batch) : NULL;
     ok = ok && s_batch;
+    /* the background task: core 0, above the photos (1), below the feed (3); stack in PSRAM */
+    if (ok && xTaskCreatePinnedToCoreWithCaps(bg_task, "radar_bg", 6 * 1024, NULL, 2, &s_bg_task, 0,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS)
+        s_ui_cb.bg = bg_kick;
+    else if (ok)
+        ESP_LOGW(TAG, "no background task: drawn under the lock");
     settings_t set = settings_get();
     const radar_prefs_t prefs = { .layers = set.radar_layers, .status = set.radar_flags & RADAR_SHOW_STATUS,
                                   .fps = set.radar_flags & RADAR_SHOW_FPS, .zoom = set.radar_flags & RADAR_SHOW_ZOOM,

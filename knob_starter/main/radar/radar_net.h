@@ -1,5 +1,6 @@
 /* radar_net.h — the radar's own Wi-Fi (the saved home network, station only) and its polls of a
- * public ADS-B feed: adsb.lol, or airplanes.live when that fails. One task, its stack in PSRAM,
+ * public ADS-B feed: adsb.lol, or airplanes.live when that fails. One task on core 0 (LVGL draws
+ * on core 1), its stack in PSRAM,
  * asks every RADAR_POLL_MS (or less often: see below) over one kept-alive HTTPS connection; nothing runs in the background
  * outside the radar, and nothing at all while the screen is off (radar_net_pause). */
 #pragma once

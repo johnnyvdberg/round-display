@@ -4,6 +4,7 @@
  * The console's "radar" output (radar_ui_describe) is what the knob's e2e tests read: these
  * check it the same way. */
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -418,6 +419,117 @@ static void test_card_photo(void)
     CHECK(tops > 0 && bottoms > 0);
 }
 
+/* the background drawn off the lock (as on the knob: radar_ui_bg_work in a task of its own, then
+ * radar_ui_bg_swap under the display lock): a poll or a tap hands it over, a zoom draws at once,
+ * and an older one finished late never replaces a newer one */
+static int s_kicks;
+static void bg_kick(void) { s_kicks++; }
+static const radar_ui_cb_t CB_BG = { .exit = exited, .zoomed = zoomed, .centred = centred, .photo = photo, .bg = bg_kick };
+
+static void bg_gens(unsigned *shown, unsigned *newest)
+{
+    const char *p = strstr(describe(RADAR_DESCRIBE_STATE), "\nbg ");
+    *shown = *newest = 0;
+    CHECK(p && sscanf(p, "\nbg %u %u", shown, newest) == 2);
+}
+
+static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;   /* the display lock */
+static _Atomic int s_stop;                         /* the worker's, set by the test */
+static long s_drawn;
+static void *bg_worker(void *arg)
+{
+    while (!s_stop) {
+        if (radar_ui_bg_work()) {
+            s_drawn++;
+            pthread_mutex_lock(&s_lock);
+            radar_ui_bg_swap();
+            pthread_mutex_unlock(&s_lock);
+        }
+    }
+    return NULL;
+}
+
+static void test_background_task(void)
+{
+    puts("background drawn off the lock");
+    rm_init(&s_model, &s_map, s_map.lat, s_map.lon);
+    traffic(60, 8);
+    radar_ui_loading(&CB_BG);
+    CHECK(radar_ui_open(&s_map, &s_model, 8, 0, s_map.lat, s_map.lon));
+    unsigned shown, newest;
+    bg_gens(&shown, &newest);
+    CHECK(shown == newest && shown > 0 && s_kicks == 0);     /* opening: drawn at once */
+    s_kicks = 0;
+    radar_ui_polled(true, NULL);                           /* a poll: handed over, not drawn here */
+    bg_gens(&shown, &newest);
+    CHECK(s_kicks == 1 && newest == shown + 1);
+    CHECK(radar_ui_bg_work());                             /* the task draws it ... */
+    CHECK(!radar_ui_bg_work());                            /* ... once */
+    bg_gens(&shown, &newest);
+    CHECK(shown + 1 == newest);                            /* not on screen until swapped */
+    radar_ui_bg_swap();
+    bg_gens(&shown, &newest);
+    CHECK(shown == newest);
+    run(100);
+
+    radar_ui_polled(true, NULL);                           /* two polls before the task gets there: */
+    radar_ui_polled(true, NULL);                           /* only the newer is drawn */
+    CHECK(radar_ui_bg_work() && !radar_ui_bg_work());
+    radar_ui_bg_swap();
+    bg_gens(&shown, &newest);
+    CHECK(shown == newest);
+
+    radar_ui_polled(true, NULL);                           /* drawn by the task ... */
+    CHECK(radar_ui_bg_work());
+    int kicks = s_kicks;
+    CHECK(radar_ui_knob(1));                               /* ... but a zoom came first, drawn at once */
+    CHECK(s_kicks == kicks);
+    bg_gens(&shown, &newest);
+    CHECK(shown == newest);
+    radar_ui_bg_swap();                                    /* the older one stays off screen */
+    bg_gens(&shown, &newest);
+    CHECK(shown == newest);
+
+    /* the task in a thread of its own, the UI under the lock: polls, taps, zooms, layers */
+    s_stop = 0;
+    s_drawn = 0;
+    pthread_t th;
+    pthread_create(&th, NULL, bg_worker, NULL);
+    srand(3);
+    for (int i = 0; i < 300; i++) {
+        pthread_mutex_lock(&s_lock);
+        int what = rand() % 6;
+        if (what <= 2) {
+            traffic(60, 8);
+            radar_ui_polled(true, NULL);
+        } else if (what == 3) {
+            radar_ui_knob(rand() % 2 ? 1 : -1);
+        } else {
+            unsigned hex;
+            int x, y;
+            const char *p = describe(RADAR_DESCRIBE_AIRCRAFT);
+            if (sscanf(p, "ac %x %d %d", &hex, &x, &y) == 3) press(x, y, 20);
+        }
+        run(10);
+        pthread_mutex_unlock(&s_lock);
+        struct timespec t = { 0, (rand() % 4) * 1000000L };   /* 0-3 ms: the task draws meanwhile, or not */
+        nanosleep(&t, NULL);
+    }
+    for (int i = 0; i < 200; i++) {                        /* settled: the newest is on screen */
+        pthread_mutex_lock(&s_lock);
+        bg_gens(&shown, &newest);
+        pthread_mutex_unlock(&s_lock);
+        if (shown == newest) break;
+        struct timespec t = { 0, 1000000 };
+        nanosleep(&t, NULL);
+    }
+    s_stop = 1;
+    pthread_join(th, NULL);
+    printf("  300 changes, %ld backgrounds drawn by the task\n", s_drawn);
+    CHECK(shown == newest && s_drawn > 0);
+    close_scope();
+}
+
 static void test_settings(void)
 {
     puts("radar settings: status line, fps, zoom label, aircraft limit; Exit");
@@ -527,6 +639,7 @@ int main(void)
     test_airport_card();
     test_aircraft_menu_list();
     test_card_photo();
+    test_background_task();
     test_settings();
     test_zoom();
     test_redraw_cost();

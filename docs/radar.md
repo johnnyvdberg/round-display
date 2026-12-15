@@ -107,7 +107,10 @@ page can't read the feed directly) or airplanes.live (with an API key).
   ~350 KB more while one is decoded). Internal RAM keeps what the
   screen needs fast: LVGL's draw buffers.
 - **Drawing:** the background (water, rings, compass, runways, approaches, paths, history dots)
-  is a picture drawn by `radar_gfx.c` on a zoom, a layer change or an answer. Over it, one object
+  is a picture drawn by `radar_gfx.c` on a zoom, a layer change or an answer. After an answer, a
+  tap or a layer change it is drawn off the display lock, in a task of its own on core 0, from a
+  snapshot (see [performance.md](performance.md#off-the-drawing-core)); a zoom or a new centre
+  draws it at once, so the water and the aircraft change scale together. Over it, one object
   draws the aircraft. A 50 ms timer moves them and invalidates only the small boxes of those that
   moved a whole pixel or turned to the next of 36 pre-rotated symbols, so a frame redraws a few
   small areas, not the scope. See [performance.md](performance.md#the-radar) for what keeps that true in busy traffic.
