@@ -10,6 +10,7 @@
 #include "radar/radar_map.h"
 #include "radar/radar_model.h"
 #include "radar/radar_types.h"
+#include "radar/radar_airlines.h"
 
 static int s_failed, s_checks;
 #define CHECK(c) do { s_checks++; if (!(c)) { s_failed++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -383,6 +384,13 @@ static void test_types(void)
     CHECK(rt_name("B738") && !strcmp(rt_name("B738"), "Boeing 737-800"));
     CHECK(rt_name("A20N") && !strcmp(rt_name("A20N"), "Airbus A320neo"));
     CHECK(rt_name("E75L") && !strcmp(rt_name("E75L"), "Embraer 175"));
+    /* the operator, from an airline callsign only */
+    CHECK(ra_check() == -1);
+    CHECK(ra_operator("KLM43Y") && !strcmp(ra_operator("KLM43Y"), "KLM Royal Dutch Airlines"));
+    CHECK(ra_operator("EZY12AB") && !strcmp(ra_operator("EZY12AB"), "easyJet"));
+    CHECK(ra_operator("AAL1") && ra_operator("RCH123") && ra_operator("WZZ7"));      /* the first, the last */
+    CHECK(!ra_operator("PHBXA") && !ra_operator("GABCD") && !ra_operator("OH18"));   /* registrations, short */
+    CHECK(!ra_operator("KLM") && !ra_operator("klm43") && !ra_operator("ZZZ123") && !ra_operator("") && !ra_operator(NULL));
     CHECK(rt_name("A19N") && rt_name("V22") && rt_name("ZZZZ") == NULL && rt_name("") == NULL && rt_name(NULL) == NULL);
 }
 

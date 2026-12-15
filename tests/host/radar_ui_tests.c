@@ -392,6 +392,7 @@ static void test_card_photo(void)
         CHECK(ph == 0);
         int i = (int)(hex - 0x484000);
         CHECK(!strcmp(type, i % 3 == 0 ? "Boeing 737-800" : i % 3 == 1 ? "Embraer 175" : "XQ7"));
+        STATE_HAS("\ncard_op KLM Royal Dutch Airlines\n");   /* the feed's (odd), or from the callsign (even) */
         radar_ui_photo(hex + 1, px, 100, 67, "x");                         /* another's: not shown */
         STATE_HAS("photo 0");
         radar_ui_photo(hex, px, 100, 67, "\xC2\xA9 G\xC3\xBCnther Feniuk");

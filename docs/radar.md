@@ -29,7 +29,11 @@ page can't read the feed directly) or airplanes.live (with an API key).
 - **Tap an aircraft:** a card on the other half of the screen (callsign and registration, the type
   spelt out, operator; feet, knots, NM away) and its path. The feed sends only the type's ICAO
   designator (`B738`); the card names it ("Boeing 737-800") from a table of ~370 types in
-  `radar_types.c`, and shows the designator only for one it doesn't know. With Wi-Fi, a photo
+  `radar_types.c`, and shows the designator only for one it doesn't know. The operator, which
+  that feed doesn't send either, comes from the callsign: three letters and a flight number
+  (`KLM43Y`) are an airline's ICAO designator, named from ~190 airlines, cargo, business and air
+  force operators in `radar_airlines.c` (registrations used as callsigns, `PHBXA`, aren't taken
+  for one). With Wi-Fi, a photo
   of the aircraft comes beside the names a moment later, with its photographer (see *Photos*). **Tap the card:** details: altitude, vertical speed, ground
   speed, airspeed and Mach, track, heading, the wind there (as reported, or from airspeed and
   heading against ground speed and track), squawk, range and bearing from you, how long ago.

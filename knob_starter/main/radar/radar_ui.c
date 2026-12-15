@@ -20,6 +20,7 @@
 #include "radar_mem.h"
 #include "radar_photo.h"
 #include "radar_types.h"
+#include "radar_airlines.h"
 
 LV_FONT_DECLARE(jost_12)
 LV_FONT_DECLARE(jost_14)
@@ -566,11 +567,18 @@ static const char *type_text(const rm_ac_t *a)
 /* the registration under the callsign (none when it is the title: no callsign) */
 static const char *reg_text(const rm_ac_t *a) { return a->d.flight[0] ? a->d.reg : ""; }
 
+/* who flies it: the feed's operator, or the airline of the callsign (radar_airlines.h), or "" */
+static const char *op_name(const rm_ac_t *a)
+{
+    const char *name = a->d.op[0] ? a->d.op : ra_operator(a->d.flight);
+    return name ? name : "";
+}
+
 /* operator and registration */
 static void op_text(const rm_ac_t *a, char *buf, size_t n)
 {
-    const char *reg = reg_text(a);
-    snprintf(buf, n, "%s%s%s", a->d.op, a->d.op[0] && reg[0] ? " \xC2\xB7 " : "", reg);
+    const char *op = op_name(a), *reg = reg_text(a);
+    snprintf(buf, n, "%s%s%s", op, op[0] && reg[0] ? " \xC2\xB7 " : "", reg);
 }
 
 /* only when it changed: a label set again is laid out and drawn again */
@@ -603,8 +611,8 @@ static void card_update(void)
     set_hidden(s_card_reg, !reg_text(a)[0]);
     set_text(s_card_type, type_text(a));
     set_hidden(s_card_type, !lv_label_get_text(s_card_type)[0]);
-    set_text(s_card_op, a->d.op);
-    set_hidden(s_card_op, !a->d.op[0]);
+    set_text(s_card_op, op_name(a));
+    set_hidden(s_card_op, !op_name(a)[0]);
     set_hidden(s_card_img, !photo);
     set_text(s_card_credit, photo ? s_photo_credit : "");
     set_hidden(s_card_credit, !photo || !s_photo_credit[0]);
@@ -1726,6 +1734,7 @@ size_t radar_ui_describe(char *buf, size_t n, int what)
                 k = put(buf, n, k, "card %d %d photo %d type %s\n", (int)lv_obj_get_y(s_card),
                         (int)(lv_obj_get_y(s_card) + lv_obj_get_height(s_card)), !lv_obj_is_hidden(s_card_img),
                         lv_label_get_text(s_card_type));
+            if (!lv_obj_is_hidden(s_card)) k = put(buf, n, k, "card_op %s\n", lv_label_get_text(s_card_op));
             if (!lv_obj_is_hidden(s_apc) && !lv_obj_is_hidden(s_apc_go)) {
                 lv_area_t a;
                 lv_obj_get_coords(s_apc_go, &a);
