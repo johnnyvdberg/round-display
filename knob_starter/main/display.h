@@ -37,6 +37,15 @@ esp_err_t display_read_reg(uint8_t cmd, uint8_t *out, size_t n);
 
 /* Running totals since boot: refresh cycles flushed, pixels sent, TE sync active. */
 void      display_stats(uint32_t *frames, uint32_t *pixels, bool *te_synced);
+/* Running totals since boot, microseconds (they wrap after 71 minutes: take differences).
+ * Times are lv_timer_handler() passes less the wait for the panel's V-blank, which only paces:
+ *   frame_us  passes that sent a frame: the cost of drawing and sending frames
+ *   busy_us   every pass: how much of the time LVGL was working. Near 100% of the wall time,
+ *             the frame rate is capped by drawing; well below it, by the refresh period or
+ *             by nothing having changed.
+ *   te_us     the V-blank waits left out of both */
+void      display_times(uint32_t *frame_us, uint32_t *busy_us, uint32_t *te_us);
+uint32_t  display_frame_max_take(void);   /* the longest frame_us since the last call, then 0 */
 unsigned  display_stack_left(void);
 /* The serial console's touch: pressed for ms, moving from (x1, y1) to (x2, y2) in screen
  * coordinates, then released. Replaces a touch still being injected. */

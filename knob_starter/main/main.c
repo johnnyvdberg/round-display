@@ -13,6 +13,7 @@
  * in reset. Power: power.h (CPU clock, light sleep while the screen is off, wake sources).
  */
 #include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/i2c_master.h"
@@ -282,30 +283,47 @@ static void apply_settings(void)
 }
 
 #if BOARD_SHOW_FPS
-/* Once per second: refresh cycles/s, how much of the screen was sent, TE sync state. */
+/* Once per second: refresh cycles/s, what a frame cost (display_times: average and worst,
+ * V-blank waits left out), how much of the second LVGL was working, how much of the screen was
+ * sent, TE sync state. Capped by drawing: load near 100%, frame time near 1000/fps. */
 static void update_fps(void)
 {
-    static uint32_t last_f, last_p;
+    static uint32_t last_f, last_p, last_fus, last_bus;
     static int64_t last_t;
     int64_t now = esp_timer_get_time();
     if (now - last_t < 1000000) return;
-    uint32_t f, p;
+    uint32_t f, p, fus, bus;
     bool te;
     display_stats(&f, &p, &te);
+    display_times(&fus, &bus, NULL);
+    uint32_t max_us = display_frame_max_take();
     float secs = (now - last_t) / 1e6f;
-    unsigned fps = (unsigned)((f - last_f) / secs + 0.5f);
+    uint32_t frames = f - last_f;
+    unsigned fps = (unsigned)(frames / secs + 0.5f);
     unsigned screens = (unsigned)((p - last_p) * 100.0f / (BOARD_LCD_H_RES * BOARD_LCD_V_RES) / secs + 0.5f);
-    last_f = f; last_p = p; last_t = now;
+    unsigned avg10 = frames ? (unsigned)(((fus - last_fus) / frames + 50) / 100) : 0;   /* 0.1 ms */
+    unsigned load = (unsigned)((bus - last_bus) / (secs * 1e4f) + 0.5f);              /* % */
+    last_f = f; last_p = p; last_fus = fus; last_bus = bus; last_t = now;
     /* Debug > FPS counter or the stress test; in the radar, its own Settings > FPS */
     if (s_ota || (s_radar ? !radar_fps_wanted() : !ui_fps_wanted())) return;
-    char txt[48];
-    snprintf(txt, sizeof txt, "%u fps  %u%% scr/s%s", fps, screens, te ? "  TE" : "");
+    char txt[112];
+    snprintf(txt, sizeof txt, "%u fps  %u.%u ms  max %u\nload %u%%  %u%% scr/s%s", fps, avg10 / 10,
+             avg10 % 10, (unsigned)((max_us + 500) / 1000), load, screens, te ? "  TE" : "");
+    if (s_radar) {
+        size_t len = strlen(txt);
+        radar_perf_text(txt + len, sizeof txt - len);
+    }
     if (display_lock(20)) {
-        if (s_radar) radar_fps(txt);
-        else ui_set_fps(txt);
+        if (s_radar) radar_fps(txt);              /* every line: its label has the room */
+        else {                                    /* the first line: the next screen starts below */
+            char line[40];
+            snprintf(line, sizeof line, "%.*s", (int)strcspn(txt, "\n"), txt);
+            ui_set_fps(line);
+        }
         display_unlock();
     }
     /* internal RAM headroom, for sizing BOARD_LCD_BUF_LINES */
+    for (char *nl = strchr(txt, '\n'); nl; nl = strchr(nl, '\n')) *nl = ' ';
     ESP_LOGI(TAG, "%s  int free/min %u/%u  lvgl stack left %u  app stack left %u", txt,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), display_stack_left(),

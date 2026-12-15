@@ -554,10 +554,12 @@ static void test_settings(void)
     tap_seg(1, 4);                                     /* fps on */
     STATE_HAS("fps 1");
     CHECK(radar_ui_fps_wanted());
+    radar_ui_fps("58 fps  14.2 ms  max 31\nload 83%  41% scr/s  TE\nbg 4/s  38 ms  max 52 (core 0)");
     tap_seg(2, 4);                                     /* the zoom label off */
     STATE_HAS("zoomlabel 0");
     press(180, 180, 80);
     STATE_HAS("open -");
+    shot("fps");
     main_ring(M_EXIT);
     CHECK(s_exits == 1);
     close_scope();

@@ -53,7 +53,8 @@ page can't read the feed directly) or airplanes.live (with an API key).
   - **Position:** Home and the airports the map was baked around (below); the one in use is
     tinted.
   - **Settings:** Status (the aircraft count and the age of the last answer at the bottom; an
-    error or a stale feed shows whatever this says), FPS (frames a second under the range),
+    error or a stale feed shows whatever this says), FPS (under the range: frames a second, frame time, LVGL load, and the background drawn on core 0;
+    see [reading it](performance.md#reading-the-fps-counter)),
     Zoom (the range, big, for a moment while the knob zooms), and the aircraft limit: a tap
     goes 50, 100, 200, All. Past the limit the knob leaves out aircraft on the ground first,
     then light aircraft, helicopters, jets and heavies, the farthest first in each; the selected

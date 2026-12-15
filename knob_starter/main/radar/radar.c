@@ -110,14 +110,23 @@ static void photo_ready(uint32_t hex, const uint16_t *px, int w, int h, const ch
  * under the lock. A newer request while it draws: once more after (the notification counts). */
 static TaskHandle_t s_bg_task;
 static void bg_kick(void) { xTaskNotifyGive(s_bg_task); }
+/* radar_perf_text(): backgrounds drawn here and their time, running totals (us wraps: differences) */
+static volatile uint32_t s_bg_n, s_bg_us, s_bg_max_us;
 
 static void bg_task(void *arg)
 {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         power_render_begin();
+        int64_t t0 = esp_timer_get_time();
         bool drawn = radar_ui_bg_work();
+        uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
         power_render_end();
+        if (drawn) {
+            s_bg_us += us;
+            if (us > s_bg_max_us) s_bg_max_us = us;
+            s_bg_n++;
+        }
         if (drawn && display_lock(-1)) {
             radar_ui_bg_swap();
             display_unlock();
@@ -285,6 +294,22 @@ const char *radar_console(int argc, char **argv)
 
 bool radar_fps_wanted(void) { return s_on && radar_ui_fps_wanted(); }
 void radar_fps(const char *text) { radar_ui_fps(text); }
+
+void radar_perf_text(char *buf, size_t n)
+{
+    static uint32_t last_n, last_us;
+    static int64_t last_t;
+    int64_t now = esp_timer_get_time();
+    uint32_t cnt = s_bg_n, us = s_bg_us, max_us = s_bg_max_us;
+    s_bg_max_us = 0;
+    float secs = last_t ? (now - last_t) / 1e6f : 1.0f;
+    uint32_t k = cnt - last_n;
+    unsigned avg = k ? (unsigned)(((us - last_us) / k + 500) / 1000) : 0;
+    last_n = cnt; last_us = us; last_t = now;
+    if (!s_bg_task) { snprintf(buf, n, "\nbg on the lvgl task"); return; }
+    snprintf(buf, n, "\nbg %u/s  %u ms  max %u (core 0)", (unsigned)(k / secs + 0.5f), avg,
+             (unsigned)((max_us + 500) / 1000));
+}
 
 void radar_sleep(void) { radar_net_pause(true); }
 void radar_wake(void) { radar_net_pause(false); }

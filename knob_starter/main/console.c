@@ -189,15 +189,22 @@ static const char *cmd_perf(int argc, char **argv)
     if (!a || !b) { free(a); free(b); return "out of memory"; }
     snap_take(a);
 #endif
+    uint32_t fu0, bu0, tu0, fu1, bu1, tu1;
     int64_t t0 = esp_timer_get_time();
     display_stats(&f0, &p0, &te);
+    display_times(&fu0, &bu0, &tu0);
     vTaskDelay(pdMS_TO_TICKS(ms));
     display_stats(&f1, &p1, &te);
+    display_times(&fu1, &bu1, &tu1);
     float secs = (float)(esp_timer_get_time() - t0) / 1e6f;
     printf("window %.2f s  screen %s\n", secs, view_name());
     printf("fps %.1f  screens/s %.2f  px/frame %u  te %s\n", (f1 - f0) / secs,
            (float)(p1 - p0) / (BOARD_LCD_H_RES * BOARD_LCD_V_RES) / secs,
            f1 != f0 ? (unsigned)((p1 - p0) / (f1 - f0)) : 0, te ? "on" : "off");
+    /* load near 100%: the frame rate is capped by drawing (display.h, display_times) */
+    printf("frame %.2f ms  lvgl load %.1f%%  v-blank wait %.1f%%\n",
+           f1 != f0 ? (fu1 - fu0) / 1000.0f / (f1 - f0) : 0.0f, (bu1 - bu0) / (secs * 1e4f),
+           (tu1 - tu0) / (secs * 1e4f));
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY && CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
     snap_take(b);
     printf("cpu%%  lvgl %.1f  app %.1f  idle0 %.1f  idle1 %.1f\n", task_cpu(a, b, "lvgl"),

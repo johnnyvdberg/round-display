@@ -69,6 +69,7 @@ static uint8_t s_bl_duty = 255;
 
 /* stats */
 static volatile uint32_t s_frames, s_pixels;
+static volatile uint32_t s_frame_us, s_busy_us, s_te_wait_us, s_frame_max_us;   /* display_times */
 
 /* tearing effect */
 static SemaphoreHandle_t s_te_sem;
@@ -362,13 +363,13 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
     bool last = lv_display_flush_is_last(disp);
 #if BOARD_LCD_TE_SYNC
     if (s_te_ok && !s_cycle_started && s_frame_px <= BOARD_LCD_TE_MAX_PX) {
-#if BOARD_PROFILE
         int64_t t0 = esp_timer_get_time();
-#endif
         xSemaphoreTake(s_te_sem, 0);                         /* drop a stale pulse        */
         xSemaphoreTake(s_te_sem, pdMS_TO_TICKS(25));         /* wait for the next V-blank */
+        uint32_t waited = (uint32_t)(esp_timer_get_time() - t0);
+        s_te_wait_us += waited;
 #if BOARD_PROFILE
-        s_cyc_te_us += (uint32_t)(esp_timer_get_time() - t0);
+        s_cyc_te_us += waited;
 #endif
     }
 #endif
@@ -495,6 +496,8 @@ static void lvgl_task(void *arg)
         }
         if (display_lock(-1)) {
             power_render_begin();                 /* 240 MHz while LVGL works, then back down */
+            int64_t t0 = esp_timer_get_time();
+            uint32_t f0 = s_frames, te0 = s_te_wait_us;
 #if BOARD_PROFILE
             prof_handler_start();
             delay = lv_timer_handler();
@@ -502,6 +505,13 @@ static void lvgl_task(void *arg)
 #else
             delay = lv_timer_handler();
 #endif
+            /* display_times(): the pass, less its V-blank wait */
+            uint32_t us = (uint32_t)(esp_timer_get_time() - t0) - (s_te_wait_us - te0);
+            s_busy_us += us;
+            if (s_frames != f0) {
+                s_frame_us += us;
+                if (us > s_frame_max_us) s_frame_max_us = us;
+            }
             power_render_end();
             display_unlock();
         }
@@ -696,6 +706,20 @@ void display_wake(void)
 }
 
 bool display_is_asleep(void) { return s_asleep; }
+
+void display_times(uint32_t *frame_us, uint32_t *busy_us, uint32_t *te_us)
+{
+    if (frame_us) *frame_us = s_frame_us;
+    if (busy_us) *busy_us = s_busy_us;
+    if (te_us) *te_us = s_te_wait_us;
+}
+
+uint32_t display_frame_max_take(void)
+{
+    uint32_t m = s_frame_max_us;
+    s_frame_max_us = 0;            /* a frame ending in between is lost from the max: one sample */
+    return m;
+}
 
 unsigned display_stack_left(void)
 {

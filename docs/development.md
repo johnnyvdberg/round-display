@@ -69,7 +69,7 @@ at boot, haptics open-loop). Rebuild it after pasting the probe output.
 | `BOARD_LCD_TE_SYNC` | 1 | Starts every frame at the panel's V-blank pulse on GPIO48 (TEON 35h), so no tear line. Turns itself off with a log warning if no pulses arrive. |
 | `BOARD_DISPLAY_SLEEP_S` | 30 | Backlight off + panel DISPOFF/SLPIN (~8 mA → ~0.03 mA for the panel) after this many idle seconds. Turning the knob or touching wakes it, and that first input only wakes. 0 = never. |
 | `BOARD_LCD_EVEN_ALIGN` | 1 | Even-coordinate rounder from the vendor demo. The datasheet has no such rule, so try 0 and keep it if nothing glitches (it sends a bit less data). |
-| `BOARD_SHOW_FPS` | 1 | Builds in the fps counter: `fps`, `% of the screen sent per second` and `TE`, on screen and once a second in the log, while *Settings → Debug → FPS counter* or *Stress test* is on (both off at every start). |
+| `BOARD_SHOW_FPS` | 1 | Builds in the fps counter: `fps`, frame time (average, worst), LVGL load, `% of the screen sent per second` and `TE` ([reading it](performance.md#reading-the-fps-counter)), on screen and once a second in the log, while *Settings → Debug → FPS counter* or *Stress test* is on (both off at every start). |
 
 The init table also sets COLMOD to RGB565 explicitly; the panel's power-on default is 18-bit.
 The QSPI clock stays at 40 MHz. The datasheet's 16 ns minimum write cycle caps it at about 62.5 MHz,
@@ -89,7 +89,7 @@ knob_starter has a command line on its USB port (`main/console.c`, on unless `BO
   `radar ac` and `radar apt` (the aircraft and the airport names on the scope, with where they
   are drawn, so a script can tap them);
 - **state:** `info`, `settings`, `mem` (internal/DMA/PSRAM heap, LVGL stack left), `tasks`;
-- **profiling:** `top [ms]` (CPU % per task), `perf [ms]` (fps, pixels, LVGL/app/idle CPU),
+- **profiling:** `top [ms]` (CPU % per task), `perf [ms]` (fps, pixels, frame time, LVGL load, LVGL/app/idle CPU),
   `stress on|off`, `refr [full] [n]` (time one redraw), `bench <n> <command>`, and `lvprof start|stop`
   (LVGL's built-in profiler, when built with `CONFIG_LV_USE_PROFILER_BUILTIN`; see [performance.md](performance.md));
 - **Wi-Fi:** `wifi status|setup|on|off|tcp|selftest` (`tcp` lists the open sockets; `selftest`

@@ -12,6 +12,29 @@ Measured with the serial console (`knob-flash run "refr full 5" "perf 3000" "str
 | Energy flow page | 23–25 fps, ~60 % of a core | 29 fps (its 30 fps tick), 34 % |
 | Internal RAM free at home / Wi-Fi setup open | ~60 KB / ~12 KB | ~75 KB / ~13 KB |
 
+## Reading the fps counter
+
+*Settings → Debug → FPS counter* (in the radar: *Settings → FPS*) shows, once a second:
+
+    58 fps  14.2 ms  max 31          frames sent; a frame's average and worst cost
+    load 83%  41% scr/s  TE          LVGL busy; share of the screen sent per second; V-blank sync
+    bg 4/s  38 ms  max 52 (core 0)   radar only: backgrounds drawn off the drawing core
+
+The frame time is the LVGL pass that sent the frame (layout, drawing, waiting for the QSPI DMA),
+less any wait for the panel's V-blank: that wait only paces. *load* is the share of the second LVGL
+spent in such passes, frames or not. The home screen shows the first line only; the log line and
+`perf [ms]` on the console have everything.
+
+- **Capped by drawing:** load near 100 %, and the frame time near 1000 / fps (60 fps is 16.7 ms).
+  Something on screen is too slow to draw: `refr full`, `lvprof` and `BOARD_PROFILE` say what.
+- **Not capped:** load well below 100 %. A low fps then means nothing changed (LVGL sends only what
+  changed), or an animation's own tick (the energy flow page: 30 fps).
+- **A high max with a low average:** single slow frames (a background redraw under the lock, a
+  screen opening): stutter rather than a low rate.
+- **Radar *bg*:** drawn on core 0 while LVGL goes on on core 1, so its time is not in the frame time.
+  When it is long, the map lags behind (new paths show late) but the fps doesn't drop. Zooming and
+  centring draw the background in the frame itself: those frames show in *max*.
+
 What did it, in order of effect (LVGL's own profiler, `CONFIG_LV_USE_PROFILER_BUILTIN` and the
 `lvprof start|stop` console command, showed time spread thinly over every widget drawn, with gaps
 between calls: code waiting on flash):

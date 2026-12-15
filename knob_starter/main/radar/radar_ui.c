@@ -1597,7 +1597,11 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     lv_obj_align(s_range, LV_ALIGN_TOP_MID, 0, 16);
     s_status = text(s_fg, &jost_12, C_MUTED);
     lv_obj_align(s_status, LV_ALIGN_BOTTOM_MID, 0, -14);
-    s_fps = text(s_fg, &jost_12, C_FAINT);           /* Settings > FPS: under the range */
+    s_fps = text(s_fg, &jost_12, C_MUTED);           /* Settings > FPS: under the range */
+    lv_obj_set_style_bg_color(s_fps, lv_color_black(), 0);   /* readable over traffic */
+    lv_obj_set_style_bg_opa(s_fps, LV_OPA_70, 0);
+    lv_obj_set_style_radius(s_fps, 6, 0);
+    lv_obj_set_style_pad_hor(s_fps, 6, 0);
     lv_obj_align(s_fps, LV_ALIGN_TOP_MID, 0, 36);
     lv_obj_set_hidden(s_fps, !s_prefs.fps);
     s_flash = lv_obj_create(s_fg);                  /* the zoom, big, for a moment */

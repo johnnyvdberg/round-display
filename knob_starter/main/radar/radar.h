@@ -5,6 +5,7 @@
  * the knob's normal mode. A crash in the radar boots back into normal mode. */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 
 bool radar_boot_requested(void);   /* at boot: the radar was asked for (asks once) */
 void radar_request(void);          /* restart into the radar */
@@ -15,6 +16,9 @@ bool radar_knob(int delta);        /* zoom; false at the end of the range */
 /* Settings > FPS in the radar's ring: wanted, and the text (display lock held) */
 bool radar_fps_wanted(void);
 void radar_fps(const char *text);
+/* the fps text's radar line: backgrounds drawn on core 0 per second, their average and worst
+ * time since the last call (once a second, from main.c) */
+void radar_perf_text(char *buf, size_t n);
 void radar_sleep(void);            /* the screen went off: no Wi-Fi, no polls */
 void radar_wake(void);             /* back on: the scope as it was, polls again */
 bool radar_active(void);
