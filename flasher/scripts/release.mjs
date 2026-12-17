@@ -12,7 +12,7 @@
 // --offline: --no-ink and no esptool download either. For quick local smoke tests.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, chmodSync, copyFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, chmodSync, copyFileSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -77,6 +77,21 @@ async function download(url, file) {
   } catch {
     sh('curl', ['-sSfL', '-o', file, url]);          /* honours HTTPS_PROXY */
   }
+}
+
+// a macOS executable or library (thin or universal), by its magic number
+function isMachO(p) {
+  const b = Buffer.alloc(4);
+  const fd = openSync(p, 'r');
+  try { readSync(fd, b, 0, 4, 0); } finally { closeSync(fd); }
+  return [0xfeedfacf, 0xcffaedfe, 0xfeedface, 0xcefaedfe, 0xcafebabe, 0xbebafeca].includes(b.readUInt32BE(0));
+}
+
+// what signs macOS binaries here: Apple's codesign on a Mac, else rcodesign (RCODESIGN or PATH)
+function macSigner() {
+  if (process.platform === 'darwin') return 'codesign';
+  const rc = process.env.RCODESIGN || 'rcodesign';
+  return spawnSync(rc, ['--version'], { stdio: 'ignore' }).status === 0 ? rc : null;
 }
 
 async function fetchEsptool(target, dest) {
@@ -166,15 +181,25 @@ async function main() {
     }
     writeFileSync(join(out, 'README.txt'), README);
 
-    if (t.startsWith('darwin') && process.platform === 'darwin') {
-      // Unsigned arm64 binaries are killed by macOS; an ad-hoc signature is enough to run.
-      const sign = (p) => sh('codesign', ['--force', '--sign', '-', p]);
-      sign(join(out, exe));
-      if (existsSync(join(out, 'esptool'))) {
-        for (const f of readdirSync(join(out, 'esptool'))) {
-          const p = join(out, 'esptool', f);
-          if (statSync(p).isFile() && (statSync(p).mode & 0o111)) sign(p);
+    if (t.startsWith('darwin')) {
+      // Unsigned arm64 binaries are killed by macOS; an ad-hoc signature is enough to run. Bun's
+      // own can't be relied on (its x64 one doesn't match what it appends), so sign again: with Apple's codesign on a Mac,
+      // elsewhere with rcodesign (apple-codesign), which makes the same ad-hoc signature.
+      const signer = macSigner();
+      const sign = (p, id) => signer === 'codesign' ? sh('codesign', ['--force', '--sign', '-', p])
+        : sh(signer, ['sign', '--binary-identifier', id, p], { stdio: ['ignore', 'ignore', 'inherit'] });
+      if (signer) {
+        sign(join(out, exe), 'knob-flash');
+        if (existsSync(join(out, 'esptool'))) {
+          for (const f of readdirSync(join(out, 'esptool'))) {
+            const p = join(out, 'esptool', f);
+            if (statSync(p).isFile() && isMachO(p)) sign(p, f);
+          }
         }
+      } else if (process.env.CI) {
+        throw new Error('no codesign or rcodesign to sign the macOS binaries: macOS would kill them');
+      } else {
+        console.warn('  NOT SIGNED (no codesign or rcodesign): Apple Silicon Macs will kill it');
       }
     }
 

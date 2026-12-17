@@ -48,7 +48,10 @@ KNOB_CLI_BIN=../dist/linux-x64/knob-flash node --test test/flasher.test.mjs   # 
 ```
 
 `--no-ink` builds the plain-text UI only (no npm packages needed). The Bun cross-compile runtimes and
-esptool come straight from their GitHub releases.
+esptool come straight from their GitHub releases. The macOS builds need an ad-hoc signature or Apple
+Silicon kills them: on a Mac `codesign` makes it, elsewhere
+[rcodesign](https://github.com/indygreg/apple-platform-rs/releases) (on the PATH, or `RCODESIGN=`), as CI
+does. Without either, the macOS zips come out unsigned, with a warning (and CI fails).
 
 To run from source without compiling, use `./flash.sh` (macOS/Linux) or `flash.cmd` (Windows). This needs Node 18+ and esptool.
 

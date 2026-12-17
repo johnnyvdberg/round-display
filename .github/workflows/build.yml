@@ -98,15 +98,29 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.images.outputs.build) }}
+    env:
+      # ccache keeps what compiled last time (ESP-IDF's ~1,500 files barely change): a cold build
+      # is ~4 min, a warm one ~1
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 400M
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.project }}-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.project }}-${{ matrix.target }}-
       - name: Build ${{ matrix.project }}
         shell: bash
         run: |
           . $IDF_PATH/export.sh
+          command -v ccache >/dev/null || { apt-get update -qq && apt-get install -y -qq ccache; }
+          ccache -z
           cd ${{ matrix.project }}
           idf.py set-target ${{ matrix.target }}
-          idf.py build 2>&1 | tee build.log
+          idf.py --ccache build 2>&1 | tee build.log
+          ccache -s
           # our code builds without warnings (ESP-IDF's and components' own don't count)
           if grep -E "^(\.\./)*main/.*warning:|/${{ matrix.project }}/main/.*warning:" build.log; then exit 1; fi
           cd build
@@ -176,17 +190,19 @@ jobs:
     # Release builds only. Firmware failures must not block the flasher itself (factory
     # restore still works). An image not built here: the committed copy in firmware/.
     if: ${{ !cancelled() && needs.test.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            targets: linux-x64 linux-arm64 windows-x64
-          - os: macos-latest
-            targets: darwin-arm64 darwin-x64
-    runs-on: ${{ matrix.os }}
+    # All five on Linux: macOS runners can queue for a quarter of an hour, or not come at all.
+    # Bun cross-compiles; rcodesign gives the macOS binaries the ad-hoc signature Apple Silicon
+    # needs, as codesign would on a Mac (macos-check runs one there, when a Mac is free).
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: rcodesign (apple-codesign), pinned
+        run: |
+          v=0.29.0 sum=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+          f=apple-codesign-$v-x86_64-unknown-linux-musl
+          curl -sSfL -o rc.tgz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$v/$f.tar.gz"
+          echo "$sum  rc.tgz" | sha256sum -c -
+          tar -xzf rc.tgz && echo "RCODESIGN=$PWD/$f/rcodesign" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - uses: oven-sh/setup-bun@v2
@@ -198,14 +214,36 @@ jobs:
           path: firmware
       - run: bun install
         working-directory: flasher
-      - run: node scripts/release.mjs --targets "${{ matrix.targets }}" ${KNOB_VERSION:+--version "$KNOB_VERSION"}
+      - run: node scripts/release.mjs --targets "linux-x64 linux-arm64 windows-x64 darwin-arm64 darwin-x64" ${KNOB_VERSION:+--version "$KNOB_VERSION"}
         working-directory: flasher
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-artifact@v4
         with:
-          name: knob-flash-${{ matrix.os }}
+          name: knob-flash
           path: dist/*.zip
+
+  macos-check:
+    # The macOS flasher, run on a Mac: signed well enough to start. Nothing waits for it (the
+    # release goes out without), and when no Mac comes the run isn't marked failed for that.
+    needs: binaries
+    if: ${{ !cancelled() && needs.binaries.result == 'success' }}
+    continue-on-error: true
+    timeout-minutes: 10
+    runs-on: macos-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: knob-flash
+          path: dist
+      - name: knob-flash --help, esptool version (Apple Silicon, and Intel under Rosetta)
+        run: |
+          for t in arm64 x64; do
+            mkdir -p "$t" && unzip -q dist/*-darwin-$t.zip -d "$t"
+            codesign --verify --verbose "$t/knob-flash" "$t/esptool/esptool"
+          done
+          arm64/knob-flash --help >/dev/null && arm64/esptool/esptool version
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then arch -x86_64 x64/knob-flash --help >/dev/null; fi
 
   release:
     # !cancelled(): the jobs before it may have skipped "reuse" (nothing to carry over), and a
@@ -217,8 +255,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: knob-flash-*
-          merge-multiple: true
+          name: knob-flash
           path: dist
       - uses: actions/download-artifact@v4
         with:
