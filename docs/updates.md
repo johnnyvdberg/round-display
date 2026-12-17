@@ -6,6 +6,8 @@ network and reads `version.json` from the repository's latest release
 (`https://github.com/<repo>/releases/latest/download/version.json`, `KNOB_OTA_REPO` in menuconfig,
 this repository by default). If that release is newer, it offers **Install**. Exit, or 5 minutes
 without a tap, restarts into normal mode.
+While it installs, its progress goes round the whole screen: the light dial's stripes, a full
+circle from the top, clockwise.
 
 The engine is ESP-IDF's own `esp_https_ota` (TLS with ESP-IDF's certificate bundle, image checks,
 writing the other slot); `main/ota.c` adds what makes it hard to get wrong:

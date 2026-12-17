@@ -3209,9 +3209,68 @@ bool ui_open_usb_drive(void)
 }
 
 /* ----------------------------------------------------------- update ----
- * The update mode's screen (ota.c): what it is doing, a progress bar, Install and Exit. */
-static lv_obj_t *s_upd_scr, *s_upd_text, *s_upd_bar, *s_upd_install, *s_upd_exit;
+ * The update mode's screen (ota.c): what it is doing, its progress round the whole screen (the
+ * dial's stripes, a full circle from the top, clockwise), Install and Exit. The ring shows only
+ * while it installs, when there are no buttons under it. */
+static lv_obj_t *s_upd_scr, *s_upd_text, *s_upd_ring, *s_upd_install, *s_upd_exit;
 static void (*s_upd_cb)(ui_update_button_t);
+static lv_point_t s_upd_in[EN_RING_TICKS], s_upd_out[EN_RING_TICKS];   /* relative to the ring */
+static int s_upd_on = -1;                       /* stripes lit, -1: none drawn yet */
+
+static void upd_ring_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t c;
+    lv_obj_get_coords(s_upd_ring, &c);
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.width = DIAL_W;
+    d.round_start = d.round_end = 1;
+    for (int i = 0; i < EN_RING_TICKS; i++) {
+        d.color = i < s_upd_on ? COLOR_ACCENT : COLOR_OFF;
+        d.p1.x = c.x1 + s_upd_in[i].x;  d.p1.y = c.y1 + s_upd_in[i].y;
+        d.p2.x = c.x1 + s_upd_out[i].x; d.p2.y = c.y1 + s_upd_out[i].y;
+        lv_draw_line(layer, &d);
+    }
+}
+
+static void upd_ring_create(lv_obj_t *parent)
+{
+    const int size = 2 * DIAL_R_OUT + DIAL_W + 4;
+    s_upd_ring = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_upd_ring);
+    lv_obj_set_size(s_upd_ring, size, size);
+    lv_obj_center(s_upd_ring);
+    lv_obj_set_clickable(s_upd_ring, false);
+    lv_obj_set_scrollable(s_upd_ring, false);
+    const float cx = size / 2.0f;
+    for (int i = 0; i < EN_RING_TICKS; i++) {
+        float a = (270.0f + 360.0f * i / EN_RING_TICKS) * (float)M_PI / 180.0f;
+        s_upd_in[i]  = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_IN * cosf(a)),  (int32_t)lroundf(cx + DIAL_R_IN * sinf(a)) };
+        s_upd_out[i] = (lv_point_t){ (int32_t)lroundf(cx + DIAL_R_OUT * cosf(a)), (int32_t)lroundf(cx + DIAL_R_OUT * sinf(a)) };
+    }
+    lv_obj_add_event_cb(s_upd_ring, upd_ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+}
+
+/* percent of the circle lit: only the stripes that change are sent */
+static void upd_ring_set(int percent)
+{
+    int on = (LV_CLAMP(0, percent, 100) * EN_RING_TICKS + 50) / 100;
+    if (on == s_upd_on) return;
+    if (s_upd_on < 0) {
+        lv_obj_invalidate(s_upd_ring);
+    } else {
+        lv_area_t c;
+        lv_obj_get_coords(s_upd_ring, &c);
+        const int pad = DIAL_W / 2 + 2;
+        for (int i = LV_MIN(on, s_upd_on); i < LV_MAX(on, s_upd_on); i++) {
+            lv_area_t a = { c.x1 + LV_MIN(s_upd_in[i].x, s_upd_out[i].x) - pad, c.y1 + LV_MIN(s_upd_in[i].y, s_upd_out[i].y) - pad,
+                            c.x1 + LV_MAX(s_upd_in[i].x, s_upd_out[i].x) + pad, c.y1 + LV_MAX(s_upd_in[i].y, s_upd_out[i].y) + pad };
+            lv_obj_invalidate_area(s_upd_ring, &a);
+        }
+    }
+    s_upd_on = on;
+}
 
 static void upd_install_cb(lv_event_t *e) { if (s_upd_cb) s_upd_cb(UI_UPDATE_INSTALL); }
 static void upd_exit_cb(lv_event_t *e) { if (s_upd_cb) s_upd_cb(UI_UPDATE_EXIT); }
@@ -3226,12 +3285,7 @@ void ui_update_open(void (*on_button)(ui_update_button_t b))
     s_upd_text = label(s_upd_scr, &jost_16, COLOR_TEXT, -24);
     lv_obj_set_width(s_upd_text, 260);
     lv_label_set_long_mode(s_upd_text, LV_LABEL_LONG_MODE_WRAP);
-    s_upd_bar = lv_bar_create(s_upd_scr);
-    lv_obj_set_size(s_upd_bar, 200, 8);
-    lv_obj_set_style_bg_color(s_upd_bar, COLOR_OFF, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_upd_bar, COLOR_ACCENT, LV_PART_INDICATOR);
-    lv_bar_set_range(s_upd_bar, 0, 100);
-    lv_obj_align(s_upd_bar, LV_ALIGN_CENTER, 0, 56);
+    upd_ring_create(s_upd_scr);
     s_upd_install = pill(s_upd_scr, "Install", 104, COLOR_ACCENT, upd_install_cb);
     lv_obj_set_style_text_color(lv_obj_get_child(s_upd_install, 0), COLOR_ON_ACC, 0);
     s_upd_exit = pill(s_upd_scr, "Exit", 104, COLOR_BUTTON, upd_exit_cb);
@@ -3243,8 +3297,8 @@ void ui_update_show(const char *text, int percent, bool install, bool exit)
 {
     if (!s_upd_scr) return;
     set_text(s_upd_text, text);
-    lv_obj_set_hidden(s_upd_bar, percent < 0);
-    if (percent >= 0) lv_bar_set_value(s_upd_bar, percent > 100 ? 100 : percent, LV_ANIM_OFF);
+    if (lv_obj_is_hidden(s_upd_ring) != (percent < 0)) lv_obj_set_hidden(s_upd_ring, percent < 0);
+    if (percent >= 0) upd_ring_set(percent);
     lv_obj_set_hidden(s_upd_install, !install);
     lv_obj_set_hidden(s_upd_exit, !exit);
     lv_obj_align(s_upd_install, LV_ALIGN_CENTER, exit ? -58 : 0, 112);
