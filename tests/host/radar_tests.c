@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "radar/radar_gfx.h"
+#include "radar/radar_wxmap.h"
 #include "radar/radar_json.h"
 #include "radar/radar_map.h"
 #include "radar/radar_model.h"
@@ -394,6 +395,111 @@ static void test_types(void)
     CHECK(rt_name("A19N") && rt_name("V22") && rt_name("ZZZZ") == NULL && rt_name("") == NULL && rt_name(NULL) == NULL);
 }
 
+/* the rain radar's grid: which tiles, their colours, copies, and the picture on the scope */
+static void test_wx(void)
+{
+    puts("rain radar grid");
+    double lat = 51.82, lon = 4.30;                    /* Abbenbroek */
+    CHECK(wx_zoom(2.5f, lat) == WX_ZMAX);              /* close in: the finest there is */
+    CHECK(wx_zoom(160, lat) == 6);                     /* 0.81 NM a pixel, the screen's 0.89 */
+    CHECK(wx_zoom(40, lat) == WX_ZMAX);
+    int tx0, ty0, nx, ny;
+    for (int z = 0; z <= WX_ZMAX; z++)
+        for (float r = 2.5f; r <= 160; r *= 2) {
+            wx_span(lat, lon, r, z, &tx0, &ty0, &nx, &ny);
+            CHECK(nx >= 1 && ny >= 1 && nx <= WX_SIDE && ny <= WX_SIDE);
+            CHECK(tx0 >= 0 && ty0 >= 0 && tx0 + nx <= 1 << z && ty0 + ny <= 1 << z);
+        }
+    /* at the zoom it would pick, every range fits: the scope's edge inside the tiles */
+    for (float r = 2.5f; r <= 160; r *= 1.19f) {
+        int z = wx_zoom(r, lat);
+        wx_span(lat, lon, r, z, &tx0, &ty0, &nx, &ny);
+        double world = (double)(WX_TILE << z), k = cos(lat * GEO_RAD);
+        double x0 = (lon - r / 60 / k + 180) / 360 * world, x1 = (lon + r / 60 / k + 180) / 360 * world;
+        CHECK(x0 >= tx0 * WX_TILE && x1 <= (tx0 + nx) * WX_TILE);
+    }
+    wx_span(lat, lon, 20, 7, &tx0, &ty0, &nx, &ny);
+    CHECK(tx0 == 65 && ty0 == 42);                      /* the tile around 51.8 N 4.3 E at zoom 7 */
+    static wx_grid_t g, h;
+    static uint8_t rgba[WX_TILE * WX_TILE * 4];
+    wx_begin(&g, 100, 7, 64, 41, 3, 3);
+    CHECK(!wx_covers(&g, 100, 7, 65, 42, 1, 1));
+    for (int i = 0; i < WX_TILE * WX_TILE; i++) {      /* 300 colours, and nothing: the palette fills */
+        uint32_t c = i % 7 == 0 ? 0 : 0xFF000000u | (uint32_t)(i % 300) * 0x010203u;
+        memcpy(&rgba[i * 4], &c, 4);
+    }
+    CHECK(!wx_put(&g, 70, 42, rgba, WX_TILE, WX_TILE));   /* not one of its tiles */
+    CHECK(wx_put(&g, 65, 42, rgba, WX_TILE, WX_TILE));
+    CHECK(g.n_pal == WX_COLORS);
+    CHECK(wx_has(&g, 100, 7, 65, 42) && !wx_has(&g, 101, 7, 65, 42) && !wx_has(&g, 100, 6, 65, 42));
+    CHECK(wx_covers(&g, 100, 7, 65, 42, 1, 1) && !wx_covers(&g, 100, 7, 64, 41, 3, 3));
+    CHECK(g.px[(41 - 41 + 1) * WX_TILE * WX_W + 1 * WX_TILE] == 0);   /* tile 65, 42's first pixel: none */
+    uint8_t k1 = g.px[WX_TILE * WX_W + WX_TILE + 1];
+    CHECK(k1 && g.rgba[k1] == (0xFF000000u | 0x010203u));
+    /* a copy into a grid of other tiles: the same colours, its own palette */
+    wx_begin(&h, 100, 7, 65, 42, 2, 2);
+    CHECK(!wx_copy(&h, &g, 66, 43));                   /* g hasn't that one */
+    CHECK(wx_copy(&h, &g, 65, 42));
+    CHECK(wx_covers(&h, 100, 7, 65, 42, 1, 1));
+    int same = 0;
+    for (int y = 0; y < WX_TILE; y++)
+        for (int x = 0; x < WX_TILE; x++)
+            same += h.rgba[h.px[y * WX_W + x]] == g.rgba[g.px[(WX_TILE + y) * WX_W + WX_TILE + x]];
+    CHECK(same == WX_TILE * WX_TILE);
+    /* drawn: rain where the tile is, none past the grid, the round screen's corners untouched */
+    static uint16_t px[360 * 360];
+    for (int i = 0; i < 360 * 360; i++) px[i] = 0x1234;
+    gfx_t dst = { px, 360, 360 };
+    geo_home_t c;
+    geo_home(&c, lat, lon);
+    wx_begin(&g, 100, 7, 65, 42, 1, 1);
+    for (int i = 0; i < WX_TILE * WX_TILE; i++) {
+        uint32_t v = 0xFF0000FFu;
+        memcpy(&rgba[i * 4], &v, 4);
+    }
+    CHECK(wx_put(&g, 65, 42, rgba, WX_TILE, WX_TILE));
+    wx_draw(&dst, &g, &c, 180 / 80.0f, 255);            /* 80 NM to the edge */
+    CHECK(px[180 * 360 + 180] != 0x1234);              /* the centre is in tile 65, 42 */
+    CHECK(px[0] == 0x1234 && px[359] == 0x1234);       /* outside the round screen */
+    /* the tile ends where it should: its west edge at 2.8125 E, ~55 NM west */
+    float ex, ey;
+    geo_xy(&c, lat, 2.8125, &ex, &ey);
+    int edge = 180 + (int)lroundf(ex * 180 / 80.0f);
+    CHECK(px[180 * 360 + edge - 3] == 0x1234 && px[180 * 360 + edge + 3] != 0x1234);
+    wx_draw(&dst, NULL, &c, 9, 255);                   /* nothing, no harm */
+}
+
+/* the symbols between whole pixels: the same symbol, moved */
+static void test_fine_sprites(void)
+{
+    puts("symbols at quarter pixels");
+    static uint64_t m[GFX_MASK];
+    gfx_plane_mask(m, GFX_JET, 30);
+    uint8_t a[GFX_SPRITE * GFX_SPRITE], b[(GFX_SPRITE + 1) * (GFX_SPRITE + 1)];
+    gfx_plane(a, GFX_JET, 30);
+    gfx_plane_from(b, GFX_SPRITE + 1, m, 0, 0);
+    int same = 1;
+    for (int y = 0; y < GFX_SPRITE; y++)
+        for (int x = 0; x < GFX_SPRITE; x++) same &= a[y * GFX_SPRITE + x] == b[y * (GFX_SPRITE + 1) + x];
+    CHECK(same);
+    for (int q = 0; q < 4; q++) {                      /* the centre of mass moves a quarter pixel a step */
+        gfx_plane_from(b, GFX_SPRITE + 1, m, q, 3 - q);
+        double sx = 0, sy = 0, sum = 0;
+        for (int y = 0; y <= GFX_SPRITE; y++)
+            for (int x = 0; x <= GFX_SPRITE; x++) {
+                int v = b[y * (GFX_SPRITE + 1) + x];
+                sx += v * x;
+                sy += v * y;
+                sum += v;
+            }
+        static double x0, y0, s0;
+        if (!q) { x0 = sx / sum; y0 = sy / sum; s0 = sum; }
+        NEAR(sx / sum - x0, q * 0.25, 0.02);
+        NEAR(sy / sum - y0, -q * 0.25, 0.02);
+        NEAR(sum, s0, s0 * 0.01);                      /* nothing lost at the sprite's edges */
+    }
+}
+
 int main(void)
 {
     test_json();
@@ -402,6 +508,8 @@ int main(void)
     test_geo_inverse();
     test_map_and_runways();
     test_gfx();
+    test_wx();
+    test_fine_sprites();
     printf("radar: %d checks, %d failed\n", s_checks, s_failed);
     return s_failed != 0;
 }

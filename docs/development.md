@@ -115,7 +115,7 @@ haptics, and settings surviving a flash. Then the radar: the menu item restarts 
 it (the suite waits for it to come back, the USB port may go away meanwhile) and checks the map
 and memory; Wi-Fi and polls; the knob's zoom and its ends; tapping an aircraft, its card and
 details; tapping an airport and Centre here, the centre saved, and back home through Position;
-the Layers ring; redraw cost (`refr full`, `perf` with traffic moving close in); sleep and wake;
+the Layers ring; the Weather layer (a RainViewer picture within 30 s, its credit); redraw cost (`refr full`, `perf` with traffic moving close in); sleep and wake;
 and Exit, which restarts back. Any panic, assert or watchdog in the log fails the test that was
 running, and a reboot during the suite fails it too (the radar's own restarts excepted). Tests
 that need Home Assistant data are skipped without it, and the radar's without Wi-Fi or traffic. `--verbose` shows a failed test's commands and answers,

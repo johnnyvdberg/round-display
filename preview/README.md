@@ -37,6 +37,9 @@ build (the wasm and the radar map are inlined).
     http://127.0.0.1:8000/ (it serves `web/` and relays the feed from `/feed`).
   - **airplanes.live**: real traffic straight from the page, with your API key (entered next to the
     select, kept in the browser's local storage).
+  The radar's **Weather** layer (its Layers ring) shows RainViewer's real rain radar whatever the
+  Traffic select says: the page fetches the tiles the scope needs (RainViewer allows it) and hands
+  them to the firmware's own `radar_wxmap.c`.
 - **Car states:** from the browser console, `haLines('K locked 0\nK door_fl 1')` sends lines as if
   Home Assistant did (the protocol's `K` and `T` lines), to see the car pages and cover in any state.
 - **Redrawn areas** flash pink: what LVGL invalidated and the device would send over QSPI.

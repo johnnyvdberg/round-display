@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "radar_map.h"
 #include "radar_model.h"
+#include "radar_wxmap.h"
 
 enum { RADAR_ROW_WIFI, RADAR_ROW_MAP, RADAR_ROW_TRAFFIC, RADAR_ROWS };
 enum { RADAR_WAIT, RADAR_BUSY, RADAR_OK, RADAR_FAILED };
@@ -15,12 +16,16 @@ enum { RADAR_WAIT, RADAR_BUSY, RADAR_OK, RADAR_FAILED };
 /* What the radar's Layers and Settings rings set; kept by the caller (radar_ui_prefs) */
 #define RADAR_LIMITS 4            /* aircraft shown at most: 50, 100, 200, all */
 typedef struct {
-    uint8_t layers;               /* bit per layer: airports, approaches, paths, vectors, labels */
+    uint8_t layers;               /* bit per layer: airports, approaches, paths, vectors, labels, weather */
     bool status;                  /* the status line: aircraft and the age of the last poll */
     bool fps;                     /* frames a second (radar_ui_fps) */
     bool zoom;                    /* the range, big, on a zoom */
     uint8_t limit;                /* 0..RADAR_LIMITS-1; past it the smallest and farthest go first */
+    uint8_t motion;               /* aircraft moved 20, 30 or 60 times a second (0..RADAR_MOTIONS-1) */
+    bool fine;                    /* at quarter pixels, their symbols in 5 degree steps (else whole
+                                   * pixels, 10 degrees) */
 } radar_prefs_t;
+#define RADAR_MOTIONS 3
 
 typedef struct {
     void (*exit)(void);           /* Exit in the ring menu */
@@ -32,6 +37,9 @@ typedef struct {
     /* a background is ready to be drawn: radar_ui_bg_work in a task of its own, then
      * radar_ui_bg_swap. NULL: drawn at once, under the lock (the host) */
     void (*bg)(void);
+    /* what the scope shows (its centre, centre to edge), for the rain radar; on: the Weather
+     * layer is (radar_ui_wx brings the picture). May be NULL */
+    void (*wx)(bool on, double lat, double lon, float range_nm);
 } radar_ui_cb_t;
 
 void radar_ui_prefs(const radar_prefs_t *p);   /* before radar_ui_open: the kept ones */
@@ -55,6 +63,9 @@ void radar_ui_bg_swap(void);
 /* the selected aircraft's photo, w x h RGB565 big-endian (radar_photo.h; copied), or none (px
  * NULL): for the card if hex is still the one selected */
 void radar_ui_photo(uint32_t hex, const uint16_t *px, int w, int h, const char *credit);
+/* the rain radar's picture for the Weather layer (the UI takes a reference and gives up the one
+ * it had), or none (g NULL) and why it failed: the status line says it */
+void radar_ui_wx(wx_grid_t *g, const char *why);
 float radar_ui_range(void);
 /* for the serial console: the state (screen, zoom, centre, what is open, the loading rows), or
  * the aircraft or airport names on the scope with where they are drawn; text into buf */

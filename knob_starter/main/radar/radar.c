@@ -20,6 +20,7 @@
 #include "radar_net.h"
 #include "radar_photo.h"
 #include "radar_ui.h"
+#include "radar_wx.h"
 #include "settings.h"
 
 static const char *TAG = "radar";
@@ -90,7 +91,8 @@ static void centred_cb(int k)
 static void prefs_cb(const radar_prefs_t *p)
 {
     settings_radar_prefs(p->layers, (p->status ? RADAR_SHOW_STATUS : 0) | (p->fps ? RADAR_SHOW_FPS : 0) |
-                         (p->zoom ? RADAR_SHOW_ZOOM : 0), p->limit);
+                         (p->zoom ? RADAR_SHOW_ZOOM : 0), p->limit,
+                         (uint8_t)((p->motion & RADAR_MOTION_RATE) | (p->fine ? RADAR_MOTION_FINE : 0)));
 }
 
 /* with the display lock held (the UI's): an aircraft was tapped; its photo comes in the photo task */
@@ -101,6 +103,18 @@ static void photo_ready(uint32_t hex, const uint16_t *px, int w, int h, const ch
 {
     if (display_lock(-1)) {
         radar_ui_photo(hex, px, w, h, credit);
+        display_unlock();
+    }
+}
+
+/* the rain radar: what the scope shows (display lock held: the UI's) ... */
+static void wx_cb(bool on, double lat, double lon, float range) { radar_wx_want(on, lat, lon, range); }
+
+/* ... and its picture, in its task: the UI takes a reference, and draws the background again */
+static void wx_ready(wx_grid_t *g, const char *why)
+{
+    if (display_lock(-1)) {
+        radar_ui_wx(g, why);
         display_unlock();
     }
 }
@@ -136,7 +150,7 @@ static void bg_task(void *arg)
 
 /* .bg once its task is there (radar_start): without, the UI draws the background itself */
 static radar_ui_cb_t s_ui_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb, .prefs = prefs_cb,
-                                 .photo = photo_cb };
+                                 .photo = photo_cb, .wx = wx_cb };
 
 static void collect(const rj_ac_t *a, void *ctx)
 {
@@ -234,6 +248,7 @@ void radar_start(void)
     bool net = ok && radar_net_start(&s_net_cb);
     if (ok && !net) ESP_LOGW(TAG, "no Wi-Fi: nothing to show");
     if (net && !radar_photo_start(photo_ready)) ESP_LOGW(TAG, "no aircraft photos: no memory");
+    if (net && !radar_wx_start(wx_ready)) ESP_LOGW(TAG, "no rain radar: no memory");
     ok = ok && rm_init(&s_m, &s_map, s_clat, s_clon);
     s_batch = ok ? RADAR_CALLOC(BATCH, sizeof *s_batch) : NULL;
     ok = ok && s_batch;
@@ -246,7 +261,8 @@ void radar_start(void)
     settings_t set = settings_get();
     const radar_prefs_t prefs = { .layers = set.radar_layers, .status = set.radar_flags & RADAR_SHOW_STATUS,
                                   .fps = set.radar_flags & RADAR_SHOW_FPS, .zoom = set.radar_flags & RADAR_SHOW_ZOOM,
-                                  .limit = set.radar_limit };
+                                  .limit = set.radar_limit, .motion = set.radar_motion & RADAR_MOTION_RATE,
+                                  .fine = set.radar_motion & RADAR_MOTION_FINE };
     if (display_lock(-1)) {
         radar_ui_prefs(&prefs);
         ok = ok && radar_ui_open(&s_map, &s_m, START_ZOOM, centre, s_lat, s_lon);

@@ -131,7 +131,16 @@ static void photo(uint32_t hex, const char *reg)
     s_photo_asked = hex;
     snprintf(s_photo_reg, sizeof s_photo_reg, "%s", reg);
 }
-static const radar_ui_cb_t CB = { .exit = exited, .zoomed = zoomed, .centred = centred, .photo = photo };
+static struct { int calls; bool on; double lat, lon; float range; } s_wx;
+static void wx(bool on, double lat, double lon, float range)
+{
+    s_wx.calls++;
+    s_wx.on = on;
+    s_wx.lat = lat;
+    s_wx.lon = lon;
+    s_wx.range = range;
+}
+static const radar_ui_cb_t CB = { .exit = exited, .zoomed = zoomed, .centred = centred, .photo = photo, .wx = wx };
 
 /* RADAR_SHOTS=dir make ui: the screen as a picture (PPM, round mask), for looking at */
 static void shot(const char *name)
@@ -339,10 +348,10 @@ static void test_aircraft_menu_list(void)
     main_ring(M_LAYERS);                               /* slid onto Layers: its ring */
     STATE_HAS("open layers");
     CHECK(!radar_ui_knob(1));                          /* no zoom under a ring */
-    tap_seg(2, 5);                                     /* Paths on */
-    STATE_HAS("layers 11101");
-    tap_seg(2, 5);
-    STATE_HAS("layers 11001");
+    tap_seg(2, 6);                                     /* Paths on */
+    STATE_HAS("layers 111011");
+    tap_seg(2, 6);
+    STATE_HAS("layers 110011");
     press(180, 180, 80);                               /* the middle: closed */
     STATE_HAS("open -");
     main_ring(M_POSITION);
@@ -538,25 +547,36 @@ static void test_settings(void)
     STATE_HAS("limit 0");
     main_ring(M_SETTINGS);
     STATE_HAS("open settings");
-    tap_seg(3, 4);                                     /* the limit: 50 */
+    tap_seg(3, 6);                                     /* the limit: 50 */
     STATE_HAS("limit 50");
     STATE_HAS("shown 50");
     int drawn = 0;
     for (const char *p = describe(RADAR_DESCRIBE_AIRCRAFT); (p = strstr(p, "ac ")); p++) drawn++;
     CHECK(drawn <= 50);
-    tap_seg(3, 4); tap_seg(3, 4);                      /* 100, 200 */
+    tap_seg(3, 6); tap_seg(3, 6);                      /* 100, 200 */
     STATE_HAS("limit 200");
-    tap_seg(3, 4);                                     /* all */
+    tap_seg(3, 6);                                     /* all */
     STATE_HAS("limit 0");
     STATE_HAS("shown 150");
-    tap_seg(0, 4);                                     /* the status line off */
+    tap_seg(0, 6);                                     /* the status line off */
     STATE_HAS("status 0");
-    tap_seg(1, 4);                                     /* fps on */
+    tap_seg(1, 6);                                     /* fps on */
     STATE_HAS("fps 1");
     CHECK(radar_ui_fps_wanted());
     radar_ui_fps("58 fps  14.2 ms  max 31\nload 83%  41% scr/s  TE\nbg 4/s  38 ms  max 52 (core 0)");
-    tap_seg(2, 4);                                     /* the zoom label off */
+    tap_seg(2, 6);                                     /* the zoom label off */
     STATE_HAS("zoomlabel 0");
+    tap_seg(4, 6);                                     /* motion: 60 a second, then 20, 30, 60 */
+    STATE_HAS("motion 20");
+    tap_seg(4, 6);
+    STATE_HAS("motion 30");
+    tap_seg(4, 6);
+    STATE_HAS("motion 62");                            /* 16 ms: 1000 / 16 */
+    STATE_HAS("fine 1");
+    tap_seg(5, 6);                                     /* quarter pixels off, and on */
+    STATE_HAS("fine 0");
+    tap_seg(5, 6);
+    STATE_HAS("fine 1");
     press(180, 180, 80);
     STATE_HAS("open -");
     shot("fps");
@@ -585,23 +605,114 @@ static void test_zoom(void)
 
 /* LVGL keeps 32 dirty areas a frame and redraws the whole screen past that: busy close-in
  * traffic must not get there */
+/* a picture with a rain cell east of the centre: grid pixels of colour c within r NM of the
+ * point dx NM east of the scope's centre */
+static void rain_cell(wx_grid_t *g, float range, float dx, float r, uint32_t c)
+{
+    double lat = s_model.home.lat, lon = s_model.home.lon;
+    int z = wx_zoom(range, lat), tx0, ty0, nx, ny;
+    wx_span(lat, lon, range, z, &tx0, &ty0, &nx, &ny);
+    wx_begin(g, 1797524400, z, tx0, ty0, nx, ny);
+    static uint8_t rgba[WX_TILE * WX_TILE * 4];
+    double world = (double)(WX_TILE << z), clat = lat, clon = lon + dx / 60.0 / cos(lat * M_PI / 180);
+    for (int j = 0; j < ny; j++)
+        for (int i = 0; i < nx; i++) {
+            for (int y = 0; y < WX_TILE; y++)
+                for (int x = 0; x < WX_TILE; x++) {
+                    double mx = (tx0 + i) * WX_TILE + x + 0.5, my = (ty0 + j) * WX_TILE + y + 0.5;
+                    double plon = mx / world * 360 - 180;
+                    double plat = atan(sinh(M_PI * (1 - 2 * my / world))) * 180 / M_PI;
+                    double ex = (plon - clon) * 60 * cos(clat * M_PI / 180), ny_ = (plat - clat) * 60;
+                    uint32_t v = ex * ex + ny_ * ny_ < r * r ? c : 0;
+                    memcpy(&rgba[(y * WX_TILE + x) * 4], &v, 4);
+                }
+            CHECK(wx_put(g, tx0 + i, ty0 + j, rgba, WX_TILE, WX_TILE));
+        }
+}
+
+static int red_at(int x, int y)
+{
+    uint16_t v = (uint16_t)(s_fb[y * 360 + x] >> 8 | s_fb[y * 360 + x] << 8);
+    return (v >> 11) << 3;
+}
+
+static void test_weather(void)
+{
+    puts("weather: the rain radar under the traffic, its credit, the layer");
+    s_wx.calls = 0;
+    const radar_prefs_t prefs = { .layers = 0x33, .status = true, .zoom = true, .limit = RADAR_LIMITS - 1,
+                                  .motion = RADAR_MOTIONS - 1, .fine = true };
+    radar_ui_prefs(&prefs);
+    open_scope(0, 12);
+    float range = rmap_zoom_nm(&s_map, 12);
+    CHECK(s_wx.calls > 0 && s_wx.on && fabsf(s_wx.range - range) < 0.01f);   /* asked for what it shows */
+    CHECK(fabs(s_wx.lat - s_model.home.lat) < 1e-9);
+    STATE_HAS("layers 110011");
+    radar_ui_wx(NULL, "Rain: HTTP 429");             /* none yet: why */
+    STATE_HAS("line Rain: HTTP 429 | ");
+    static wx_grid_t g1, g2;
+    rain_cell(&g1, range, range / 2, range / 6, 0xFF0000FF);   /* red, opaque, halfway out east */
+    CHECK(g1.n_pal == 2);
+    run(50);
+    const int E = red_at(258, 180), W = red_at(102, 180), P = red_at(270 + 45, 180);   /* clear of the coast */
+    radar_ui_wx(&g1, NULL);
+    run(100);
+    STATE_HAS("line RainViewer");
+    STATE_HAS("wx 1797524400");
+    int east = red_at(258, 180) - E, west = red_at(102, 180) - W, edge = red_at(270 + 45, 180) - P;
+    printf("  redder: east %d, west %d, past the cell %d\n", east, west, edge);
+    CHECK(east > 100 && west == 0 && edge == 0);
+    shot("weather");
+    CHECK(atomic_load(&g1.refs) > 0);
+    /* a new picture: the old one let go, in time */
+    rain_cell(&g2, range, -range / 2, range / 6, 0xFF0000FF);
+    radar_ui_wx(&g2, NULL);
+    radar_ui_polled(true, NULL);                       /* backgrounds drawn again */
+    radar_ui_polled(true, NULL);
+    run(100);
+    CHECK(atomic_load(&g1.refs) == 0);
+    CHECK(red_at(102, 180) - W > 100 && red_at(258, 180) == E);
+    main_ring(M_LAYERS);
+    tap_seg(5, 6);                                     /* weather off: none drawn, none asked for */
+    STATE_HAS("layers 110010");
+    CHECK(!s_wx.on);
+    press(180, 180, 80);
+    run(100);
+    CHECK(red_at(102, 180) == W);
+    STATE_HAS("line 0 aircraft");                      /* no credit without the rain */
+    main_ring(M_LAYERS);
+    tap_seg(5, 6);
+    CHECK(s_wx.on);
+    press(180, 180, 80);
+    close_scope();
+    CHECK(atomic_load(&g2.refs) == 0);                 /* closing lets go of it all */
+}
+
 static void test_redraw_cost(void)
 {
     puts("redraw cost: what moving traffic hands the display");
     static const struct { int zoom, n; double max_pct; } CASE[] = {
         { 12, 40, 6 }, { 4, 80, 15 }, { 0, 80, 25 }, { 0, 150, 40 }, { 2, 150, 30 },
     };
-    for (unsigned k = 0; k < sizeof CASE / sizeof CASE[0]; k++) {
-        open_scope(CASE[k].n, CASE[k].zoom);
-        s_px = s_frames = s_full = s_frame_px = 0;
-        run(3000);
-        double pct = s_frames ? 100.0 * s_px / s_frames / (360 * 360) : 100;
-        printf("  zoom %2d, %3d aircraft: %ld frames, %4.1f%% of the screen a frame, %ld whole\n", CASE[k].zoom,
-               CASE[k].n, s_frames, pct, s_full);
-        CHECK(s_frames > 30);
-        CHECK(s_full == 0);
-        CHECK(pct < CASE[k].max_pct);
-        close_scope();
+    /* the knob's first way (20 moves a second, whole pixels), then the smooth one (60, quarter
+     * pixels): smaller steps, so a frame hands over about as much, but three times as many frames */
+    for (int smooth = 0; smooth < 2; smooth++) {
+        const radar_prefs_t prefs = { .layers = 0x13, .status = true, .zoom = true, .limit = RADAR_LIMITS - 1,
+                                      .motion = smooth ? 2 : 0, .fine = smooth };
+        radar_ui_prefs(&prefs);
+        printf("  %s\n", smooth ? "60 a second, quarter pixels" : "20 a second, whole pixels");
+        for (unsigned k = 0; k < sizeof CASE / sizeof CASE[0]; k++) {
+            open_scope(CASE[k].n, CASE[k].zoom);
+            s_px = s_frames = s_full = s_frame_px = 0;
+            run(3000);
+            double pct = s_frames ? 100.0 * s_px / s_frames / (360 * 360) : 100;
+            printf("  zoom %2d, %3d aircraft: %3ld frames, %4.1f%% of the screen a frame, %ld whole\n", CASE[k].zoom,
+                   CASE[k].n, s_frames, pct, s_full);
+            CHECK(s_frames > (smooth ? 120 : 30));
+            CHECK(s_full == 0);
+            CHECK(pct < CASE[k].max_pct);
+            close_scope();
+        }
     }
     /* nothing moves under a ring: nothing is drawn */
     open_scope(80, 0);
@@ -644,6 +755,7 @@ int main(void)
     test_background_task();
     test_settings();
     test_zoom();
+    test_weather();
     test_redraw_cost();
     printf("radar ui: %d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;

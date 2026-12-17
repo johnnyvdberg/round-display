@@ -52,6 +52,7 @@ typedef struct {
     /* the UI's (the model leaves them be): where it was last drawn, and its label */
     int16_t ui_x, ui_y;
     uint8_t ui_rot, ui_state, ui_label;
+    uint8_t ui_sub;               /* Fine motion: quarter pixels past ui_x, ui_y (x | y << 2) */
     uint8_t ui_cull;              /* past the UI's aircraft limit: not drawn */
 } rm_ac_t;
 

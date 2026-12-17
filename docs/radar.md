@@ -49,7 +49,7 @@ page can't read the feed directly) or airplanes.live (with an API key).
   The knob doesn't zoom while a ring is open.
   - **Layers:** Airports (runways and names), Approaches (the runways in use, a 10 NM line out
     along the final approach), Paths (every aircraft's last 8 minutes), Vectors (where each will
-    be in a minute), Labels. The ones that are on are tinted.
+    be in a minute), Labels, Weather (the rain radar, below). The ones that are on are tinted.
   - **Position:** Home and the airports the map was baked around (below); the one in use is
     tinted.
   - **Settings:** Status (the aircraft count and the age of the last answer at the bottom; an
@@ -59,7 +59,12 @@ page can't read the feed directly) or airplanes.live (with an API key).
     goes 50, 100, 200, All. Past the limit the knob leaves out aircraft on the ground first,
     then light aircraft, helicopters, jets and heavies, the farthest first in each; the selected
     one, an emergency and traffic landing or taking off always stay. The status then says
-    "50 of 61 aircraft".
+    "50 of 61 aircraft". Then two for how smoothly aircraft move: **Motion**, a tap goes 20, 30,
+    60 moves a second (the scope's timer; the display sends at most 60 frames a second), and
+    **Fine**: aircraft drawn at quarter pixels, their symbols turning in 5 degree steps (off:
+    whole pixels, 10 degrees). At 20 NM an airliner crosses a pixel about once a second, so with
+    Fine off it steps; with it on it glides. Both cost drawing time (see
+    [performance.md](performance.md#the-radar)); the knob starts at 60 and Fine.
   - Layers and settings are kept across restarts.
 - **Centre:** home, Rotterdam The Hague, Schiphol, Antwerp, Eindhoven, Brussels, Ostend-Bruges, or
   London Heathrow, Gatwick, Stansted, Luton, City and Southend, from the Position ring. The scope,
@@ -67,6 +72,21 @@ page can't read the feed directly) or airplanes.live (with an API key).
   water, so north stays up and ranges stay true); aircraft, their paths and the runways in use
   carry over. Home stays a dot where it is, and "from you" stays from home. The knob remembers the
   centre for next time.
+- **Weather** (the Layers ring): rain and snow from [RainViewer](https://www.rainviewer.com/)'s
+  radar mosaic, under the aircraft, runways and rings, over the water. Blue to yellow and red for
+  rain, light to heavy; beige for snow. The line over the status says whose it is and how old
+  ("RainViewer · 7 min": a new picture comes every 10 minutes, a few minutes after its time), or
+  why there is none. `radar_wx.c` asks RainViewer which pictures there are every 5 minutes, then
+  fetches the newest one's tiles the scope needs: 256 px PNGs in Web Mercator, at the tile zoom
+  whose pixel is nearest the screen's (zoom 7 at most on RainViewer's free plan, about 0.4 NM a
+  pixel here, so close in a pixel of rain covers several of the screen's: they are blended,
+  not blocky), 1 to 9 tiles of a few KB over one kept-alive connection. stb_image decodes them,
+  their colours go into one indexed grid (`radar_wxmap.c`, up to 3 x 3 tiles), and the
+  background draws it in the scope's own projection: worked out exactly every 8 pixels, linear
+  between, inside the round screen only. A zoom or a new centre fetches only tiles it hasn't
+  got. Nothing at all while the layer is off (not even the memory) or the screen is; after a
+  failure it waits a minute, doubling to 10. In the web preview the page fetches the same tiles
+  (RainViewer sends CORS headers).
 - **Movement** between answers is dead reckoning: along the aircraft's turn at its reported turn
   rate (or the one from its last two tracks), at its ground speed. A new position isn't jumped
   to: over 8 s the aircraft goes from the path it was drawn on (as it moved then, straight on or
@@ -102,19 +122,24 @@ page can't read the feed directly) or airplanes.live (with an API key).
   past the edge, public, no key), or [airplanes.live](https://airplanes.live/) when that fails
   twice (it now asks for an API key, which the knob doesn't have). The radar joins the saved Wi-Fi network itself (set it up on the setup screen first).
 - **Memory:** in PSRAM: the background picture (360 x 360 RGB565, 253 KB), up to 600 aircraft with
-  their paths (~330 KB), the answer (up to 1.5 MB, usually 100-400 KB), the 144 pre-rotated
+  their paths (~330 KB), the answer (up to 1.5 MB, usually 100-400 KB), the 288 pre-rotated
   symbols, the airport, runway and centre tables, the fetch task's stack and mbedTLS's buffers
   (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`; only the feed and the photos use TLS), and the photos' (12 kept, ~160 KB;
-  ~350 KB more while one is decoded). Internal RAM keeps what the
+  ~350 KB more while one is decoded), the rain radar's two grids (~600 KB each, from the first
+  time the Weather layer is on; ~300 KB more while a tile is decoded), the symbols' fine masks
+  (147 KB) and each aircraft's own Fine sprite (~170 KB). Internal RAM keeps what the
   screen needs fast: LVGL's draw buffers.
-- **Drawing:** the background (water, rings, compass, runways, approaches, paths, history dots)
+- **Drawing:** the background (water, rain, rings, compass, runways, approaches, paths, history dots)
   is a picture drawn by `radar_gfx.c` on a zoom, a layer change or an answer. After an answer, a
   tap or a layer change it is drawn off the display lock, in a task of its own on core 0, from a
   snapshot (see [performance.md](performance.md#off-the-drawing-core)); a zoom or a new centre
   draws it at once, so the water and the aircraft change scale together. Over it, one object
-  draws the aircraft. A 50 ms timer moves them and invalidates only the small boxes of those that
-  moved a whole pixel or turned to the next of 36 pre-rotated symbols, so a frame redraws a few
-  small areas, not the scope. See [performance.md](performance.md#the-radar) for what keeps that true in busy traffic.
+  draws the aircraft. A timer (Settings > Motion: every 50, 33 or 16 ms) moves them and
+  invalidates only the small boxes of those that moved (a whole pixel, or a quarter of one with
+  Fine) or turned to the next symbol, so a frame redraws a few small areas, not the scope. The
+  symbols are made when first drawn, 72 a kind (every 5 degrees), each from a mask sampled 4 x 4
+  a pixel; with Fine each aircraft gets its own sprite from that mask, moved by its quarter
+  pixels, made again only when that changes. See [performance.md](performance.md#the-radar) for what keeps that true in busy traffic.
 
 **The cover** (`main/images/radar_cover.c`, the Radar cover's still and the radar's first
 picture) is baked from the map's own water by `tools/make_radar_cover.py`, home at 47.6 NM to the
@@ -144,4 +169,5 @@ the water with it, and far away there is none.
 Map data © [OpenMapTiles](https://openmaptiles.org/) ©
 [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), served by
 OpenFreeMap, shown on the Radar cover, while the radar opens and on its status rows; airports from
-[OurAirports](https://ourairports.com/data/).
+[OurAirports](https://ourairports.com/data/); rain radar from [RainViewer](https://www.rainviewer.com/),
+credited on the scope while it shows.

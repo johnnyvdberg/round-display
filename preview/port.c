@@ -649,6 +649,20 @@ EXPORT(feed_body) int feed_body(uint32_t len)
 }
 EXPORT(feed_failed) void feed_failed(void) { if (s_radar) radar_web_failed(s_why); }
 
+/* the rain radar, fetched by the page (radar_web.h) */
+static int32_t s_wx_need[5];
+static char s_wx_why[48];
+EXPORT(wx_need) int32_t *web_wx_need(uint32_t time) { return s_radar && radar_web_wx_need(time, s_wx_need) ? s_wx_need : 0; }
+EXPORT(wx_on) int web_wx_on(void) { return s_radar && radar_web_wx_need(0, s_wx_need); }
+EXPORT(wx_begin) uint8_t *web_wx_begin(uint32_t time, int z, int tx0, int ty0, int nx, int ny)
+{
+    return s_radar ? radar_web_wx_begin(time, z, tx0, ty0, nx, ny) : 0;
+}
+EXPORT(wx_copy) int web_wx_copy(int tx, int ty) { return s_radar && radar_web_wx_copy(tx, ty); }
+EXPORT(wx_put) int web_wx_put(int tx, int ty) { return s_radar && radar_web_wx_put(tx, ty); }
+EXPORT(wx_text) char *web_wx_text(void) { return s_wx_why; }
+EXPORT(wx_done) void web_wx_done(int failed) { if (s_radar) radar_web_wx_done(failed ? s_wx_why : 0); }
+
 /* the console's "radar [ac|apt]" (0 state, 1 aircraft, 2 airports), for the page and its tests */
 static char s_describe[16384];
 EXPORT(radar_describe) char *radar_describe(int what)

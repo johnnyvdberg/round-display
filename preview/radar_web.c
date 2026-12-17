@@ -23,6 +23,7 @@
 #include "radar/radar_model.h"
 #include "radar/radar_net.h"
 #include "radar/radar_ui.h"
+#include "radar/radar_wxmap.h"
 #include "radar_sim.h"
 
 #define START_ZOOM   17               /* radar.c */
@@ -48,7 +49,16 @@ static void centred_cb(int k)
     rm_centre(&s_m, &s_map, s_clat, s_clon);
     if (s_sim) sim_recentre();
 }
-static const radar_ui_cb_t s_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb };
+/* the rain radar: what the scope shows, for the page to fetch (radar_wx.c's part on the knob) */
+static struct { bool on; double lat, lon; float range; } s_wxw;
+static void wx_cb(bool on, double lat, double lon, float range)
+{
+    s_wxw.on = on;
+    s_wxw.lat = lat;
+    s_wxw.lon = lon;
+    s_wxw.range = range;
+}
+static const radar_ui_cb_t s_cb = { .exit = exit_cb, .zoomed = zoomed_cb, .centred = centred_cb, .wx = wx_cb };
 
 bool radar_web_start(const uint8_t *map, size_t size, bool simulated, uint32_t now_ms)
 {
@@ -147,3 +157,47 @@ bool radar_web_body(const char *json, size_t len, uint32_t now_ms, const char *s
 bool radar_web_knob(int delta) { return radar_ui_knob(delta); }
 bool radar_web_exit(void) { return s_exit; }
 size_t radar_web_describe(char *buf, size_t n, int what) { return radar_ui_describe(buf, n, what); }
+
+/* ------------------------------------------------------------ rain radar ----
+ * As radar_wx.c on the knob, with the page fetching: two grids, the one handed over last kept
+ * for its tiles, the other filled only when nothing draws from it (here: at once, always) */
+static wx_grid_t *s_wxg[2], *s_wx_pub, *s_wx_build;
+static uint8_t *s_wx_rgba;
+
+bool radar_web_wx_need(uint32_t time, int32_t *out)
+{
+    if (!s_ok || !s_wxw.on) return false;
+    int z = wx_zoom(s_wxw.range, s_wxw.lat), tx0, ty0, nx, ny;
+    wx_span(s_wxw.lat, s_wxw.lon, s_wxw.range, z, &tx0, &ty0, &nx, &ny);
+    out[0] = z, out[1] = tx0, out[2] = ty0, out[3] = nx, out[4] = ny;
+    return !time || !wx_covers(s_wx_pub, time, z, tx0, ty0, nx, ny);
+}
+
+uint8_t *radar_web_wx_begin(uint32_t time, int z, int tx0, int ty0, int nx, int ny)
+{
+    if (!s_ok) return NULL;
+    for (int k = 0; k < 2; k++)
+        if (!s_wxg[k] && !(s_wxg[k] = RADAR_CALLOC(1, sizeof *s_wxg[k]))) return NULL;
+    if (!s_wx_rgba && !(s_wx_rgba = RADAR_CALLOC(WX_TILE * WX_TILE, 4))) return NULL;
+    s_wx_build = NULL;
+    for (int k = 0; k < 2 && !s_wx_build; k++)
+        if (s_wxg[k] != s_wx_pub && atomic_load(&s_wxg[k]->refs) == 0) s_wx_build = s_wxg[k];
+    if (!s_wx_build) return NULL;
+    wx_begin(s_wx_build, time, z, tx0, ty0, nx, ny);
+    return s_wx_rgba;
+}
+
+bool radar_web_wx_copy(int tx, int ty) { return s_wx_build && wx_copy(s_wx_build, s_wx_pub, tx, ty); }
+bool radar_web_wx_put(int tx, int ty) { return s_wx_build && wx_put(s_wx_build, tx, ty, s_wx_rgba, WX_TILE, WX_TILE); }
+
+void radar_web_wx_done(const char *why)
+{
+    if (!s_ok) return;
+    if (why || !s_wx_build) {
+        radar_ui_wx(NULL, why ? why : "Rain: no picture");
+    } else {
+        s_wx_pub = s_wx_build;
+        radar_ui_wx(s_wx_pub, NULL);
+    }
+    s_wx_build = NULL;
+}

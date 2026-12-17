@@ -20,3 +20,10 @@ void gfx_dot(gfx_t *g, float cx, float cy, float r, uint32_t rgb, int alpha);
 #define GFX_SPRITE 16
 enum { GFX_LIGHT, GFX_JET, GFX_HEAVY, GFX_HELI, GFX_KINDS };
 void gfx_plane(uint8_t *a8, int kind, float deg);
+/* the same symbol sampled 4 x 4 a pixel, a bit a sample: GFX_MASK rows of GFX_MASK bits (bit x
+ * of row y), its centre between samples 31 and 32 */
+#define GFX_MASK (GFX_SPRITE * 4)
+void gfx_plane_mask(uint64_t *mask, int kind, float deg);
+/* a size x size sprite (A8) from a mask, moved right by qx and down by qy quarter pixels (0-3):
+ * aircraft between whole pixels. At size GFX_SPRITE and 0, 0 it is gfx_plane's */
+void gfx_plane_from(uint8_t *a8, int size, const uint64_t *mask, int qx, int qy);

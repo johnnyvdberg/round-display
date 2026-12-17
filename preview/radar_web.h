@@ -13,3 +13,12 @@ void   radar_web_failed(const char *why);                      /* a poll that di
 bool   radar_web_knob(int delta);                              /* moved */
 bool   radar_web_exit(void);                                   /* Exit was picked */
 size_t radar_web_describe(char *buf, size_t n, int what);
+/* the rain radar, fetched by the page: the tiles to fetch for the picture of `time` (false: none,
+ * or the layer is off; out: zoom, the top left tile, across, down), then a grid to fill
+ * (RGBA staging for one tile, NULL: none free yet), tiles copied from the last one or put from
+ * the staging, and done: handed over, or why not */
+bool     radar_web_wx_need(uint32_t time, int32_t *out);
+uint8_t *radar_web_wx_begin(uint32_t time, int z, int tx0, int ty0, int nx, int ny);
+bool     radar_web_wx_copy(int tx, int ty);
+bool     radar_web_wx_put(int tx, int ty);
+void     radar_web_wx_done(const char *why);

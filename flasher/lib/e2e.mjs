@@ -483,7 +483,7 @@ export const RADAR_TESTS = [
     run: async (k) => {
       const r0 = await scope(k);
       check((await ring(k, 'layers')).open === 'layers', 'a long press on Layers did not open the Layers ring');
-      const paths = seg(2, 5).join(' ');
+      const paths = seg(2, 6).join(' ');
       await k(`tap ${paths}`);
       const r1 = await radar(k);
       check(r1.layers[2] !== r0.layers[2] && r1.open === 'layers', `Paths: layers ${r0.layers} -> ${r1.layers}`);
@@ -493,6 +493,33 @@ export const RADAR_TESTS = [
       check((await radar(k)).open === '-', 'a tap in the middle did not close the ring');
       await k('press 180 180 900');                            // a long press lifted in the middle: nothing
       check((await radar(k)).open === '-', 'a long press lifted in the middle left a ring open');
+    },
+  },
+  {
+    name: 'radar: the Weather layer brings RainViewer\'s rain radar, and goes off again',
+    run: async (k) => {
+      const r0 = await scope(k);
+      if (!r0.rows.wifi || r0.rows.wifi.state !== 'ok') throw new Skip('no Wi-Fi');
+      const weather = seg(5, 6).join(' ');
+      const toggle = async () => {
+        check((await ring(k, 'layers')).open === 'layers', 'a long press on Layers did not open the Layers ring');
+        await k(`tap ${weather}`);
+        await k('tap 180 180');
+      };
+      const wasOn = r0.layers[5] === '1';
+      if (!wasOn) await toggle();
+      check((await radar(k)).layers[5] === '1', 'Weather did not go on');
+      let t = '';
+      for (let i = 0; i < 30 && !/^wx \d+/m.test(t); i++) { await k('wait 1000'); t = await k('radar'); }
+      const wx = /^wx (\d+) z(\d) (\d)x(\d)/m.exec(t);
+      check(wx, `no rain radar picture in 30 s: ${/^wx .*$/m.exec(t)?.[0] ?? 'nothing'}`);
+      check(/^line RainViewer/m.test(t), `no RainViewer credit on the scope: ${/^line .*$/m.exec(t)?.[0]}`);
+      check(Math.abs(Date.now() / 1000 - +wx[1]) < 3 * 3600, `the picture is from ${new Date(+wx[1] * 1000).toISOString()}`);
+      if (!wasOn) {
+        await toggle();
+        const r = await radar(k);
+        check(r.layers[5] === '0' && !/^line RainViewer/m.test(await k('radar')), 'Weather did not go off, or its credit stayed');
+      }
     },
   },
   {

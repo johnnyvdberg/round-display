@@ -371,6 +371,61 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
       $('radarInfo').textContent = `No traffic: ${got.why}.`;
     }
   }
+  /* ------------------------------------------------------------ rain radar ----
+   * The Weather layer, as radar_wx.c fetches it on the knob: which pictures RainViewer has
+   * (every 5 minutes), then the newest one's tiles the scope needs (wx_need), decoded here
+   * (the knob uses stb_image) and handed to the wasm as RGBA. Its answers carry CORS headers. */
+  const WX_CHECK_MS = 300000, WX_RETRY_MS = 60000;
+  let wxBusy = false, wxLast = 0, wxFailUntil = 0, wxBackoff = WX_RETRY_MS, wxMaps = { time: 0, at: 0 };
+  async function pollWx() {
+    const inst = X;
+    wxBusy = true;
+    wxLast = performance.now();
+    const failed = why => {
+      if (inst !== X) return;
+      setText(inst, inst.wx_text(), why.slice(0, 46));
+      inst.wx_done(1);
+      wxFailUntil = performance.now() + wxBackoff;
+      wxBackoff = Math.min(wxBackoff * 2, BACKOFF_MAX_MS);
+    };
+    try {
+      if (!inst.wx_on() || performance.now() < wxFailUntil) return;
+      if (!wxMaps.time || performance.now() - wxMaps.at > WX_CHECK_MS) {
+        const res = await fetch('https://api.rainviewer.com/public/weather-maps.json', { cache: 'no-store' });
+        if (!res.ok) return failed(`RainViewer: HTTP ${res.status}`);
+        const j = await res.json(), past = (j.radar && j.radar.past) || [];
+        if (!past.length) return failed('RainViewer: no picture');
+        const last = past[past.length - 1];
+        wxMaps = { time: last.time, path: last.path, host: j.host || 'https://tilecache.rainviewer.com', at: performance.now() };
+      }
+      if (inst !== X) return;
+      const p = inst.wx_need(wxMaps.time);
+      if (!p) return;
+      const [z, tx0, ty0, nx, ny] = new Int32Array(inst.memory.buffer, p, 5);
+      const buf = inst.wx_begin(wxMaps.time, z, tx0, ty0, nx, ny);
+      if (!buf) return;
+      for (let j = 0; j < ny; j++)
+        for (let i = 0; i < nx; i++) {
+          if (inst.wx_copy(tx0 + i, ty0 + j)) continue;
+          const res = await fetch(`${wxMaps.host}${wxMaps.path}/256/${z}/${tx0 + i}/${ty0 + j}/2/1_1.png`);
+          if (!res.ok) return failed(`Rain: HTTP ${res.status}`);
+          const bmp = await createImageBitmap(await res.blob());
+          const cv = new OffscreenCanvas(256, 256), c2 = cv.getContext('2d');
+          c2.drawImage(bmp, 0, 0);
+          const px = c2.getImageData(0, 0, 256, 256).data;   /* straight RGBA, as stb_image gives */
+          if (inst !== X) return;
+          new Uint8Array(inst.memory.buffer, buf, px.length).set(px);
+          if (!inst.wx_put(tx0 + i, ty0 + j)) return failed('Rain: not a picture');
+        }
+      inst.wx_done(0);
+      wxBackoff = WX_RETRY_MS;
+    } catch (e) {
+      failed('Rain: ' + e.message);
+    } finally {
+      wxBusy = false;
+    }
+  }
+
   async function restart(intoRadar, back) {
     restarting = true;
     try {
@@ -471,6 +526,7 @@ function periodsFor(ms) { return Math.max(1, Math.ceil(ms / PANEL_PERIOD_MS - 1e
     if (want === 3) try { localStorage.setItem('knobPalette', String(X.palette_saved())); } catch (e) { /* private mode */ }
     if (want) { restart(want === 1, want === 2); requestAnimationFrame(render); return; }
     if (inRadar && source() !== 'sim' && !polling && performance.now() - lastPoll >= Math.max(POLL_MS, backoff)) pollFeed();
+    if (inRadar && !wxBusy && performance.now() - wxLast >= 1000) pollWx();   /* fetches only what it needs */
     const t0 = performance.now();
     const n = X.frame(now());
     const hostMs = performance.now() - t0;

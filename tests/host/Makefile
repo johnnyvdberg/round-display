@@ -6,14 +6,14 @@ CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
           -I$(MAIN) -Istub -I.
 SRCS   := tests.c fake.c $(MAIN)/app.c $(MAIN)/feel.c $(MAIN)/group.c $(MAIN)/lines.c $(MAIN)/targets.c
 RADAR  := radar_tests.c $(MAIN)/radar/radar_json.c $(MAIN)/radar/radar_model.c $(MAIN)/radar/radar_map.c \
-          $(MAIN)/radar/radar_gfx.c $(MAIN)/radar/radar_types.c $(MAIN)/radar/radar_airlines.c
+          $(MAIN)/radar/radar_gfx.c $(MAIN)/radar/radar_types.c $(MAIN)/radar/radar_airlines.c $(MAIN)/radar/radar_wxmap.c
 
 # The radar screen with LVGL itself: needs an LVGL v9.6.0 checkout (the web preview's, by default)
 LVGL_DIR ?= ../../preview/.lvgl
 LV_SRCS  := $(shell find $(LVGL_DIR)/src -name '*.c' 2>/dev/null)
 LV_OBJS  := $(patsubst $(LVGL_DIR)/src/%.c,build/lvgl/%.o,$(LV_SRCS))
 UI       := radar_ui_tests.c $(MAIN)/radar/radar_ui.c $(MAIN)/radar/radar_json.c $(MAIN)/radar/radar_model.c \
-            $(MAIN)/radar/radar_map.c $(MAIN)/radar/radar_gfx.c $(MAIN)/radar/radar_types.c $(MAIN)/radar/radar_airlines.c \
+            $(MAIN)/radar/radar_map.c $(MAIN)/radar/radar_gfx.c $(MAIN)/radar/radar_types.c $(MAIN)/radar/radar_airlines.c $(MAIN)/radar/radar_wxmap.c \
             $(MAIN)/images/radar_cover.c \
             $(MAIN)/palette.c
 LV_FLAGS := -DLV_CONF_INCLUDE_SIMPLE -Iui -I$(LVGL_DIR)

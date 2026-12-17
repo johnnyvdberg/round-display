@@ -28,3 +28,4 @@ float expf(float x);
 float powf(float b, float e);
 float fminf(float a, float b);
 float fmaxf(float a, float b);
+#define floor __builtin_floor

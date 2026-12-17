@@ -172,18 +172,41 @@ static int on(int kind, float x, float y)
     }
 }
 
-void gfx_plane(uint8_t *a8, int kind, float deg)
+void gfx_plane_mask(uint64_t *mask, int kind, float deg)
 {
     float s = sinf(deg * 3.14159265f / 180), c = cosf(deg * 3.14159265f / 180);
-    for (int y = 0; y < GFX_SPRITE; y++)
-        for (int x = 0; x < GFX_SPRITE; x++) {
-            int hits = 0;
-            for (int sy = 0; sy < 4; sy++)
-                for (int sx = 0; sx < 4; sx++) {
-                    /* the sample turned back by deg (screen y is down: clockwise is +deg) */
-                    float px = x - 8 + (sx + 0.5f) / 4, py = y - 8 + (sy + 0.5f) / 4;
-                    hits += on(kind, px * c + py * s, -px * s + py * c);
-                }
-            a8[y * GFX_SPRITE + x] = (uint8_t)(hits * 255 / 16);
+    for (int y = 0; y < GFX_MASK; y++) {
+        uint64_t row = 0;
+        for (int x = 0; x < GFX_MASK; x++) {
+            /* the sample turned back by deg (screen y is down: clockwise is +deg) */
+            float px = (x + 0.5f) / 4 - 8, py = (y + 0.5f) / 4 - 8;
+            if (on(kind, px * c + py * s, -px * s + py * c)) row |= (uint64_t)1 << x;
         }
+        mask[y] = row;
+    }
+}
+
+static int bits4(uint64_t row, int x0)          /* samples x0 .. x0 + 3 of a row */
+{
+    if (x0 >= GFX_MASK || x0 <= -4) return 0;
+    uint64_t w = x0 >= 0 ? row >> x0 : row << -x0;
+    return __builtin_popcount((unsigned)(w & 15));
+}
+
+void gfx_plane_from(uint8_t *a8, int size, const uint64_t *mask, int qx, int qy)
+{
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++) {
+            int hits = 0;
+            for (int sy = 4 * y - qy; sy < 4 * y - qy + 4; sy++)
+                if (sy >= 0 && sy < GFX_MASK) hits += bits4(mask[sy], 4 * x - qx);
+            a8[y * size + x] = (uint8_t)(hits * 255 / 16);
+        }
+}
+
+void gfx_plane(uint8_t *a8, int kind, float deg)
+{
+    uint64_t mask[GFX_MASK];
+    gfx_plane_mask(mask, kind, deg);
+    gfx_plane_from(a8, GFX_SPRITE, mask, 0, 0);
 }

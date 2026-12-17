@@ -12,7 +12,8 @@
 
 static settings_t s_set = { .name = "Knob", .haptics = true, .rooms = true, .sleep_s = BOARD_DISPLAY_SLEEP_S,
                            .brightness = (BOARD_BACKLIGHT_DUTY * 100 / 255 + 2) / 5 * 5, .rotation = BOARD_LCD_ROTATION,
-                           .radar_layers = 0x13, .radar_flags = RADAR_SHOW_STATUS | RADAR_SHOW_ZOOM, .radar_limit = 3 };
+                           .radar_layers = 0x33, .radar_flags = RADAR_SHOW_STATUS | RADAR_SHOW_ZOOM, .radar_limit = 3,
+                           .radar_motion = 2 | RADAR_MOTION_FINE };
 static uint32_t s_changes;
 static SemaphoreHandle_t s_mux;
 
@@ -52,6 +53,7 @@ void settings_load(void)
     if (nvs_get_u8(h, "rad_lay", &u8) == ESP_OK) s_set.radar_layers = u8;
     if (nvs_get_u8(h, "rad_flg", &u8) == ESP_OK) s_set.radar_flags = u8;
     if (nvs_get_u8(h, "rad_lim", &u8) == ESP_OK && u8 < 4) s_set.radar_limit = u8;
+    if (nvs_get_u8(h, "rad_mot", &u8) == ESP_OK && (u8 & RADAR_MOTION_RATE) < 3) s_set.radar_motion = u8;
     if (nvs_get_u8(h, "palette", &u8) == ESP_OK && u8 < PALETTES) s_set.palette = u8;
     if (nvs_get_u8(h, "demo", &u8) == ESP_OK) s_set.demo = u8;
     for (int i = 0; i < FEEL_N; i++)
@@ -109,6 +111,7 @@ static void put_job(void *arg)                 /* touches flash: via flash_safe_
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_lay", s.radar_layers);
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_flg", s.radar_flags);
         if (e == ESP_OK) e = nvs_set_u8(h, "rad_lim", s.radar_limit);
+        if (e == ESP_OK) e = nvs_set_u8(h, "rad_mot", s.radar_motion);
         if (e == ESP_OK) e = nvs_set_u8(h, "palette", s.palette);
         if (e == ESP_OK) e = nvs_set_u8(h, "demo", s.demo);
         for (int i = 0; i < FEEL_N && e == ESP_OK; i++) e = nvs_set_u16(h, feel_params[i].key, s.feel[i]);
@@ -161,10 +164,11 @@ bool settings_radar_home(double *lat, double *lon)
     return true;
 }
 
-void settings_radar_prefs(uint8_t layers, uint8_t flags, uint8_t limit)
+void settings_radar_prefs(uint8_t layers, uint8_t flags, uint8_t limit, uint8_t motion)
 {
     settings_t s = settings_get();
-    if (s.radar_layers == layers && s.radar_flags == flags && s.radar_limit == limit) return;
+    if (s.radar_layers == layers && s.radar_flags == flags && s.radar_limit == limit && s.radar_motion == motion) return;
+    s.radar_motion = motion;
     s.radar_layers = layers;
     s.radar_flags = flags;
     s.radar_limit = limit;

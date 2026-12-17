@@ -27,6 +27,7 @@ typedef struct {
     uint8_t  radar_layers;    /* bit per layer */
     uint8_t  radar_flags;     /* RADAR_SHOW_* */
     uint8_t  radar_limit;     /* aircraft limit preset, 0..RADAR_LIMITS-1 */
+    uint8_t  radar_motion;    /* RADAR_MOTION_RATE: 20, 30, 60 moves a second (0-2); RADAR_MOTION_FINE */
     uint8_t  palette;         /* the screen's colours: palette.h's palette_all[] */
     bool     rooms;           /* room names on the home screen's titles */
     bool     wake_home;       /* after the screen slept: home (true), or the screen it showed */
@@ -35,6 +36,7 @@ typedef struct {
 } settings_t;
 
 enum { RADAR_SHOW_STATUS = 1, RADAR_SHOW_FPS = 2, RADAR_SHOW_ZOOM = 4 };
+enum { RADAR_MOTION_RATE = 3, RADAR_MOTION_FINE = 4 };
 
 #define BRIGHTNESS_MIN  5
 #define BRIGHTNESS_STEP 5
@@ -59,7 +61,7 @@ uint32_t   settings_take_changes(void);          /* and clears them */
 void       settings_ha_home(double lat, double lon);   /* saved when it moved (~10 m) */
 bool       settings_radar_home(double *lat, double *lon);   /* false: no home known */
 void       settings_radar_centre(const char *ident);        /* saved when it changed; "" home */
-void       settings_radar_prefs(uint8_t layers, uint8_t flags, uint8_t limit);   /* saved when changed */
+void       settings_radar_prefs(uint8_t layers, uint8_t flags, uint8_t limit, uint8_t motion);   /* saved when changed */
 /* The last device list from Home Assistant, for a cold boot (app.h, plat_list_*): its own NVS
  * namespace, written only when the list's layout changed. */
 bool       settings_list_save(const char *buf, size_t n);   /* n = 0: forget it */

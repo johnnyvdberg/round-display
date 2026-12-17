@@ -91,6 +91,21 @@ with LVGL on the PC and counts what each frame hands the display, with traffic m
 | 2.5 NM, 150 aircraft | 100 %, every frame | 25 %, none |
 | a ring or details open | the boxes under it, every frame | nothing (1 frame a second: the age) |
 
+The table is the knob's first way of moving them, 20 times a second at whole pixels. The radar's
+*Motion* and *Fine* settings (60 a second at quarter pixels, the default now) trade drawing for
+smoothness: each frame hands over about as much as before (smaller steps), but there are three
+times as many. The same test, 60 a second with Fine:
+
+| per frame, 3 s of traffic | 20/s, whole pixels | 60/s, quarter pixels |
+|---|---|---|
+| 20 NM, 40 aircraft | 2.4 %, 53 frames | 3.2 %, 146 frames |
+| 2.5 NM, 80 aircraft | 15 %, 60 frames | 24 %, 150 frames |
+| 2.5 NM, 150 aircraft | 25 %, 60 frames | 39 %, 150 frames |
+
+So busy close-in traffic at 60/s sends ~20 screens' worth a second instead of ~5: fine with a
+frame under 5 ms, and the settings are there for when it isn't. The rain (*Weather*) is drawn
+into the background, so it costs nothing a frame, only when the background is drawn again.
+
 - **Dirty areas:** LVGL keeps 32 a frame and past that redraws the whole screen. Each moving
   aircraft used to add two (where it was, where it is): 16 of them moving in one tick was enough.
   Now each adds one (both boxes as one), and the tick hands LVGL at most 28: boxes merge when

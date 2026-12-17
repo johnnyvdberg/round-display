@@ -3,10 +3,12 @@
  * Drawing is split by how often things change. The background picture (360 x 360 RGB565 in
  * PSRAM) holds what changes on a zoom or a poll: the prebaked water, range rings, compass,
  * runways, active approaches, paths and history dots; it is drawn by radar_gfx.c, not LVGL. Over
- * it one object draws the aircraft, their labels and vectors, and the airport names. A 50 ms
- * timer dead-reckons every aircraft and invalidates only the small boxes of those that moved a
- * whole pixel or turned to the next of 36 pre-rotated symbols, so LVGL redraws a few small areas
- * a frame rather than the scope. Labels are placed (decluttered) only on a poll or a zoom. */
+ * it one object draws the aircraft, their labels and vectors, and the airport names. A timer
+ * (Settings > Motion: 20, 30 or 60 times a second) dead-reckons every aircraft and invalidates
+ * only the small boxes of those that moved (a whole pixel, or with Settings > Fine a quarter of
+ * one) or turned to the next pre-rotated symbol (10 degrees, or 5), so LVGL redraws a few small
+ * areas a frame rather than the scope. Labels are placed (decluttered) only on a poll or a zoom.
+ * The Weather layer's rain (radar_wxmap.c) is drawn into the background, under everything else. */
 #include "radar_ui.h"
 #include <math.h>
 #include <stdatomic.h>
@@ -22,6 +24,7 @@
 #include "radar_photo.h"
 #include "radar_types.h"
 #include "radar_airlines.h"
+#include "radar_wxmap.h"
 
 LV_FONT_DECLARE(jost_12)
 LV_FONT_DECLARE(jost_14)
@@ -34,9 +37,10 @@ LV_FONT_DECLARE(icons_26)
 
 #define S        360
 #define C        180
-#define TICK_MS   50
 #define FLASH_MS 1400
-#define ROTS      36                  /* symbols every 10 degrees */
+#define ROTS      72                  /* symbols every 5 degrees (Fine), or every other one */
+#define FINE_SPR  (GFX_SPRITE + 1)    /* Fine: a symbol up to 3/4 px past its pixel */
+#define WX_OPACITY 150                /* the rain over the map: the aircraft stay clear over it */
 #define LBL_W     60
 #define LBL_H     28
 #define HIDDEN    INT16_MIN
@@ -74,11 +78,17 @@ LV_FONT_DECLARE(icons_26)
 #define ICON_INFO    "\xEE\xA2\x8E"   /* U+E88E info */
 #define ICON_SPEED   "\xEE\xA7\xA4"   /* U+E9E4 speed */
 #define ICON_ZOOM    "\xEE\xA3\xBF"   /* U+E8FF zoom_in */
+#define ICON_RAIN    "\xEF\x85\xB6"   /* U+F176 rainy */
+#define ICON_MOTION  "\xEF\x83\x90"   /* U+F0D0 motion */
+#define ICON_FINE    "\xEE\x8E\xA5"   /* U+E3A5 blur_on */
 #define UP   "\xE2\x86\x91"
 #define DOWN "\xE2\x86\x93"
 
-enum { L_AIRPORTS, L_APPROACHES, L_PATHS, L_VECTORS, L_LABELS, L_N };
-static bool s_layer[L_N] = { true, true, false, false, true };
+enum { L_AIRPORTS, L_APPROACHES, L_PATHS, L_VECTORS, L_LABELS, L_WEATHER, L_N };
+static bool s_layer[L_N] = { true, true, false, false, true, true };
+static radar_prefs_t s_prefs = { .layers = 0x33, .status = true, .zoom = true, .limit = RADAR_LIMITS - 1,
+                                  .motion = RADAR_MOTIONS - 1, .fine = true };
+static const uint16_t TICK_MS[RADAR_MOTIONS] = { 50, 33, 16 };   /* Settings > Motion: 20, 30, 60 a second */
 
 static const radar_ui_cb_t *s_cb;
 static const rmap_t *s_map;
@@ -97,8 +107,15 @@ static geo_home_t s_me;               /* home: its dot, and FROM YOU */
 static lv_timer_t *s_tick;
 static uint16_t *s_px;                /* the background */
 static lv_image_dsc_t s_bg_dsc;
-static lv_image_dsc_t *s_spr;         /* [kind * ROTS + rot] */
+static lv_image_dsc_t *s_spr;         /* [kind * ROTS + rot], made when first drawn (s_spr_ok) */
 static uint8_t *s_spr_px;
+static uint64_t *s_mask;              /* [kind * ROTS + rot] GFX_MASK rows: the symbols, finely sampled */
+static uint8_t *s_spr_ok;             /* [kind * ROTS + rot] its mask and whole-pixel sprite are made */
+static uint8_t *s_fine_px;            /* Fine: each aircraft's own sprite, [i] FINE_SPR x FINE_SPR */
+static lv_image_dsc_t *s_fine_dsc;
+static uint32_t *s_fine_key;          /* what s_fine_px[i] shows (fine_key), 0: nothing */
+static wx_grid_t *s_wx;               /* the rain radar's picture (radar_ui_wx), referenced */
+static char s_wx_why[48];             /* why there is none */
 static float *s_apt_xy;               /* NM from the centre, 2 an airport */
 static int16_t *s_apt_px;             /* where it is on screen at this zoom, HIDDEN: not named */
 static int16_t *s_order;              /* declutter scratch */
@@ -113,6 +130,7 @@ static char s_photo_credit[PHOTO_CREDIT];
 static char s_why[48];
 
 static void status_update(void);
+static void wx_tell(void);
 static void set_zoom(int z);
 static void centre_on(int k);
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -199,7 +217,7 @@ static void grow(lv_area_t *a, const lv_area_t *b)
 
 static void vector_end(const rm_ac_t *a, int *vx, int *vy)
 {
-    float d = (a->d.have & RJ_GS ? a->d.gs : 0) / 3600.0f * VECTOR_S * s_ppn, t = a->ui_rot * 10 * (float)GEO_RAD;
+    float d = (a->d.have & RJ_GS ? a->d.gs : 0) / 3600.0f * VECTOR_S * s_ppn, t = a->ui_rot * (360.0f / ROTS) * (float)GEO_RAD;
     *vx = a->ui_x + (int)lroundf(d * sinf(t));
     *vy = a->ui_y - (int)lroundf(d * cosf(t));
 }
@@ -277,20 +295,32 @@ static bool place(rm_ac_t *a, uint32_t now)
 {
     float x, y, trk;
     rm_pos(a, now, &x, &y, &trk);
-    int px = (int)lroundf(sx(x)), py = (int)lroundf(sy(y));
-    int rot = (int)lroundf(trk / 10) % ROTS;
+    int px, py, rot, sub = 0;
+    if (s_prefs.fine) {                             /* quarter pixels, 5 degrees */
+        int qx = (int)lroundf(sx(x) * 4), qy = (int)lroundf(sy(y) * 4);
+        px = qx >> 2;                               /* arithmetic: floor */
+        py = qy >> 2;
+        sub = (qx & 3) | (qy & 3) << 2;
+        rot = (int)lroundf(trk / (360.0f / ROTS)) % ROTS;
+    } else {                                        /* whole pixels, 10 degrees */
+        px = (int)lroundf(sx(x));
+        py = (int)lroundf(sy(y));
+        rot = (int)lroundf(trk / (720.0f / ROTS)) % (ROTS / 2) * 2;
+    }
     uint32_t col = ac_color(a);
     int state = (col == C_CORAL ? 1 : col == C_ACCENT ? 2 : col == C_FAINT ? 3 : col == C_MUTED ? 4 : 5) |
                 (stale(a, now) ? 8 : 0) | (a->d.hex == s_sel ? 16 : 0);
     int dx = px - C, dy = py - C;
     if (dx * dx + dy * dy > (C + 12) * (C + 12)) px = py = HIDDEN;   /* off the round screen */
     if (a->ui_cull && a->d.hex != s_sel) px = py = HIDDEN;           /* past the limit (cull) */
-    if (px == a->ui_x && py == a->ui_y && rot == a->ui_rot && state == a->ui_state) return false;
+    if (px == HIDDEN) sub = 0;
+    if (px == a->ui_x && py == a->ui_y && rot == a->ui_rot && state == a->ui_state && sub == a->ui_sub) return false;
     bool was = a->ui_x != HIDDEN;
     lv_area_t b = was ? ac_box(a) : (lv_area_t){ 0 };
     a->ui_x = (int16_t)px;
     a->ui_y = (int16_t)py;
     a->ui_rot = (uint8_t)rot;
+    a->ui_sub = (uint8_t)sub;
     a->ui_state = (uint8_t)state;
     if (px != HIDDEN) {                             /* where it was and where it is: one box */
         lv_area_t n = ac_box(a);
@@ -364,6 +394,8 @@ typedef struct {
     uint32_t gen, now;
     int centre, zoom, wdx, wdy;
     float ppn, hx, hy;                    /* px a NM; home, NM from the centre */
+    geo_home_t geo;                       /* the centre, for the rain's projection */
+    wx_grid_t *wx;                        /* the rain, referenced (NULL: none, or the layer off) */
     bool layer[L_N];
     int n_end, n_ac, n_pt;
     rm_end_t *end;                        /* the runway ends */
@@ -449,6 +481,7 @@ static void bg_render(const bg_snap_t *p, uint16_t *px)
         shade[i] = gfx_565s(gfx_mix(gfx_mix(C_LAND, C_WATER, (i / 4) * 255 / 3), C_COAST, (i % 4) * 255 / 3));
     if (!rmap_water(s_map, p->centre, p->zoom, shade, px, p->wdx, p->wdy))
         for (int i = 0; i < S * S; i++) px[i] = shade[0];
+    if (p->wx) wx_draw(&g, p->wx, &p->geo, p->ppn, WX_OPACITY);   /* under the rings and runways */
     /* range rings, a nice step at least 50 px apart */
     static const float STEP[] = { 0.5f, 1, 2, 5, 10, 20, 25, 50, 100 };
     float step = 100;
@@ -489,6 +522,9 @@ static void snap_fill(bg_snap_t *p)
     p->wdy = s_wdy;
     p->ppn = s_ppn;
     memcpy(p->layer, s_layer, sizeof p->layer);
+    p->geo = s_m->home;
+    wx_unref(p->wx);                      /* this one isn't being drawn (snap_claim): its rain goes */
+    p->wx = s_layer[L_WEATHER] ? wx_ref(s_wx) : NULL;
     geo_xy(&s_m->home, s_me.lat, s_me.lon, &p->hx, &p->hy);
     p->n_end = s_m->n_end < s_end_cap ? s_m->n_end : s_end_cap;
     memcpy(p->end, s_m->end, (size_t)p->n_end * sizeof *p->end);
@@ -574,6 +610,45 @@ static void apt_place(void)
     }
 }
 
+/* the symbol of kind at rot (whole pixels), made the first time it is drawn: its fine mask too */
+static const uint64_t *mask_of(int kind, int rot)
+{
+    int k = (kind < GFX_KINDS ? kind : 0) * ROTS + rot % ROTS;
+    if (!s_spr_ok[k]) {
+        gfx_plane_mask(&s_mask[k * GFX_MASK], k / ROTS, (k % ROTS) * (360.0f / ROTS));
+        uint8_t *px = s_spr_px + k * GFX_SPRITE * GFX_SPRITE;
+        gfx_plane_from(px, GFX_SPRITE, &s_mask[k * GFX_MASK], 0, 0);
+        s_spr[k] = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
+                                                 .w = GFX_SPRITE, .h = GFX_SPRITE, .stride = GFX_SPRITE },
+                                     .data_size = GFX_SPRITE * GFX_SPRITE, .data = px };
+        s_spr_ok[k] = 1;
+    }
+    return &s_mask[k * GFX_MASK];
+}
+
+static const lv_image_dsc_t *sprite(int kind, int rot)
+{
+    mask_of(kind, rot);
+    return &s_spr[(kind < GFX_KINDS ? kind : 0) * ROTS + rot % ROTS];
+}
+
+/* Fine: aircraft i's own sprite, a quarter pixel at a time; made again when it changes. LVGL
+ * keeps no image cache (LV_CACHE_DEF_SIZE 0), and a frame draws each aircraft's the same */
+static const lv_image_dsc_t *fine_sprite(int i, const rm_ac_t *a)
+{
+    uint32_t key = 1u << 31 | (uint32_t)a->kind << 16 | (uint32_t)a->ui_rot << 8 | a->ui_sub;
+    lv_image_dsc_t *d = &s_fine_dsc[i];
+    if (s_fine_key[i] != key) {
+        uint8_t *px = s_fine_px + (size_t)i * FINE_SPR * FINE_SPR;
+        gfx_plane_from(px, FINE_SPR, mask_of(a->kind, a->ui_rot), a->ui_sub & 3, a->ui_sub >> 2);
+        *d = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
+                                           .w = FINE_SPR, .h = FINE_SPR, .stride = FINE_SPR },
+                               .data_size = FINE_SPR * FINE_SPR, .data = px };
+        s_fine_key[i] = key;
+    }
+    return d;
+}
+
 static lv_area_t apt_label_box(int x, int y) { return (lv_area_t){ x + 5, y + 2, x + 5 + 36, y + 2 + 15 }; }
 
 static void fg_draw_cb(lv_event_t *e)
@@ -633,11 +708,12 @@ static void fg_draw_cb(lv_event_t *e)
         }
         lv_draw_image_dsc_t d;
         lv_draw_image_dsc_init(&d);
-        d.src = &s_spr[a->kind * ROTS + a->ui_rot];
+        bool fine = s_prefs.fine && s_fine_px;
+        d.src = fine ? fine_sprite(i, a) : sprite(a->kind, a->ui_rot);
         d.recolor = col;
         d.recolor_opa = LV_OPA_COVER;
         d.opa = opa;
-        lv_area_t sa = { a->ui_x - 8, a->ui_y - 8, a->ui_x + 7, a->ui_y + 7 };
+        lv_area_t sa = { a->ui_x - 8, a->ui_y - 8, a->ui_x + (fine ? 8 : 7), a->ui_y + (fine ? 8 : 7) };
         lv_draw_image(layer, &d, &sa);
         if ((s_layer[L_LABELS] || sel) && a->ui_label != NO_LABEL) {
             lv_area_t la = label_box(a->ui_x, a->ui_y, a->ui_label);
@@ -869,11 +945,10 @@ static void card_cb(lv_event_t *e)
 
 enum { RING_NONE, RING_MAIN, RING_LAYERS, RING_POSITION, RING_SETTINGS };
 enum { M_EXIT, M_LAYERS, M_POSITION, M_SETTINGS, M_N };
-enum { S_STATUS, S_FPS, S_ZOOM, S_LIMIT, S_N };
+enum { S_STATUS, S_FPS, S_ZOOM, S_LIMIT, S_MOTION, S_FINE, S_N };
 static const char *const RING_NAME[] = { "-", "menu", "layers", "position", "settings" };
 static const int LIMITS[RADAR_LIMITS] = { 50, 100, 200, 0 };   /* aircraft shown; 0: all */
 
-static radar_prefs_t s_prefs = { .layers = 0x13, .status = true, .zoom = true, .limit = RADAR_LIMITS - 1 };
 static lv_obj_t *s_ring, *s_ring_draw, *s_ring_title, *s_ring_value;
 static lv_obj_t *s_ring_icon[RING_MAX], *s_ring_lbl[RING_MAX];
 static int s_ring_kind, s_ring_n, s_ring_hover = -1;
@@ -886,6 +961,7 @@ static const struct { const char *icon, *name; } LAYER[L_N] = {
     [L_PATHS] = { ICON_ROUTE, "Paths" },
     [L_VECTORS] = { ICON_VECTOR, "Vectors" },
     [L_LABELS] = { ICON_LABEL, "Labels" },
+    [L_WEATHER] = { ICON_RAIN, "Weather" },
 };
 
 static void redraw_all(void)
@@ -964,7 +1040,8 @@ static bool seg_on(int k)                       /* filled: a layer or setting th
     case RING_LAYERS:   return s_layer[k];
     case RING_POSITION: return k == s_centre;
     case RING_SETTINGS: return k == S_STATUS ? s_prefs.status : k == S_FPS ? s_prefs.fps
-                             : k == S_ZOOM ? s_prefs.zoom : LIMITS[s_prefs.limit] != 0;
+                             : k == S_ZOOM ? s_prefs.zoom : k == S_MOTION ? s_prefs.motion > 0
+                             : k == S_FINE ? s_prefs.fine : LIMITS[s_prefs.limit] != 0;
     default:            return false;
     }
 }
@@ -973,8 +1050,8 @@ static void seg_text(int k, const char **icon, char *name, size_t n)
 {
     static const char *const MAIN_ICON[M_N] = { ICON_EXIT, ICON_LAYERS, ICON_CENTRE, ICON_SETTINGS };
     static const char *const MAIN_NAME[M_N] = { "Exit", "Layers", "Position", "Settings" };
-    static const char *const SET_ICON[S_N] = { ICON_INFO, ICON_SPEED, ICON_ZOOM, ICON_FLIGHT };
-    static const char *const SET_NAME[S_N] = { "Status", "FPS", "Zoom", "" };
+    static const char *const SET_ICON[S_N] = { ICON_INFO, ICON_SPEED, ICON_ZOOM, ICON_FLIGHT, ICON_MOTION, ICON_FINE };
+    static const char *const SET_NAME[S_N] = { "Status", "FPS", "Zoom", "", "", "Fine" };
     switch (s_ring_kind) {
     case RING_MAIN:
         *icon = MAIN_ICON[k];
@@ -992,6 +1069,7 @@ static void seg_text(int k, const char **icon, char *name, size_t n)
     default:
         *icon = SET_ICON[k];
         if (k == S_LIMIT && LIMITS[s_prefs.limit]) snprintf(name, n, "Max %d", LIMITS[s_prefs.limit]);
+        else if (k == S_MOTION) snprintf(name, n, "%d/s", 1000 / TICK_MS[s_prefs.motion % RADAR_MOTIONS]);
         else snprintf(name, n, "%s", k == S_LIMIT ? "All" : SET_NAME[k]);
         break;
     }
@@ -1034,12 +1112,16 @@ static void ring_middle(void)
             snprintf(v, sizeof v, "%s", s_map->centre[s_centre].name);
         }
     } else if (s_ring_kind == RING_LAYERS && k >= 0) {
-        snprintf(v, sizeof v, "%s %s", LAYER[k].name, s_layer[k] ? "on" : "off");
+        if (k == L_WEATHER) snprintf(v, sizeof v, "Rain radar %s", s_layer[k] ? "on" : "off");
+        else snprintf(v, sizeof v, "%s %s", LAYER[k].name, s_layer[k] ? "on" : "off");
     } else if (s_ring_kind == RING_POSITION) {
         snprintf(v, sizeof v, "%s", s_map->centre[k >= 0 ? k : s_centre].name);
     } else if (s_ring_kind == RING_SETTINGS && k >= 0) {
-        static const char *const WHAT[S_N] = { "Aircraft and age", "Frames a second", "Range on zoom", "" };
-        if (k == S_LIMIT) {
+        static const char *const WHAT[S_N] = { "Aircraft and age", "Frames a second", "Range on zoom", "", "",
+                                               "Quarter pixels" };
+        if (k == S_MOTION) {
+            snprintf(v, sizeof v, "Moving %d times a second", 1000 / TICK_MS[s_prefs.motion % RADAR_MOTIONS]);
+        } else if (k == S_LIMIT) {
             if (LIMITS[s_prefs.limit]) snprintf(v, sizeof v, "At most %d aircraft", LIMITS[s_prefs.limit]);
             else snprintf(v, sizeof v, "All aircraft");
         } else {
@@ -1166,7 +1248,9 @@ static void ring_pick(int k)
     case RING_LAYERS:
         s_layer[k] = !s_layer[k];
         prefs_changed();
+        if (k == L_WEATHER) wx_tell();
         redraw_all();                                   /* under the ring: shown when it closes */
+        if (k == L_WEATHER) status_update();
         break;
     case RING_POSITION:
         ring_close();
@@ -1177,6 +1261,8 @@ static void ring_pick(int k)
         if (k == S_FPS) s_prefs.fps = !s_prefs.fps;
         if (k == S_ZOOM) s_prefs.zoom = !s_prefs.zoom;
         if (k == S_LIMIT) s_prefs.limit = (uint8_t)((s_prefs.limit + 1) % RADAR_LIMITS);
+        if (k == S_MOTION) s_prefs.motion = (uint8_t)((s_prefs.motion + 1) % RADAR_MOTIONS);
+        if (k == S_FINE) s_prefs.fine = !s_prefs.fine;
         prefs_changed();
         settings_apply();
         break;
@@ -1484,7 +1570,7 @@ void radar_ui_loading(const radar_ui_cb_t *cb)
         radar_ui_row(r, RADAR_WAIT, "");
     }
     lv_obj_t *credit = text(s_load, &jost_12, C_FAINT);
-    lv_label_set_text(credit, "\xC2\xA9 OpenMapTiles \xC2\xA9 OpenStreetMap contributors\nOurAirports \xC2\xB7 airplanes.live \xC2\xB7 adsb.lol");
+    lv_label_set_text(credit, "\xC2\xA9 OpenMapTiles \xC2\xA9 OpenStreetMap contributors\nOurAirports \xC2\xB7 airplanes.live \xC2\xB7 adsb.lol\nRainViewer");
     lv_obj_align(credit, LV_ALIGN_CENTER, 0, 96);
     lv_obj_set_hidden(s_load, true);
     lv_screen_load(s_scr);
@@ -1527,6 +1613,28 @@ static void set_zoom(int z)
     else lv_label_set_text_fmt(s_range, "%s NM", buf);
     lv_label_set_text(s_flash_n, buf);
     if (s_cb && s_cb->zoomed) s_cb->zoomed(range);
+    wx_tell();
+}
+
+/* the rain radar: what the scope shows now (it fetches what it hasn't got) */
+static void wx_tell(void)
+{
+    if (s_cb && s_cb->wx && s_m) s_cb->wx(s_layer[L_WEATHER], s_m->home.lat, s_m->home.lon, rmap_zoom_nm(s_map, s_zoom));
+}
+
+void radar_ui_wx(wx_grid_t *g, const char *why)
+{
+    if (!s_fg) return;
+    if (g) {
+        wx_ref(g);
+        wx_unref(s_wx);
+        s_wx = g;
+        s_wx_why[0] = 0;
+        if (s_layer[L_WEATHER]) bg_draw();
+    } else {
+        snprintf(s_wx_why, sizeof s_wx_why, "%s", why ? why : "No rain radar");
+    }
+    status_update();
 }
 
 bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double lat, double lon)
@@ -1538,6 +1646,11 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     s_px = RADAR_CALLOC(S * S, sizeof *s_px);
     s_spr = RADAR_CALLOC(GFX_KINDS * ROTS, sizeof *s_spr);
     s_spr_px = RADAR_CALLOC(GFX_KINDS * ROTS, GFX_SPRITE * GFX_SPRITE);
+    s_mask = RADAR_CALLOC((size_t)GFX_KINDS * ROTS * GFX_MASK, sizeof *s_mask);
+    s_spr_ok = RADAR_CALLOC(GFX_KINDS * ROTS, 1);
+    s_fine_px = RADAR_CALLOC(RM_MAX, FINE_SPR * FINE_SPR);
+    s_fine_dsc = RADAR_CALLOC(RM_MAX, sizeof *s_fine_dsc);
+    s_fine_key = RADAR_CALLOC(RM_MAX, sizeof *s_fine_key);
     s_apt_xy = RADAR_CALLOC(map->n_apt ? 2 * map->n_apt : 1, sizeof *s_apt_xy);
     s_apt_px = RADAR_CALLOC(map->n_apt ? 2 * map->n_apt : 1, sizeof *s_apt_px);
     s_order = RADAR_CALLOC(RM_MAX, sizeof *s_order);
@@ -1554,20 +1667,10 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
         bg_ok = bg_ok && s_back;
     }
     atomic_store(&s_bg_state, st(-1, -1));
-    if (!s_px || !s_spr || !s_spr_px || !s_apt_xy || !s_apt_px || !s_order || !bg_ok) {
+    if (!s_px || !s_spr || !s_spr_px || !s_mask || !s_spr_ok || !s_fine_px || !s_fine_dsc || !s_fine_key || !s_apt_xy ||
+        !s_apt_px || !s_order || !bg_ok) {
         radar_ui_close();
         return false;
-    }
-    for (int k = 0; k < GFX_KINDS * ROTS; k++) {
-        uint8_t *px = s_spr_px + k * GFX_SPRITE * GFX_SPRITE;
-        gfx_plane(px, k / ROTS, (k % ROTS) * 10.0f);
-        lv_image_dsc_t *d = &s_spr[k];
-        d->header.magic = LV_IMAGE_HEADER_MAGIC;
-        d->header.cf = LV_COLOR_FORMAT_A8;
-        d->header.w = d->header.h = GFX_SPRITE;
-        d->header.stride = GFX_SPRITE;
-        d->data_size = GFX_SPRITE * GFX_SPRITE;
-        d->data = px;
     }
     apt_xy();
     s_bg_dsc = (lv_image_dsc_t){ 0 };
@@ -1728,7 +1831,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     if (s_load) lv_obj_move_foreground(s_load);
     set_zoom(zoom);
     redraw_all_now();
-    s_tick = lv_timer_create(tick_cb, TICK_MS, NULL);
+    s_tick = lv_timer_create(tick_cb, TICK_MS[s_prefs.motion % RADAR_MOTIONS], NULL);
     return true;
 }
 
@@ -1741,6 +1844,7 @@ void radar_ui_close(void)
         RADAR_FREE(s_snap[k].end);
         RADAR_FREE(s_snap[k].ac);
         RADAR_FREE(s_snap[k].pt);
+        wx_unref(s_snap[k].wx);
         s_snap[k] = (bg_snap_t){ 0 };
     }
     RADAR_FREE(s_back);
@@ -1749,6 +1853,19 @@ void radar_ui_close(void)
     RADAR_FREE(s_px);
     RADAR_FREE(s_spr);
     RADAR_FREE(s_spr_px);
+    RADAR_FREE(s_mask);
+    RADAR_FREE(s_spr_ok);
+    RADAR_FREE(s_fine_px);
+    RADAR_FREE(s_fine_dsc);
+    RADAR_FREE(s_fine_key);
+    s_mask = NULL;
+    s_spr_ok = NULL;
+    s_fine_px = NULL;
+    s_fine_dsc = NULL;
+    s_fine_key = NULL;
+    wx_unref(s_wx);
+    s_wx = NULL;
+    s_wx_why[0] = 0;
     RADAR_FREE(s_apt_xy);
     RADAR_FREE(s_apt_px);
     RADAR_FREE(s_order);
@@ -1785,21 +1902,49 @@ bool radar_ui_knob(int delta)
     return true;
 }
 
+/* the rain radar's line, over the status: its credit and how old the picture is, or why there is
+ * none ("" while the layer is off, or before the first) */
+static void wx_line(char *buf, size_t n)
+{
+    buf[0] = 0;
+    if (!s_layer[L_WEATHER]) return;
+    if (s_wx_why[0] && !s_wx) {
+        snprintf(buf, n, "%s", s_wx_why);
+    } else if (s_wx) {
+        /* the knob's clock on the feed's (rm_answer_ms): wall time, once a poll has set it */
+        if (s_m->clk_ms) {
+            double unix_s = ((double)now_ms() + s_m->clk_off) / 1000.0;
+            int min = (int)((unix_s - s_wx->time) / 60);
+            snprintf(buf, n, "RainViewer \xC2\xB7 %d min", min < 0 ? 0 : min);
+        } else {
+            snprintf(buf, n, "RainViewer");
+        }
+    }
+}
+
 static void status_update(void)
 {
     uint32_t now = now_ms();
     int age = s_m->poll_ms ? (int)((now - s_m->poll_ms) / 1000) : -1;
     bool bad = s_why[0] || age < 0 || age > 30;
-    if (s_why[0]) lv_label_set_text(s_status, s_why);
+    char main[64], wx[48], buf[116];
+    if (s_why[0]) snprintf(main, sizeof main, "%s", s_why);
     else if (age < 0)                                /* starting: what it is doing */
-        lv_label_set_text(s_status, s_row_state[RADAR_ROW_MAP] == RADAR_BUSY ? "Loading the map"
-                                    : s_row_state[RADAR_ROW_WIFI] != RADAR_OK ? "Joining Wi-Fi"
-                                    : s_row_state[RADAR_ROW_TRAFFIC] == RADAR_BUSY ? "Asking for traffic"
-                                    : "Waiting for traffic");
-    else if (s_shown < s_m->n) lv_label_set_text_fmt(s_status, "%d of %d aircraft \xC2\xB7 %d s", s_shown, s_m->n, age);
-    else lv_label_set_text_fmt(s_status, "%d aircraft \xC2\xB7 %d s", s_m->n, age);
+        snprintf(main, sizeof main, "%s", s_row_state[RADAR_ROW_MAP] == RADAR_BUSY ? "Loading the map"
+                                          : s_row_state[RADAR_ROW_WIFI] != RADAR_OK ? "Joining Wi-Fi"
+                                          : s_row_state[RADAR_ROW_TRAFFIC] == RADAR_BUSY ? "Asking for traffic"
+                                          : "Waiting for traffic");
+    else if (s_shown < s_m->n) snprintf(main, sizeof main, "%d of %d aircraft \xC2\xB7 %d s", s_shown, s_m->n, age);
+    else snprintf(main, sizeof main, "%d aircraft \xC2\xB7 %d s", s_m->n, age);
+    wx_line(wx, sizeof wx);
+    bool show = s_prefs.status || bad;               /* Settings > Status; trouble always shows */
+    /* the rain's credit shows with the rain, Status or not; the line above, where the round
+     * screen is wider */
+    if (show && wx[0]) snprintf(buf, sizeof buf, "%s\n%s", wx, main);
+    else snprintf(buf, sizeof buf, "%s", show ? main : wx);
+    set_text(s_status, buf);
     lv_obj_set_style_text_color(s_status, COL(s_why[0] || age > 30 ? C_CORAL : C_MUTED), 0);
-    lv_obj_set_hidden(s_status, !s_prefs.status && !bad);   /* Settings > Status; trouble always shows */
+    lv_obj_set_hidden(s_status, !show && !wx[0]);
 }
 
 /* after a setting changed: what it shows */
@@ -1808,6 +1953,7 @@ static void settings_apply(void)
     lv_obj_set_hidden(s_fps, !s_prefs.fps);
     if (!s_prefs.fps) lv_label_set_text(s_fps, "");
     if (!s_prefs.zoom) lv_obj_set_hidden(s_flash, true);
+    if (s_tick) lv_timer_set_period(s_tick, TICK_MS[s_prefs.motion % RADAR_MOTIONS]);
     cull();
     redraw_all();
     status_update();
@@ -1817,6 +1963,7 @@ void radar_ui_prefs(const radar_prefs_t *p)
 {
     s_prefs = *p;
     if (s_prefs.limit >= RADAR_LIMITS) s_prefs.limit = RADAR_LIMITS - 1;
+    if (s_prefs.motion >= RADAR_MOTIONS) s_prefs.motion = RADAR_MOTIONS - 1;
     for (int k = 0; k < L_N; k++) s_layer[k] = (s_prefs.layers >> k) & 1;
 }
 
@@ -1874,11 +2021,18 @@ size_t radar_ui_describe(char *buf, size_t n, int what)
             lay[L_N] = 0;
             int age = s_m->poll_ms ? (int)((now_ms() - s_m->poll_ms) / 1000) : -1;
             k = put(buf, n, k, "  zoom %d  range %.1f  centre %.4s  aircraft %d  poll %d  sel %06lX  airport %.4s"
-                    "  open %s  hover %d  layers %s  shown %d  status %d  fps %d  zoomlabel %d  limit %d\n", s_zoom,
+                    "  open %s  hover %d  layers %s  shown %d  status %d  fps %d  zoomlabel %d  limit %d  motion %d"
+                    "  fine %d\n", s_zoom,
                     rmap_zoom_nm(s_map, s_zoom), s_map->centre[s_centre].ident, s_m->n, age,
                     (unsigned long)(s_sel & 0xFFFFFF), s_apt >= 0 ? s_map->apt[s_apt].ident : "-", top, s_ring_hover, lay,
-                    s_shown, s_prefs.status, s_prefs.fps, s_prefs.zoom, LIMITS[s_prefs.limit]);
-            k = put(buf, n, k, "line %s\n", lv_obj_is_hidden(s_status) ? "-" : lv_label_get_text(s_status));
+                    s_shown, s_prefs.status, s_prefs.fps, s_prefs.zoom, LIMITS[s_prefs.limit],
+                    1000 / TICK_MS[s_prefs.motion % RADAR_MOTIONS], s_prefs.fine);
+            const char *line = lv_obj_is_hidden(s_status) ? "-" : lv_label_get_text(s_status), *nl = strchr(line, '\n');
+            if (nl) k = put(buf, n, k, "line %.*s | %s\n", (int)(nl - line), line, nl + 1);   /* the rain's, then the status */
+            else k = put(buf, n, k, "line %s\n", line);
+            if (s_wx) k = put(buf, n, k, "wx %lu z%d %dx%d colours %d\n", (unsigned long)s_wx->time, s_wx->z, s_wx->nx,
+                              s_wx->ny, s_wx->n_pal);
+            else if (s_wx_why[0]) k = put(buf, n, k, "wx - %s\n", s_wx_why);
             if (!lv_obj_is_hidden(s_card))                /* where it is, its photo, its type */
                 k = put(buf, n, k, "card %d %d photo %d type %s\n", (int)lv_obj_get_y(s_card),
                         (int)(lv_obj_get_y(s_card) + lv_obj_get_height(s_card)), !lv_obj_is_hidden(s_card_img),

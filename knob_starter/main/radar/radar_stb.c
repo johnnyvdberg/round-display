@@ -1,6 +1,7 @@
 /* radar_stb.c — stb_image (public domain, nothings.org; stb_image.h v2.34 as published), built here
- * for the radar's aircraft photos (radar_photo.c) alone: baseline and progressive JPEG only (the
- * photos are progressive, which the ESP-IDF decoders can't read), no files, in PSRAM. Compiled
+ * for the radar's aircraft photos (radar_photo.c: baseline and progressive JPEG; the photos are
+ * progressive, which the ESP-IDF decoders can't read) and its rain radar's tiles (radar_wx.c: PNG),
+ * nothing else, no files, in PSRAM. Compiled
  * without warnings (CMakeLists.txt): the library is kept as published. */
 #include <stdlib.h>
 #ifdef ESP_PLATFORM
@@ -10,6 +11,7 @@
 #define STBI_FREE(p)          heap_caps_free(p)
 #endif
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #define STBI_NO_LINEAR
 #define STBI_NO_HDR

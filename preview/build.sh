@@ -24,17 +24,19 @@ CFLAGS=(
 
 RADAR=../knob_starter/main/radar
 SRCS=(port.c radar_web.c radar_sim.c libc/libc.c libc/libm.c
-      $RADAR/radar_ui.c $RADAR/radar_model.c $RADAR/radar_map.c $RADAR/radar_gfx.c $RADAR/radar_json.c $RADAR/radar_types.c $RADAR/radar_airlines.c
+      $RADAR/radar_ui.c $RADAR/radar_model.c $RADAR/radar_map.c $RADAR/radar_gfx.c $RADAR/radar_json.c $RADAR/radar_types.c $RADAR/radar_airlines.c $RADAR/radar_wxmap.c
       ../knob_starter/main/ui.c ../knob_starter/main/palette.c ../knob_starter/main/app.c ../knob_starter/main/feel.c ../knob_starter/main/group.c ../knob_starter/main/lines.c ../knob_starter/main/targets.c)
 for f in ../knob_starter/main/fonts/*.c ../knob_starter/main/images/*.c; do SRCS+=("$f"); done
 while IFS= read -r f; do SRCS+=("$f"); done < <(find "$LVGL_DIR/src" -name "*.c" | sort)
 
+# the newest of our headers: a struct that changed (radar_model.h) rebuilds everything that uses it
+HDR=$(ls -t ../knob_starter/main/*.h ../knob_starter/main/radar/*.h ./*.h | head -1)
 OBJS=()
 pids=()
 for src in "${SRCS[@]}"; do
     obj="$OUT/$(echo "$src" | sed 's#^\.\./##; s#^\./##; s#[/.]#_#g').o"
     OBJS+=("$obj")
-    if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ lv_conf.h -nt "$obj" ]; then
+    if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ lv_conf.h -nt "$obj" ] || [ "$HDR" -nt "$obj" ]; then
         "$CC" "${CFLAGS[@]}" -c "$src" -o "$obj" &
         pids+=($!)
         if [ ${#pids[@]} -ge "$(nproc)" ]; then wait "${pids[0]}"; pids=("${pids[@]:1}"); fi
