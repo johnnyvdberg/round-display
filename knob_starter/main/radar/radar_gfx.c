@@ -133,25 +133,49 @@ void gfx_dot(gfx_t *g, float cx, float cy, float r, uint32_t rgb, int alpha)
         }
 }
 
-/* the symbols, pointing up, in a 16 x 16 box centred on 0, 0 */
-static const float JET[][2] = {                 /* swept wings, the tail */
+/* the symbols, pointing up, in a 16 x 16 box centred on 0, 0: a polygon is its right half, x >= 0,
+ * nose to tail (mirrored for the left) */
+static const float JET[][2] = {                 /* a narrowbody: swept wings, engines under them */
     { 0, -7.5f }, { 1.1f, -5.5f }, { 1.1f, -2.2f }, { 7.2f, 1.4f }, { 7.2f, 2.8f }, { 1.1f, 1.0f },
-    { 1.0f, 4.6f }, { 3.2f, 6.4f }, { 3.2f, 7.4f }, { 0, 6.6f }, { -3.2f, 7.4f }, { -3.2f, 6.4f },
-    { -1.0f, 4.6f }, { -1.1f, 1.0f }, { -7.2f, 2.8f }, { -7.2f, 1.4f }, { -1.1f, -2.2f }, { -1.1f, -5.5f },
+    { 1.0f, 4.6f }, { 3.2f, 6.4f }, { 3.2f, 7.4f }, { 0, 6.6f },
 };
 static const float LIGHT[][2] = {               /* straight high wing, a thin body */
     { 0, -6.0f }, { 0.8f, -5.0f }, { 0.8f, -2.6f }, { 6.6f, -2.6f }, { 6.6f, -0.6f }, { 0.7f, -0.6f },
-    { 0.5f, 4.2f }, { 2.6f, 4.4f }, { 2.6f, 5.8f }, { -2.6f, 5.8f }, { -2.6f, 4.4f }, { -0.5f, 4.2f },
-    { -0.7f, -0.6f }, { -6.6f, -0.6f }, { -6.6f, -2.6f }, { -0.8f, -2.6f }, { -0.8f, -5.0f },
+    { 0.5f, 4.2f }, { 2.6f, 4.4f }, { 2.6f, 5.8f }, { 0, 5.8f },
+};
+static const float TPROP[][2] = {               /* a long straight wing well forward, a long body */
+    { 0, -7.6f }, { 0.9f, -6.6f }, { 0.9f, -2.4f }, { 7.8f, -1.9f }, { 7.8f, -0.4f }, { 0.9f, -0.2f },
+    { 0.7f, 5.0f }, { 3.0f, 5.4f }, { 3.0f, 6.8f }, { 0, 7.0f },
+};
+static const float REAR[][2] = {                /* swept wings set back, engines by the tail, a T-tail */
+    { 0, -7.6f }, { 0.9f, -6.4f }, { 0.9f, -0.6f }, { 6.4f, 2.4f }, { 6.4f, 3.4f }, { 0.9f, 2.0f },
+    { 0.9f, 2.6f }, { 2.6f, 2.6f }, { 2.6f, 5.2f }, { 0.8f, 5.4f }, { 0.6f, 6.2f }, { 3.2f, 7.2f },
+    { 3.2f, 7.9f }, { 0, 7.6f },
+};
+static const float FIGHTER[][2] = {             /* a long nose, a delta far back, small tailplanes */
+    { 0, -7.8f }, { 0.8f, -5.2f }, { 0.9f, -1.6f }, { 5.6f, 3.0f }, { 5.6f, 4.0f }, { 1.0f, 4.0f },
+    { 2.8f, 6.2f }, { 2.8f, 7.2f }, { 0, 7.2f },
+};
+static const float GLIDER[][2] = {              /* a very long thin wing, a thin boom */
+    { 0, -5.4f }, { 0.7f, -4.4f }, { 0.6f, -2.2f }, { 7.9f, -1.6f }, { 7.9f, -0.9f }, { 0.5f, -0.9f },
+    { 0.35f, 5.4f }, { 2.2f, 5.6f }, { 2.2f, 6.4f }, { 0, 6.4f },
 };
 #define N(p) ((int)(sizeof p / sizeof p[0]))
 
+/* is x, y in the polygon p of right half and its mirror */
 static int inside(const float (*p)[2], int n, float x, float y)
 {
+    x = fabsf(x);
     int c = 0;
     for (int i = 0, j = n - 1; i < n; j = i++)
         if ((p[i][1] > y) != (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c;
     return c;
+}
+
+/* an engine: a pod w wide, from y0 to y1, either side at |x| = x */
+static int pod(float x, float y, float px, float y0, float y1, float w)
+{
+    return fabsf(fabsf(x) - px) < w / 2 && y > y0 && y < y1;
 }
 
 /* is x, y (the symbol pointing up) on the symbol */
@@ -159,9 +183,34 @@ static int on(int kind, float x, float y)
 {
     switch (kind) {
     case GFX_LIGHT: return inside(LIGHT, N(LIGHT), x / 0.95f, y / 0.95f);
-    case GFX_JET:   return inside(JET, N(JET), x / 0.86f, y / 0.86f);
-    case GFX_HEAVY: return inside(JET, N(JET), x / 1.04f, y / 1.04f) || (fabsf(y + 0.4f) < 0.55f && fabsf(x) < 7.4f &&
-                                                                        fabsf(x) > 6.4f);   /* the outer engines */
+    case GFX_TWIN:                              /* the turboprop, smaller, its engines on the wing */
+        x /= 0.8f, y /= 0.8f;
+        return inside(TPROP, N(TPROP), x, y) || pod(x, y, 2.8f, -5.0f, 1.4f, 1.6f);
+    case GFX_TPROP:                             /* engines well ahead of the wing */
+        return inside(TPROP, N(TPROP), x, y) || pod(x, y, 2.9f, -4.2f, 0.6f, 1.2f);
+    case GFX_BIZJET: return inside(REAR, N(REAR), x / 0.8f, y / 0.8f);
+    case GFX_REAR:   return inside(REAR, N(REAR), x, y);
+    case GFX_JET:    return inside(JET, N(JET), x / 0.86f, y / 0.86f);
+    case GFX_HEAVY:                             /* a widebody: bigger, a wider body, two big pods */
+        x /= 1.04f, y /= 1.04f;
+        return inside(JET, N(JET), x, y) || (fabsf(x) < 1.5f && y > -5.4f && y < 4.0f) ||
+               pod(x, y, 3.3f, -2.6f, 0.4f, 1.3f);
+    case GFX_QUAD:                              /* four pods */
+        x /= 1.06f, y /= 1.06f;
+        return inside(JET, N(JET), x, y) || (fabsf(x) < 1.4f && y > -5.4f && y < 4.0f) ||
+               pod(x, y, 2.9f, -2.9f, 0.0f, 1.1f) || pod(x, y, 5.3f, -1.5f, 1.6f, 1.1f);
+    case GFX_FIGHTER: return inside(FIGHTER, N(FIGHTER), x, y);
+    case GFX_GLIDER:  return inside(GLIDER, N(GLIDER), x, y);
+    case GFX_BALLOON: {                         /* the envelope from above, its gores */
+        float r = hypotf(x, y);
+        return r < 5.6f && (r > 4.4f || fabsf(x) < 0.5f || fabsf(y) < 0.5f || r < 1.6f);
+    }
+    case GFX_DRONE: {                           /* four rotors on an X */
+        float ax = fabsf(x), ay = fabsf(y), r = hypotf(ax - 3.3f, ay - 3.3f);
+        return (r > 1.3f && r < 2.3f) || (fabsf(ax - ay) < 0.8f && ax < 3.4f) || (ax < 1.2f && ay < 1.2f);
+    }
+    case GFX_GROUND:                            /* a vehicle: a box, its windscreen at the front */
+        return fabsf(x) < 2.6f && y > -5.0f && y < 5.0f && !(fabsf(x) < 1.9f && y > -2.6f && y < -1.8f);
     default: {                                  /* rotor disc, cabin, tail boom and rotor */
         float r = hypotf(x, y + 1.0f);
         if (r > 5.0f && r < 6.2f) return 1;

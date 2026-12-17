@@ -352,6 +352,15 @@ static void test_gfx(void)
         CHECK(a8[k][0] == 0 && a8[k][15] == 0 && a8[k][15 * 16] == 0);   /* fits the box */
     }
     CHECK(area[GFX_LIGHT] < area[GFX_JET] && area[GFX_JET] < area[GFX_HEAVY]);
+    CHECK(area[GFX_BIZJET] < area[GFX_REAR] && area[GFX_TWIN] < area[GFX_TPROP] && area[GFX_TPROP] < area[GFX_HEAVY]);
+    for (int k = 0; k < GFX_KINDS; k++)                                       /* each its own picture */
+        for (int j = 0; j < k; j++) {
+            int diff = 0;
+            for (int i = 0; i < GFX_SPRITE * GFX_SPRITE; i++) diff += abs(a8[k][i] - a8[j][i]);
+            CHECK(diff > 255 * 6);
+        }
+    CHECK(a8[GFX_QUAD][7 * 16 + 1] > 0 && a8[GFX_HEAVY][7 * 16 + 1] == 0);   /* the outer engines */
+    CHECK(a8[GFX_GLIDER][6 * 16 + 0] > 0 && a8[GFX_LIGHT][6 * 16 + 0] == 0); /* the long wing */
     CHECK(a8[GFX_JET][2 * 16 + 8] > 0 && a8[GFX_JET][2 * 16 + 2] == 0);      /* nose up, wings behind it */
     CHECK(a8[GFX_JET][9 * 16 + 2] > 0 && a8[GFX_JET][9 * 16 + 13] > 0);
     CHECK(a8[GFX_HELI][2 * 16 + 4] > 0 && a8[GFX_HELI][2 * 16 + 8] == 0);    /* the rotor's ring */
@@ -360,21 +369,41 @@ static void test_gfx(void)
     for (int i = 0; i < GFX_SPRITE; i++)                                      /* = the jet turned */
         for (int j = 0; j < GFX_SPRITE; j++) CHECK(abs(b8[i * 16 + j] - a8[GFX_JET][(15 - j) * 16 + i]) < 40);
 
-    /* the kind: by category, else by type */
+    /* the kind: by type, else by category, else by speed */
     rj_ac_t d;
     memset(&d, 0, sizeof d);
-    strcpy(d.cat, "A7"); CHECK(rm_kind(&d) == GFX_HELI);
-    strcpy(d.cat, "A5"); CHECK(rm_kind(&d) == GFX_HEAVY);
-    strcpy(d.cat, "A3"); CHECK(rm_kind(&d) == GFX_JET);
-    strcpy(d.cat, "A2"); CHECK(rm_kind(&d) == GFX_JET);       /* a Citation, an ATR 72 */
-    strcpy(d.cat, "A1"); CHECK(rm_kind(&d) == GFX_LIGHT);
-    strcpy(d.cat, "B1"); CHECK(rm_kind(&d) == GFX_LIGHT);
+    static const struct { const char *cat; int kind; } CAT[] = {
+        { "A7", GFX_HELI }, { "A5", GFX_HEAVY }, { "A3", GFX_JET }, { "A4", GFX_JET }, { "A2", GFX_TPROP },
+        { "A1", GFX_LIGHT }, { "A6", GFX_FIGHTER }, { "B1", GFX_GLIDER }, { "B2", GFX_BALLOON },
+        { "B4", GFX_LIGHT }, { "B6", GFX_DRONE }, { "C1", GFX_GROUND }, { "C2", GFX_GROUND },
+    };
+    for (size_t i = 0; i < sizeof CAT / sizeof CAT[0]; i++) {
+        strcpy(d.cat, CAT[i].cat);
+        CHECK(rm_kind(&d) == CAT[i].kind);
+    }
+    strcpy(d.cat, "A2"); d.gs = 430; d.have = RJ_GS; CHECK(rm_kind(&d) == GFX_BIZJET);   /* fast: not an ATR */
+    static const struct { const char *type; int kind; } TYPE[] = {
+        { "EC35", GFX_HELI }, { "B77W", GFX_HEAVY }, { "A359", GFX_HEAVY }, { "A319", GFX_JET }, { "A20N", GFX_JET },
+        { "B38M", GFX_JET }, { "E190", GFX_JET }, { "BCS3", GFX_JET }, { "B744", GFX_QUAD }, { "A388", GFX_QUAD },
+        { "A346", GFX_QUAD }, { "C130", GFX_QUAD }, { "RJ85", GFX_QUAD }, { "A225", GFX_QUAD }, { "CRJ9", GFX_REAR },
+        { "E145", GFX_REAR }, { "MD82", GFX_REAR }, { "F100", GFX_REAR }, { "B712", GFX_REAR }, { "H25B", GFX_BIZJET },
+        { "C56X", GFX_BIZJET }, { "GLF6", GFX_BIZJET }, { "FA7X", GFX_BIZJET }, { "PC24", GFX_BIZJET },
+        { "AT76", GFX_TPROP }, { "DH8D", GFX_TPROP }, { "SF34", GFX_TPROP }, { "BE20", GFX_TWIN },
+        { "PA34", GFX_TWIN }, { "DA42", GFX_TWIN }, { "F16", GFX_FIGHTER }, { "EUFI", GFX_FIGHTER },
+        { "F35", GFX_FIGHTER }, { "GLID", GFX_GLIDER }, { "BALL", GFX_BALLOON },
+        { "P32R", GFX_LIGHT }, { "E300", GFX_LIGHT }, { "C72R", GFX_LIGHT }, { "AT3T", GFX_LIGHT },   /* not P-3, E-3, C750, ATR */
+    };
+    strcpy(d.cat, "A1");                                       /* a type we know wins over the category */
+    d.gs = 105; d.alt = 2500; d.have = RJ_GS | RJ_ALT;
+    for (size_t i = 0; i < sizeof TYPE / sizeof TYPE[0]; i++) {
+        strcpy(d.type, TYPE[i].type);
+        if (rm_kind(&d) != TYPE[i].kind) printf("  %s: %d, not %d\n", TYPE[i].type, rm_kind(&d), TYPE[i].kind);
+        CHECK(rm_kind(&d) == TYPE[i].kind);
+    }
     d.cat[0] = 0;
-    strcpy(d.type, "EC35"); CHECK(rm_kind(&d) == GFX_HELI);
-    strcpy(d.type, "B77W"); CHECK(rm_kind(&d) == GFX_HEAVY);
-    strcpy(d.type, "A319"); d.gs = 420; d.have = RJ_GS; CHECK(rm_kind(&d) == GFX_JET);
-    strcpy(d.type, "H25B"); CHECK(rm_kind(&d) == GFX_JET);
-    strcpy(d.type, "C172"); d.gs = 105; d.alt = 2500; d.have = RJ_GS | RJ_ALT; CHECK(rm_kind(&d) == GFX_LIGHT);
+    strcpy(d.type, "A319"); d.gs = 140; d.alt = 1500; CHECK(rm_kind(&d) == GFX_JET);   /* slow and low: still a jet */
+    strcpy(d.type, "C172"); CHECK(rm_kind(&d) == GFX_LIGHT);
+    strcpy(d.type, "ZZZZ"); d.gs = 420; d.alt = 36000; CHECK(rm_kind(&d) == GFX_JET);
     d.type[0] = 0; strcpy(d.desc, "AIRBUS HELICOPTERS H-145"); CHECK(rm_kind(&d) == GFX_HELI);
 }
 

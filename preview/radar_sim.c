@@ -52,15 +52,23 @@ static const airline_t JETS[] = {
     { "DLH", "Lufthansa", "D-AI", { "A321", "A320", "A20N" }, { "AIRBUS A321", "AIRBUS A320", "AIRBUS A320neo" } },
     { "AFR", "Air France", "F-GK", { "A319", "A320", "BCS3" }, { "AIRBUS A319", "AIRBUS A320", "AIRBUS A220-300" } },
     { "SAS", "SAS", "SE-R", { "A20N", "A320", "CRJ9" }, { "AIRBUS A320neo", "AIRBUS A320", "CRJ-900" } },
+    { "KLC", "KLM Cityhopper", "PH-E", { "E195", "E175", "E295" }, { "EMBRAER 195", "EMBRAER 175", "EMBRAER 195-E2" } },
+    { "WIF", "Wideroe", "LN-W", { "DH8D", "DH8C", "DH8D" }, { "DHC-8-400", "DHC-8-300", "DHC-8-400" } },
+    { "LOG", "Loganair", "G-L", { "AT76", "SF34", "E145" }, { "ATR 72-600", "SAAB 340", "EMBRAER ERJ-145" } },
+    { "HOP", "HOP!", "F-HM", { "CRJ9", "CRJ7", "E190" }, { "CRJ-900", "CRJ-700", "EMBRAER 190" } },
+    { "NJE", "NetJets", "CS-D", { "C68A", "E55P", "GLF6" }, { "CESSNA LATITUDE", "PHENOM 300", "GULFSTREAM G650" } },
+    { "NAF", "Royal Netherlands Air Force", "J-0", { "F35", "F16", "C130" }, { "LOCKHEED F-35", "GENERAL DYNAMICS F-16", "LOCKHEED C-130" } },
 };
 static const airline_t HEAVIES[] = {
     { "KLM", "KLM", "PH-B", { "B77W", "B789", "A332" }, { "BOEING 777-300ER", "BOEING 787-9", "AIRBUS A330-200" } },
     { "UAE", "Emirates", "A6-E", { "B77W", "A388", "B77W" }, { "BOEING 777-300ER", "AIRBUS A380-800", "BOEING 777-300ER" } },
     { "DAL", "Delta", "N50", { "A359", "A333", "B763" }, { "AIRBUS A350-900", "AIRBUS A330-300", "BOEING 767-300" } },
     { "MPH", "Martinair Cargo", "PH-C", { "B748", "B744", "B77L" }, { "BOEING 747-8F", "BOEING 747-400F", "BOEING 777F" } },
+    { "DLH", "Lufthansa", "D-AI", { "A346", "B748", "A388" }, { "AIRBUS A340-600", "BOEING 747-8", "AIRBUS A380-800" } },
 };
-static const char *LIGHT_T[] = { "C172", "PA28", "DA40", "SR22" };
-static const char *LIGHT_D[] = { "CESSNA 172", "PIPER PA-28", "DIAMOND DA40", "CIRRUS SR22" };
+static const char *LIGHT_T[] = { "C172", "PA28", "DA40", "SR22", "DA42", "BE20", "GLID", "PA34" };
+static const char *LIGHT_D[] = { "CESSNA 172", "PIPER PA-28", "DIAMOND DA40", "CIRRUS SR22", "DIAMOND DA42",
+                                 "BEECH KING AIR 200", "GLIDER", "PIPER SENECA" };
 static const char *HELI_T[] = { "EC35", "A139", "EC45" };
 static const char *HELI_D[] = { "EUROCOPTER EC135", "AGUSTAWESTLAND AW139", "EUROCOPTER EC145" };
 
@@ -81,7 +89,7 @@ static void identity(sim_ac_t *s, int kind, bool heavy)
         letters(l, 3);
         snprintf(d->reg, sizeof d->reg, "PH-%s", l);
         snprintf(d->flight, sizeof d->flight, "PH%s", l);
-        int k = (int)(rnd() % (kind == K_HELI ? 3 : 4));
+        int k = (int)(rnd() % (kind == K_HELI ? 3 : 8));
         snprintf(d->type, sizeof d->type, "%s", kind == K_HELI ? HELI_T[k] : LIGHT_T[k]);
         snprintf(d->desc, sizeof d->desc, "%s", kind == K_HELI ? HELI_D[k] : LIGHT_D[k]);
         snprintf(d->cat, sizeof d->cat, "%s", kind == K_HELI ? "A7" : "A1");

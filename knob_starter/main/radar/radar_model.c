@@ -295,23 +295,75 @@ static bool starts(const char *s, const char *const *list)
 
 int rm_kind(const rj_ac_t *d)
 {
-    /* ICAO type designators (prefixes) */
+    /* ICAO type designators (prefixes; "=X" just X), the most telling first */
     static const char *const HELI[] = { "EC", "H160", "H175", "H47", "H53", "H60", "H64", "AS32", "AS3B", "AS50",
                                         "AS55", "AS65", "A109", "A119", "A129", "A139", "A149", "A169", "A189",
                                         "B06", "B105", "B407", "B412", "B429", "B505", "BK17", "R22", "R44", "R66",
                                         "S76", "S92", "=MI8", "MI17", "NH90", "EH10", "LYNX", "PUMA", "GAZL", "ALO",
-                                        NULL };
-    static const char *const HEAVY[] = { "B74", "B76", "B77", "B78", "BLCF", "A306", "A30B", "A310", "A33", "A34",
-                                         "A35", "A38", "MD11", "DC10", "IL76", "IL96", "A124", "A225", "=C17", "C5M",
-                                         "K35", "A400", "B52", "A3ST", NULL };
-    const char *c = d->cat;
-    if (c[0] == 'A' && c[1] == '7') return GFX_HELI;
-    if (c[0] == 'A' && c[1] == '5') return GFX_HEAVY;
-    /* A2 (15,500 to 75,000 lb) is business jets and turboprop airliners: not light aircraft */
-    if (c[0] == 'A' && (c[1] == '2' || c[1] == '3' || c[1] == '4' || c[1] == '6')) return GFX_JET;
-    if ((c[0] == 'A' && c[1] == '1') || c[0] == 'B') return GFX_LIGHT;
-    if (strstr(d->desc, "COPTER") || strstr(d->desc, "copter") || (d->type[0] && starts(d->type, HELI))) return GFX_HELI;
-    if (d->type[0] && starts(d->type, HEAVY)) return GFX_HEAVY;
+                                        "V22", NULL };
+    static const char *const JET[] = { "A31", "A32", "A2", "A19N", "B73", "B37M", "B38M", "B39M", "B3XM", "B75",
+                                       "BCS", "E17", "E19", "E75", "E29", "SU95", "C919", "A148", NULL };
+    static const char *const QUAD[] = { "B74", "BLCF", "A34", "A38", "A124", "A225", "IL76", "IL86", "IL96", "=C17",
+                                        "C5M", "K35", "E3TF", "E3CF", "=E6", "B703", "DC8", "VC10", "B52", "C130", "C30J",
+                                        "A400", "=P3", "AN12", "AN22", "B461", "B462", "B463", "RJ70", "RJ85",
+                                        "RJ1H", "DHC7", NULL };
+    static const char *const HEAVY[] = { "B76", "B77", "B78", "A306", "A30B", "A310", "A33", "A35", "A3ST", "MD11",
+                                         "DC10", "L101", "KC46", NULL };
+    static const char *const REAR[] = { "CRJ", "E135", "E145", "MD8", "MD90", "DC9", "B712", "F100", "F70", "F28",
+                                        "BA11", "T134", "YK4", "J328", "B72", "IL62", NULL };
+    static const char *const BIZJET[] = { "C25", "C500", "C501", "C510", "C525", "C526", "C550", "C551", "C55B",
+                                          "C560", "C56X", "C650", "C680", "C68A", "C700", "C750", "LJ", "GLF", "GL5T",
+                                          "GL6T", "GL7T", "GL8T", "GLEX", "CL30", "CL35", "CL60", "F2TH", "F900",
+                                          "FA", "H25", "HA4T", "BE40", "PRM1", "E50P", "E55P", "E35L", "E545",
+                                          "E550", "G150", "G280", "GALX", "ASTR", "WW24", "SF50", "HDJT", "PC24",
+                                          "EA50", NULL };
+    static const char *const TPROP[] = { "AT4", "AT7", "DH8", "SF34", "SB20", "D328", "JS31", "JS32", "JS41", "F27",
+                                         "F50", "E120", "B190", "SW4", "D228", "L410", "DHC6", "C212", "CN35",
+                                         "C295", "AN24", "AN26", "AN28", "AN32", "SH33", "SH36", "MA60", "Y12",
+                                         "DHC5", NULL };
+    static const char *const TWIN[] = { "BE20", "BE30", "BE9L", "BE9T", "BE10", "BE55", "BE58", "BE60", "BE76",
+                                        "BE95", "B350", "PA23", "PA27", "PA30", "PA31", "PA34", "PA42", "PA44", "PAY",
+                                        "C303", "C310", "C320", "C335", "C340", "C402", "C404", "C411", "C414",
+                                        "C421", "C425", "C441", "DA42", "DA62", "P68", "P06T", "AEST", "BN2", "AC6",
+                                        "AC9", "MU2", "P180", "G58", "TECN", NULL };
+    static const char *const FIGHTER[] = { "F15", "F16", "F18", "F22", "F35", "=F5", "F14", "EUFI", "RFAL", "JS39",
+                                           "GRIF", "TOR", "HAWK", "AJET", "M346", "T38", "=A10", "MIR2", "SU2",
+                                           "SU3", "MG29", "MG31", "=L39", "L159", "AMX", "T50", "K8", "JF17", NULL };
+    const char *t = d->type, *c = d->cat;
+    if (strstr(d->desc, "COPTER") || strstr(d->desc, "copter")) return GFX_HELI;
+    if (*t) {
+        if (!strcmp(t, "GLID")) return GFX_GLIDER;
+        if (!strcmp(t, "BALL")) return GFX_BALLOON;
+        if (starts(t, HELI)) return GFX_HELI;
+        if (starts(t, QUAD)) return GFX_QUAD;
+        if (starts(t, HEAVY)) return GFX_HEAVY;
+        if (starts(t, REAR)) return GFX_REAR;
+        if (starts(t, BIZJET)) return GFX_BIZJET;
+        if (starts(t, TPROP)) return GFX_TPROP;
+        if (starts(t, TWIN)) return GFX_TWIN;
+        if (starts(t, FIGHTER)) return GFX_FIGHTER;
+        if (starts(t, JET)) return GFX_JET;
+    }
+    /* the ADS-B emitter category */
+    bool fast = (d->have & RJ_GS) && d->gs >= 300, high = (d->have & RJ_ALT) && d->alt >= 27000;
+    if (c[0] == 'A')
+        switch (c[1]) {
+        case '1': return GFX_LIGHT;
+        /* 15,500 to 75,000 lb: business jets, turboprop airliners and regional jets */
+        case '2': return fast || high ? GFX_BIZJET : GFX_TPROP;
+        case '3': case '4': return GFX_JET;
+        case '5': return GFX_HEAVY;
+        case '6': return GFX_FIGHTER;
+        case '7': return GFX_HELI;
+        }
+    if (c[0] == 'B')
+        switch (c[1]) {
+        case '1': return GFX_GLIDER;
+        case '2': return GFX_BALLOON;
+        case '6': return GFX_DRONE;
+        default: return GFX_LIGHT;   /* a parachutist, an ultralight, space */
+        }
+    if (c[0] == 'C' && (c[1] == '1' || c[1] == '2')) return GFX_GROUND;
     return (d->have & RJ_GS) && d->gs < 180 && (!(d->have & RJ_ALT) || d->alt < 12000) ? GFX_LIGHT : GFX_JET;
 }
 

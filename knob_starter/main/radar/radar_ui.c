@@ -108,8 +108,8 @@ static lv_timer_t *s_tick;
 static uint16_t *s_px;                /* the background */
 static lv_image_dsc_t s_bg_dsc;
 static lv_image_dsc_t *s_spr;         /* [kind * ROTS + rot], made when first drawn (s_spr_ok) */
-static uint8_t *s_spr_px;
-static uint64_t *s_mask;              /* [kind * ROTS + rot] GFX_MASK rows: the symbols, finely sampled */
+static uint8_t *s_spr_px[GFX_KINDS];  /* [rot] a kind's whole-pixel symbols, from its first */
+static uint64_t *s_mask[GFX_KINDS];   /* [rot] GFX_MASK rows: a kind's symbols, finely sampled */
 static uint8_t *s_spr_ok;             /* [kind * ROTS + rot] its mask and whole-pixel sprite are made */
 static uint8_t *s_fine_px;            /* Fine: each aircraft's own sprite, [i] FINE_SPR x FINE_SPR */
 static lv_image_dsc_t *s_fine_dsc;
@@ -610,25 +610,40 @@ static void apt_place(void)
     }
 }
 
-/* the symbol of kind at rot (whole pixels), made the first time it is drawn: its fine mask too */
+/* the symbol of kind at rot (whole pixels), made the first time it is drawn: its fine mask too.
+ * A kind's memory comes with its first symbol (most never fly by); NULL without it */
 static const uint64_t *mask_of(int kind, int rot)
 {
-    int k = (kind < GFX_KINDS ? kind : 0) * ROTS + rot % ROTS;
+    kind = kind < GFX_KINDS ? kind : 0;
+    rot %= ROTS;
+    if (!s_mask[kind]) {
+        s_mask[kind] = RADAR_CALLOC((size_t)ROTS * GFX_MASK, sizeof *s_mask[kind]);
+        s_spr_px[kind] = RADAR_CALLOC(ROTS, GFX_SPRITE * GFX_SPRITE);
+        if (!s_mask[kind] || !s_spr_px[kind]) {
+            RADAR_FREE(s_mask[kind]);
+            RADAR_FREE(s_spr_px[kind]);
+            s_mask[kind] = NULL;
+            s_spr_px[kind] = NULL;
+            return NULL;
+        }
+    }
+    int k = kind * ROTS + rot;
+    uint64_t *mask = &s_mask[kind][rot * GFX_MASK];
     if (!s_spr_ok[k]) {
-        gfx_plane_mask(&s_mask[k * GFX_MASK], k / ROTS, (k % ROTS) * (360.0f / ROTS));
-        uint8_t *px = s_spr_px + k * GFX_SPRITE * GFX_SPRITE;
-        gfx_plane_from(px, GFX_SPRITE, &s_mask[k * GFX_MASK], 0, 0);
+        gfx_plane_mask(mask, kind, rot * (360.0f / ROTS));
+        uint8_t *px = s_spr_px[kind] + rot * GFX_SPRITE * GFX_SPRITE;
+        gfx_plane_from(px, GFX_SPRITE, mask, 0, 0);
         s_spr[k] = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
                                                  .w = GFX_SPRITE, .h = GFX_SPRITE, .stride = GFX_SPRITE },
                                      .data_size = GFX_SPRITE * GFX_SPRITE, .data = px };
         s_spr_ok[k] = 1;
     }
-    return &s_mask[k * GFX_MASK];
+    return mask;
 }
 
 static const lv_image_dsc_t *sprite(int kind, int rot)
 {
-    mask_of(kind, rot);
+    if (!mask_of(kind, rot)) return NULL;
     return &s_spr[(kind < GFX_KINDS ? kind : 0) * ROTS + rot % ROTS];
 }
 
@@ -639,8 +654,10 @@ static const lv_image_dsc_t *fine_sprite(int i, const rm_ac_t *a)
     uint32_t key = 1u << 31 | (uint32_t)a->kind << 16 | (uint32_t)a->ui_rot << 8 | a->ui_sub;
     lv_image_dsc_t *d = &s_fine_dsc[i];
     if (s_fine_key[i] != key) {
+        const uint64_t *mask = mask_of(a->kind, a->ui_rot);
+        if (!mask) return NULL;
         uint8_t *px = s_fine_px + (size_t)i * FINE_SPR * FINE_SPR;
-        gfx_plane_from(px, FINE_SPR, mask_of(a->kind, a->ui_rot), a->ui_sub & 3, a->ui_sub >> 2);
+        gfx_plane_from(px, FINE_SPR, mask, a->ui_sub & 3, a->ui_sub >> 2);
         *d = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
                                            .w = FINE_SPR, .h = FINE_SPR, .stride = FINE_SPR },
                                .data_size = FINE_SPR * FINE_SPR, .data = px };
@@ -714,7 +731,7 @@ static void fg_draw_cb(lv_event_t *e)
         d.recolor_opa = LV_OPA_COVER;
         d.opa = opa;
         lv_area_t sa = { a->ui_x - 8, a->ui_y - 8, a->ui_x + (fine ? 8 : 7), a->ui_y + (fine ? 8 : 7) };
-        lv_draw_image(layer, &d, &sa);
+        if (d.src) lv_draw_image(layer, &d, &sa);
         if ((s_layer[L_LABELS] || sel) && a->ui_label != NO_LABEL) {
             lv_area_t la = label_box(a->ui_x, a->ui_y, a->ui_label);
             if (!overlap(&la, clip)) continue;
@@ -993,7 +1010,10 @@ static int keep_rank(const rm_ac_t *a)
     if (a->d.hex == s_sel || emergency(a)) return 100;
     if (a->phase != RM_NONE) return 50;
     if (a->d.ground) return 0;
-    static const int8_t KIND[GFX_KINDS] = { [GFX_LIGHT] = 1, [GFX_HELI] = 2, [GFX_JET] = 3, [GFX_HEAVY] = 4 };
+    static const int8_t KIND[GFX_KINDS] = { [GFX_GROUND] = 0, [GFX_DRONE] = 0, [GFX_LIGHT] = 1, [GFX_GLIDER] = 1,
+                                            [GFX_BALLOON] = 1, [GFX_HELI] = 2, [GFX_TWIN] = 2, [GFX_BIZJET] = 3,
+                                            [GFX_TPROP] = 3, [GFX_REAR] = 3, [GFX_FIGHTER] = 3, [GFX_JET] = 3,
+                                            [GFX_HEAVY] = 4, [GFX_QUAD] = 4 };
     return a->kind < GFX_KINDS ? KIND[a->kind] : 1;
 }
 static int by_keep(const void *x, const void *y)
@@ -1645,8 +1665,6 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     geo_home(&s_me, lat, lon);
     s_px = RADAR_CALLOC(S * S, sizeof *s_px);
     s_spr = RADAR_CALLOC(GFX_KINDS * ROTS, sizeof *s_spr);
-    s_spr_px = RADAR_CALLOC(GFX_KINDS * ROTS, GFX_SPRITE * GFX_SPRITE);
-    s_mask = RADAR_CALLOC((size_t)GFX_KINDS * ROTS * GFX_MASK, sizeof *s_mask);
     s_spr_ok = RADAR_CALLOC(GFX_KINDS * ROTS, 1);
     s_fine_px = RADAR_CALLOC(RM_MAX, FINE_SPR * FINE_SPR);
     s_fine_dsc = RADAR_CALLOC(RM_MAX, sizeof *s_fine_dsc);
@@ -1667,7 +1685,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
         bg_ok = bg_ok && s_back;
     }
     atomic_store(&s_bg_state, st(-1, -1));
-    if (!s_px || !s_spr || !s_spr_px || !s_mask || !s_spr_ok || !s_fine_px || !s_fine_dsc || !s_fine_key || !s_apt_xy ||
+    if (!s_px || !s_spr || !s_spr_ok || !s_fine_px || !s_fine_dsc || !s_fine_key || !s_apt_xy ||
         !s_apt_px || !s_order || !bg_ok) {
         radar_ui_close();
         return false;
@@ -1852,13 +1870,16 @@ void radar_ui_close(void)
     s_back_gen = s_bg_shown = 0;
     RADAR_FREE(s_px);
     RADAR_FREE(s_spr);
-    RADAR_FREE(s_spr_px);
-    RADAR_FREE(s_mask);
+    for (int k = 0; k < GFX_KINDS; k++) {
+        RADAR_FREE(s_spr_px[k]);
+        RADAR_FREE(s_mask[k]);
+        s_spr_px[k] = NULL;
+        s_mask[k] = NULL;
+    }
     RADAR_FREE(s_spr_ok);
     RADAR_FREE(s_fine_px);
     RADAR_FREE(s_fine_dsc);
     RADAR_FREE(s_fine_key);
-    s_mask = NULL;
     s_spr_ok = NULL;
     s_fine_px = NULL;
     s_fine_dsc = NULL;
@@ -1875,7 +1896,6 @@ void radar_ui_close(void)
     s_card = NULL;
     s_px = NULL;
     s_spr = NULL;
-    s_spr_px = NULL;
     s_apt_xy = NULL;
     s_apt_px = NULL;
     s_order = NULL;

@@ -103,6 +103,6 @@ int  rm_find(const rm_t *m, uint32_t hex);                 /* index, -1 */
 void rm_pos(const rm_ac_t *a, uint32_t now_ms, float *x, float *y, float *trk);
 int  rm_trail(const rm_ac_t *a, int i, float *x, float *y);   /* point i, 0 = newest; false past the end */
 bool rm_active(const rm_end_t *e, uint32_t now_ms, bool arrivals);
-/* which symbol: GFX_LIGHT, GFX_JET, GFX_HEAVY or GFX_HELI (radar_gfx.h), by the ADS-B emitter
- * category, or failing that the type and its description */
+/* which symbol (GFX_LIGHT ..., radar_gfx.h): by the ICAO type designator if it is one we know,
+ * else by the ADS-B emitter category, else by speed and height */
 int  rm_kind(const rj_ac_t *d);

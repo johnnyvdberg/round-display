@@ -19,8 +19,12 @@ page can't read the feed directly) or airplanes.live (with an API key).
   the aircraft count and the age of the last answer at the bottom.
 - **Turn:** zoom, 2.5 to 160 NM from the centre to the edge, four detents a doubling. The range
   shows big for a moment.
-- **Aircraft:** symbols for light aircraft (and gliders, balloons, drones), airliners, heavies and
-  helicopters, by the ADS-B emitter category, or the type when there is none. Teal: landing on
+- **Aircraft:** fourteen symbols, by the ICAO type designator when it is one the radar knows,
+  else by the ADS-B emitter category, else by speed and height: light aircraft, light twins
+  (King Air, Seneca), turboprop airliners (ATR, Dash 8; engines ahead of a straight wing),
+  business jets and rear-engined jets (CRJ, ERJ 145, MD-80, Fokker; a T-tail), narrowbodies,
+  widebody twins, four-engined aircraft (747, A380, A340, C-130), fast jets (F-16, F-35,
+  Typhoon; a delta), helicopters, gliders, balloons, drones and vehicles on the airport. Teal: landing on
   or leaving a runway; warm white: below 10,000 ft; grey: above; coral: an emergency squawk
   (7500, 7600, 7700) or status; faint: on the ground. Dimmed after 20 s without a position, gone
   after 60 s. The last five positions trail as dots. A label (callsign, then hundreds of feet,
@@ -122,12 +126,12 @@ page can't read the feed directly) or airplanes.live (with an API key).
   past the edge, public, no key), or [airplanes.live](https://airplanes.live/) when that fails
   twice (it now asks for an API key, which the knob doesn't have). The radar joins the saved Wi-Fi network itself (set it up on the setup screen first).
 - **Memory:** in PSRAM: the background picture (360 x 360 RGB565, 253 KB), up to 600 aircraft with
-  their paths (~330 KB), the answer (up to 1.5 MB, usually 100-400 KB), the 288 pre-rotated
-  symbols, the airport, runway and centre tables, the fetch task's stack and mbedTLS's buffers
+  their paths (~330 KB), the answer (up to 1.5 MB, usually 100-400 KB), the pre-rotated
+  symbols (72 a kind, 18 KB; a kind's memory comes when the first of it flies by), the airport, runway and centre tables, the fetch task's stack and mbedTLS's buffers
   (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`; only the feed and the photos use TLS), and the photos' (12 kept, ~160 KB;
   ~350 KB more while one is decoded), the rain radar's two grids (~600 KB each, from the first
   time the Weather layer is on; ~300 KB more while a tile is decoded), the symbols' fine masks
-  (147 KB) and each aircraft's own Fine sprite (~170 KB). Internal RAM keeps what the
+  (36 KB a kind) and each aircraft's own Fine sprite (~170 KB). Internal RAM keeps what the
   screen needs fast: LVGL's draw buffers.
 - **Drawing:** the background (water, rain, rings, compass, runways, approaches, paths, history dots)
   is a picture drawn by `radar_gfx.c` on a zoom, a layer change or an answer. After an answer, a
