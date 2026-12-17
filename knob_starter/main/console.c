@@ -838,7 +838,7 @@ static const cmd_t CMDS[] = {
 #endif
     { "refr",   "[full] [n]",          "time drawing the screen now (full: all of it), n times", cmd_refr },
     { "view",   "",                    "what is on screen",                                 cmd_view },
-    { "radar",  "[ac|apt]",            "in the radar: its state; the aircraft or airports on it, where", radar_console },
+    { "radar",  "[ac|apt|prof|zoom|set|bg|help]", "in the radar: its state, what is on it, profiling (radar help)", radar_console },
     { "knob",   "<n> [ms]",            "turn n detents (- = counter-clockwise), 80 ms apart", cmd_knob },
     { "tap",    "[x y]",               "tap (centre: 180 180)",                             cmd_tap },
     { "press",  "[x y] [ms]",          "press and hold (800 ms: opens the menu)",           cmd_press },

@@ -87,7 +87,9 @@ page can't read the feed directly) or airplanes.live (with an API key).
   not blocky), 1 to 9 tiles of a few KB over one kept-alive connection. stb_image decodes them,
   their colours go into one indexed grid (`radar_wxmap.c`, up to 3 x 3 tiles), and the
   background draws it in the scope's own projection: worked out exactly every 8 pixels, linear
-  between, inside the round screen only. A zoom or a new centre fetches only tiles it hasn't
+  between, inside the round screen only. It is most of a background's work, so a zoom or a new
+  centre, drawn at once, leaves it out: the background task draws it all again straight after,
+  and the rain follows a moment later. A zoom or a new centre fetches only tiles it hasn't
   got. Nothing at all while the layer is off (not even the memory) or the screen is; after a
   failure it waits a minute, doubling to 10. In the web preview the page fetches the same tiles
   (RainViewer sends CORS headers).

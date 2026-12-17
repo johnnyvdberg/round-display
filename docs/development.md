@@ -90,11 +90,15 @@ knob_starter has a command line on its USB port (`main/console.c`, on unless `BO
 - **radar:** `radar` (loading or scope, zoom, range, centre, aircraft, age of the last poll, what
   is selected, what is open over the scope, the layers, where Centre here is, the loading rows),
   `radar ac` and `radar apt` (the aircraft and the airport names on the scope, with where they
-  are drawn, so a script can tap them);
+  are drawn, so a script can tap them), `radar set [what value]` (a layer or setting as its ring
+  sets it, and saved: `weather off`, `fine on`, `motion 20`, `limit 100`; alone: all of them),
+  `radar help`;
 - **state:** `info`, `settings`, `mem` (internal/DMA/PSRAM heap, LVGL stack left), `tasks`;
 - **profiling:** `top [ms]` (CPU % per task), `perf [ms]` (fps, pixels, frame time, LVGL load, LVGL/app/idle CPU),
   `stress on|off`, `refr [full] [n]` (time one redraw), `bench <n> <command>`, and `lvprof start|stop`
   (LVGL's built-in profiler, when built with `CONFIG_LV_USE_PROFILER_BUILTIN`; see [performance.md](performance.md));
+  in the radar, `radar prof [reset|on|off|watch s]` (where its time goes, by section), `radar zoom [n] [ms]`
+  (zoom detents timed) and `radar bg` (see [performance.md](performance.md#profiling-the-radar));
 - **Wi-Fi:** `wifi status|setup|on|off|tcp|selftest` (`tcp` lists the open sockets; `selftest`
   sends the setup page's own requests to the knob itself and reports where its server's stack is);
 - **SD card:** `sd info`, `sd mount [1|4]` (retry, 1- or 4-bit bus), `sd pins` (each line's level),
@@ -118,7 +122,8 @@ haptics, and settings surviving a flash. Then the radar: the menu item restarts 
 it (the suite waits for it to come back, the USB port may go away meanwhile) and checks the map
 and memory; Wi-Fi and polls; the knob's zoom and its ends; tapping an aircraft, its card and
 details; tapping an airport and Centre here, the centre saved, and back home through Position;
-the Layers ring; the Weather layer (a RainViewer picture within 30 s, its credit); redraw cost (`refr full`, `perf` with traffic moving close in); sleep and wake;
+the Layers ring; the Weather layer (a RainViewer picture within 30 s, its credit); a zoom detent as quick with the
+rain as without (`radar zoom`); redraw cost (`refr full`, `perf` with traffic moving close in); sleep and wake;
 and Exit, which restarts back. Any panic, assert or watchdog in the log fails the test that was
 running, and a reboot during the suite fails it too (the radar's own restarts excepted). Tests
 that need Home Assistant data are skipped without it, and the radar's without Wi-Fi or traffic. `--verbose` shows a failed test's commands and answers,

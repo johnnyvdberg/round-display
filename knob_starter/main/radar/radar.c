@@ -12,6 +12,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "lvgl.h"
 #include "power.h"
 #include "radar_json.h"
 #include "radar_map.h"
@@ -19,6 +21,7 @@
 #include "radar_model.h"
 #include "radar_net.h"
 #include "radar_photo.h"
+#include "radar_prof.h"
 #include "radar_ui.h"
 #include "radar_wx.h"
 #include "settings.h"
@@ -183,6 +186,7 @@ static void body_cb(const char *json, size_t len, uint32_t first_ms, const char 
 {
     s_nb = 0;
     double t;
+    uint32_t t0 = rp_t0();
     if (rj_parse(json, len, collect, NULL, &t) < 0) {
         char why[48];
         snprintf(why, sizeof why, "%s: not a feed answer", source);
@@ -202,6 +206,7 @@ static void body_cb(const char *json, size_t len, uint32_t first_ms, const char 
     radar_ui_row(RADAR_ROW_TRAFFIC, RADAR_OK, row);
     radar_ui_polled(true, NULL);
     display_unlock();
+    rp_end(RP_POLL, t0);
 }
 
 static void wifi_cb(int state, const char *text)
@@ -280,20 +285,132 @@ void radar_start(void)
 bool radar_knob(int delta)
 {
     bool moved = false;
+    uint32_t t = rp_t0();
     if (display_lock(50)) {
+        rp_end(RP_LOCK, t);
         moved = radar_ui_knob(delta);
         display_unlock();
     }
     return moved;
 }
 
-/* the console's "radar [ac|apt]": formatted under the display lock, printed after it */
+/* "radar zoom": a detent run by LVGL itself, as a turn would be, then the frame it asks for */
+typedef struct { int delta; bool moved; int64_t knob_us, frame_us; SemaphoreHandle_t done; } zoom_job_t;
+
+static void zoom_async(void *arg)
+{
+    zoom_job_t *j = arg;
+    int64_t t = esp_timer_get_time();
+    j->moved = radar_ui_knob(j->delta);
+    int64_t t1 = esp_timer_get_time();
+    lv_refr_now(NULL);
+    j->frame_us = esp_timer_get_time() - t1;
+    j->knob_us = t1 - t;
+    xSemaphoreGive(j->done);
+}
+
+static const char *zoom_bench(int n, int gap)
+{
+    static zoom_job_t j;
+    if (!j.done) j.done = xSemaphoreCreateBinary();
+    if (display_is_asleep()) return "the screen is off: wake first";
+    if (n < 1) n = 1;
+    if (n > 20) n = 20;
+    rp_reset();
+    int64_t sum_k = 0, sum_f = 0, max_t = 0;
+    int runs = 0;
+    printf("zoom: %d in, %d out, %d ms apart (detent = labels + background at once; frame = drawn and sent)\n", n, n, gap);
+    for (int i = 0; i < 2 * n; i++) {
+        j.delta = i < n ? 1 : -1;
+        if (!display_lock(500)) return "display busy";
+        lv_async_call(zoom_async, &j);
+        display_unlock();
+        if (xSemaphoreTake(j.done, pdMS_TO_TICKS(3000)) != pdTRUE) return "LVGL did not run it";
+        if (j.moved) {
+            printf("  %-3s %6.1f NM  detent %6.2f ms  frame %6.2f ms  total %6.2f ms\n", j.delta > 0 ? "in" : "out",
+                   radar_ui_range(), j.knob_us / 1e3, j.frame_us / 1e3, (j.knob_us + j.frame_us) / 1e3);
+            sum_k += j.knob_us;
+            sum_f += j.frame_us;
+            if (j.knob_us + j.frame_us > max_t) max_t = j.knob_us + j.frame_us;
+            runs++;
+        }
+        vTaskDelay(pdMS_TO_TICKS(gap));
+    }
+    if (runs)
+        printf("  avg detent %.2f ms  frame %.2f ms  total %.2f ms  max total %.2f ms\n", sum_k / 1e3 / runs,
+               sum_f / 1e3 / runs, (sum_k + sum_f) / 1e3 / runs, max_t / 1e3);
+    char buf[1400];
+    rp_text(buf, sizeof buf, false);
+    fputs(buf, stdout);
+    return NULL;
+}
+
+/* "radar prof watch": a line a second, each second's own */
+static void prof_watch(int secs)
+{
+    rp_reset();
+    char buf[600];
+    for (int i = 0; i < secs; i++) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        rp_line(buf, sizeof buf, true);
+        printf("%3d s  %s\n", i + 1, buf);
+    }
+}
+
+static const char USAGE[] =
+    "radar                      the state\n"
+    "radar ac|apt               the aircraft or airports on the scope, where\n"
+    "radar prof                 where the time went since the last reset (avg/max/last ms, % of the time)\n"
+    "radar prof reset|on|off    start counting again; stop or start timing\n"
+    "radar prof watch [s]       a line a second for s seconds (10): count avg/max ms of each section\n"
+    "radar zoom [n] [ms]        n detents in, then out (4), ms apart (300): each timed, then the sections\n"
+    "radar set                  the layers and settings\n"
+    "radar set <what> <value>   a layer or setting, as the rings set it (saved): e.g. weather off, fine on,\n"
+    "                           motion 20|30|60, limit 50|100|200|0\n"
+    "radar bg                   the background task: draws a second, avg and max ms";
+
+/* the console's "radar ...": formatted under the display lock, printed after it */
 const char *radar_console(int argc, char **argv)
 {
-    if (!s_on) return "not in the radar (open radar)";
     const char *w = argc > 1 ? argv[1] : "";
+    if (!strcmp(w, "help")) {
+        puts(USAGE);
+        return NULL;
+    }
+    if (!strcmp(w, "prof")) {                       /* works outside the radar too: the last numbers */
+        const char *a = argc > 2 ? argv[2] : "";
+        if (!strcmp(a, "reset")) rp_reset();
+        else if (!strcmp(a, "on")) { rp_reset(); rp_on = true; }
+        else if (!strcmp(a, "off")) rp_on = false;
+        else if (!strcmp(a, "watch")) prof_watch(argc > 3 ? atoi(argv[3]) > 0 ? atoi(argv[3]) : 10 : 10);
+        else if (a[0]) return USAGE;
+        else {
+            char buf[1400];
+            rp_text(buf, sizeof buf, false);
+            fputs(buf, stdout);
+        }
+        return NULL;
+    }
+    if (!s_on) return "not in the radar (open radar)";
+    if (!strcmp(w, "zoom")) return zoom_bench(argc > 2 ? atoi(argv[2]) : 4, argc > 3 ? atoi(argv[3]) : 300);
+    if (!strcmp(w, "bg")) {
+        char buf[96];
+        radar_perf_text(buf, sizeof buf);
+        puts(buf + (buf[0] == '\n'));
+        return NULL;
+    }
+    if (!strcmp(w, "set")) {
+        char buf[256];
+        if (!display_lock(500)) return "display busy";
+        const char *err = argc > 3 ? radar_ui_set(argv[2], argv[3]) : argc == 2 ? NULL : radar_ui_set(NULL, NULL);
+        radar_ui_settings_text(buf, sizeof buf);
+        display_unlock();
+        if (err) return err;
+        fputs(buf, stdout);
+        return NULL;
+    }
     int what = !strcmp(w, "ac") ? RADAR_DESCRIBE_AIRCRAFT : !strcmp(w, "apt") ? RADAR_DESCRIBE_AIRPORTS : RADAR_DESCRIBE_STATE;
-    if (w[0] && what == RADAR_DESCRIBE_STATE) return "radar [ac|apt]";
+    if (w[0] && what == RADAR_DESCRIBE_STATE) return USAGE;
     const size_t n = 8192;
     char *buf = RADAR_CALLOC(n, 1);
     if (!buf) return "out of memory";

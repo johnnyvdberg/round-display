@@ -13,6 +13,7 @@
 #include "radar/radar_map.h"
 #include "radar/radar_model.h"
 #include "radar/radar_ui.h"
+#include "radar/radar_prof.h"
 
 static int s_failed, s_checks;
 #define CHECK(c) do { s_checks++; if (!(c)) { s_failed++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -433,7 +434,8 @@ static void test_card_photo(void)
  * and an older one finished late never replaces a newer one */
 static int s_kicks;
 static void bg_kick(void) { s_kicks++; }
-static const radar_ui_cb_t CB_BG = { .exit = exited, .zoomed = zoomed, .centred = centred, .photo = photo, .bg = bg_kick };
+static const radar_ui_cb_t CB_BG = { .exit = exited, .zoomed = zoomed, .centred = centred, .photo = photo, .bg = bg_kick,
+                                     .wx = wx };
 
 static void bg_gens(unsigned *shown, unsigned *newest)
 {
@@ -688,6 +690,98 @@ static void test_weather(void)
     CHECK(atomic_load(&g2.refs) == 0);                 /* closing lets go of it all */
 }
 
+
+/* a zoom waits for the background drawn at once: the rain (most of its work) comes from the
+ * task straight after */
+static void test_zoom_rain(void)
+{
+    puts("zoom with the rain: drawn at once without it, by the task with it");
+    const radar_prefs_t prefs = { .layers = 0x33, .status = true, .zoom = false, .limit = RADAR_LIMITS - 1,
+                                  .motion = RADAR_MOTIONS - 1, .fine = true };
+    radar_ui_prefs(&prefs);
+    rm_init(&s_model, &s_map, s_map.lat, s_map.lon);
+    radar_ui_loading(&CB_BG);
+    CHECK(radar_ui_open(&s_map, &s_model, 8, 0, s_map.lat, s_map.lon));
+    float range = rmap_zoom_nm(&s_map, 8);
+    static wx_grid_t g;
+    rain_cell(&g, range, 0, range * 1.5f, 0xFF0000FF);   /* red all over */
+    run(50);
+    const int dry = red_at(240, 150);
+    radar_ui_wx(&g, NULL);
+    CHECK(radar_ui_bg_work());
+    radar_ui_bg_swap();
+    run(50);
+    CHECK(red_at(240, 150) - dry > 100);                   /* the rain, from the task */
+    rp_reset();
+    int kicks = s_kicks;
+    CHECK(radar_ui_knob(1));
+    CHECK(rp_count(RP_KNOB) == 1 && rp_count(RP_BG_NOW) == 1 && rp_count(RP_WX) == 0);   /* none now ... */
+    CHECK(s_kicks == kicks + 1);                           /* ... the task is asked for it */
+    run(50);
+    int now_red = red_at(240, 150);
+    CHECK(radar_ui_bg_work());
+    CHECK(rp_count(RP_BG_TASK) == 1 && rp_count(RP_WX) == 1);
+    radar_ui_bg_swap();
+    run(50);
+    printf("  red at a point: dry %d, the zoom at once %d, after the task %d\n", dry, now_red, red_at(240, 150));
+    CHECK(now_red - dry < 30 && red_at(240, 150) - dry > 100);
+    /* the layer off: nothing for the task after a zoom */
+    radar_ui_set("weather", "off");
+    while (radar_ui_bg_work()) {}
+    radar_ui_bg_swap();
+    kicks = s_kicks;
+    CHECK(radar_ui_knob(1));
+    CHECK(s_kicks == kicks);
+    close_scope();
+    CHECK(atomic_load(&g.refs) == 0);
+}
+
+/* the console's "radar set": as the rings set them */
+static void test_console_set(void)
+{
+    puts("console: radar set, the profiler");
+    open_scope(40, 8);
+    char buf[256];
+    CHECK(radar_ui_set("weather", "on") == NULL);
+    CHECK(radar_ui_set("fine", "off") == NULL);
+    CHECK(radar_ui_set("motion", "20") == NULL);
+    CHECK(radar_ui_set("limit", "100") == NULL);
+    CHECK(radar_ui_set("paths", "on") == NULL);
+    radar_ui_settings_text(buf, sizeof buf);
+    printf("  %s", buf);
+    CHECK(strstr(buf, "weather on") && strstr(buf, "fine off") && strstr(buf, "motion 20") && strstr(buf, "limit 100") &&
+          strstr(buf, "paths on"));
+    STATE_HAS("motion 20  fine 0");
+    CHECK(radar_ui_set("limit", "0") == NULL);
+    radar_ui_settings_text(buf, sizeof buf);
+    CHECK(strstr(buf, "limit 0") != NULL);
+    CHECK(radar_ui_set("motion", "45") != NULL);           /* wrong: said, nothing changed */
+    CHECK(radar_ui_set("fine", "maybe") != NULL);
+    CHECK(radar_ui_set("nonsense", "on") != NULL);
+    CHECK(radar_ui_set(NULL, NULL) != NULL);
+    STATE_HAS("motion 20  fine 0");
+    CHECK(radar_ui_set("motion", "60") == NULL && radar_ui_set("fine", "on") == NULL);
+    /* the profiler: what ran, and its table */
+    rp_reset();
+    radar_ui_knob(1);
+    radar_ui_knob(-1);
+    run(200);
+    CHECK(rp_count(RP_KNOB) == 2 && rp_count(RP_DECLUTTER) >= 2 && rp_count(RP_WATER) >= 2);
+    CHECK(rp_count(RP_TICK) > 0 && rp_count(RP_FG) > 0);
+    static char t[1400];
+    rp_text(t, sizeof t, true);
+    fputs(t, stdout);
+    CHECK(strstr(t, "zoom ") && strstr(t, "bg now") && strstr(t, " water") && strstr(t, "fg draw"));
+    CHECK(rp_count(RP_KNOB) == 0);                          /* reset */
+    rp_on = false;
+    radar_ui_knob(1);
+    CHECK(rp_count(RP_KNOB) == 0);
+    rp_on = true;
+    rp_line(t, sizeof t, false);
+    CHECK(!strcmp(t, "(nothing ran)"));
+    close_scope();
+}
+
 static void test_redraw_cost(void)
 {
     puts("redraw cost: what moving traffic hands the display");
@@ -756,6 +850,8 @@ int main(void)
     test_settings();
     test_zoom();
     test_weather();
+    test_zoom_rain();
+    test_console_set();
     test_redraw_cost();
     printf("radar ui: %d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;

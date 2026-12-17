@@ -47,6 +47,14 @@ export const parse = {
   },
   psram: (t) => num(/psram\s+free\s+(\d+)/, t),
   refr: (t) => ({ avg: num(/avg ([\d.]+) ms/, t), max: num(/max ([\d.]+) ms/, t) }),
+  /* "radar zoom": the detents' averages (ms), and the profiler's rows: { name: { runs, avg, max } } */
+  zoom: (t) => {
+    const m = /avg detent ([\d.]+) ms\s+frame ([\d.]+) ms\s+total ([\d.]+) ms\s+max total ([\d.]+) ms/.exec(t);
+    const rows = {};
+    for (const r of t.matchAll(/^(\s?[a-z][a-z ]*?)\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+[\d.]+\s+[\d.]+%$/gm))
+      rows[r[1].trim()] = { runs: +r[2], avg: +r[3], max: +r[4] };
+    return m ? { detent: +m[1], frame: +m[2], total: +m[3], max: +m[4], rows } : null;
+  },
   /* "radar": the scope's state (null outside the radar) */
   radar: (t) => {
     const m = /^radar (scope|loading)/m.exec(t);
@@ -536,6 +544,31 @@ export const RADAR_TESTS = [
       } finally {
         const back = r0.zoom - (await radar(k)).zoom;
         if (back) await k(`knob -${back} 40`);
+      }
+    },
+  },
+  {
+    name: 'radar: a zoom detent costs the same with the rain on (the task draws it after)',
+    run: async (k) => {
+      const r0 = await scope(k);
+      const wasOn = r0.layers[5] === '1';
+      try {
+        await k('radar set weather off');
+        const off = parse.zoom(await k('radar zoom 3 200'));
+        check(off, 'radar zoom printed no averages');
+        await k('radar set weather on');
+        let t = '';
+        for (let i = 0; i < 20 && !/^wx \d+/m.test(t); i++) { await k('wait 1000'); t = await k('radar'); }
+        if (!/^wx \d+/m.test(t)) throw new Skip('no rain radar picture in 20 s');
+        await k('wait 1500');                                  // its background drawn
+        const on = parse.zoom(await k('radar zoom 3 200'));
+        check(on, 'radar zoom printed no averages');
+        check(!on.rows.rain || on.rows['bg task']?.runs >= 1, 'the rain was drawn, but not by the task');
+        check(on.detent < off.detent * 1.5 + 5,
+          `a detent takes ${on.detent} ms with the rain, ${off.detent} ms without: the rain is drawn at once again`);
+        check(on.total < 120, `a detent and its frame take ${on.total} ms with the rain, want < 120`);
+      } finally {
+        await k(`radar set weather ${wasOn ? 'on' : 'off'}`, { allowFail: true });
       }
     },
   },

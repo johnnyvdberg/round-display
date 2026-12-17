@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "radar_mem.h"
 #include "radar_net.h"
+#include "radar_prof.h"
 #define STBI_NO_STDIO
 #include "stb_image.h"            /* declarations; built in radar_stb.c */
 
@@ -92,7 +93,9 @@ static int http_get(const char *url, char *buf, size_t size, int *status, bool k
     }
     if (!c) c = client(url);
     if (!c) return -1;
+    uint32_t t = rp_t0();
     esp_err_t err = esp_http_client_perform(c);
+    rp_end(RP_WX_HTTP, t);
     if (err == ESP_OK) *status = esp_http_client_get_status_code(c);
     if (keep && err == ESP_OK) {
         s_tiles = c;
@@ -165,9 +168,11 @@ static bool tile(wx_grid_t *g, int z, int x, int y, char *why, size_t n)
         return false;
     }
     int w, h, comp;
+    uint32_t t = rp_t0();
     uint8_t *rgba = stbi_load_from_memory((const uint8_t *)s_png, len, &w, &h, &comp, 4);
     bool ok = rgba && wx_put(g, x, y, rgba, w, h);
     if (rgba) stbi_image_free(rgba);
+    rp_end(RP_WX_PNG, t);
     if (!ok) snprintf(why, n, "Rain: not a picture");
     return ok;
 }

@@ -33,7 +33,42 @@ spent in such passes, frames or not. The home screen shows the first line only; 
   screen opening): stutter rather than a low rate.
 - **Radar *bg*:** drawn on core 0 while LVGL goes on on core 1, so its time is not in the frame time.
   When it is long, the map lags behind (new paths show late) but the fps doesn't drop. Zooming and
-  centring draw the background in the frame itself: those frames show in *max*.
+  centring draw the background in the frame itself (without the rain: the task adds it straight
+  after): those frames show in *max*.
+
+## Profiling the radar
+
+Over USB (`knob-flash run ...`, or any serial terminal), with the radar open:
+
+    radar zoom 4            four detents in and four out, each timed, then the sections below
+    radar prof              where the time went since the last reset
+    radar prof watch 10     a line a second for 10 s, each second on its own
+    radar prof reset        count from now (on, off: timing itself on or off)
+    radar set weather off   a layer or setting, to compare (radar set: all of them)
+    radar bg                the background task: draws a second, average and worst
+
+`radar prof` counts each section's runs, average, worst and last time, and its share of the time
+since the reset (sections on the two cores add up past 100 %):
+
+| section | what | core |
+|---|---|---|
+| zoom | a detent: labels placed and the background drawn at once | LVGL's (1) |
+| zoom lock | the knob's wait for the display before that | app |
+| bg now / bg task | a whole background, drawn at once (zoom, centre) or by the task | 1 / 0 |
+| water, rain, overlay | its parts: water and coast; the rain; rings, runways, paths | either |
+| labels | labels placed (declutter) | 1 |
+| tick | the motion timer: aircraft moved, areas marked | 1 |
+| fg draw | aircraft, labels and airport names drawn, per area LVGL redraws | 1 |
+| symbol, fine sprite | a symbol made the first time; an aircraft's Fine sprite again | 1 |
+| poll | a feed answer parsed and into the model | net |
+| rain http, rain png | a rain tile fetched; decoded into the grid | 0 |
+
+`radar zoom` gives each detent's own cost (*detent*) and the frame it asks for (*frame*: drawn and
+sent), as a turn of the knob would, run by LVGL itself. To find what costs what, change one thing
+with `radar set` and run it again. In 1.14.0 the rain was drawn into each zoom's background at once,
+about ten times the rest of it: a zoom with Weather on waited for that on every detent. Now a
+detent draws without it and the task adds the rain straight after: the rain shows a moment later
+than the rest. The e2e suite checks that a detent costs about the same with the rain as without.
 
 What did it, in order of effect (LVGL's own profiler, `CONFIG_LV_USE_PROFILER_BUILTIN` and the
 `lvprof start|stop` console command, showed time spread thinly over every widget drawn, with gaps

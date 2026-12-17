@@ -564,6 +564,15 @@ test('radar console output parses', () => {
   assert.equal(parse.radarCentre('name "Knob"  haptics 1  onboarded 1  radar_centre ""'), '');
   assert.equal(parse.psram('psram     free 5123456  min 5000000  largest 4000000'), 5123456);
   assert.deepEqual(parse.refr('refr full 5 x  avg 21.40 ms  max 23.10 ms  screen radar'), { avg: 21.4, max: 23.1 });
+  const z = parse.zoom('zoom: 3 in, 3 out, 200 ms apart\n  in    23.8 NM  detent   6.10 ms  frame  20.00 ms  total  26.10 ms\n'
+    + '  avg detent 6.20 ms  frame 21.30 ms  total 27.50 ms  max total 31.00 ms\nradar prof, 2.1 s:\n'
+    + 'section         runs    avg ms    max ms   last ms % time\nzoom               6      6.20      7.00      6.10   1.8%\n'
+    + 'bg task            2     80.00     82.00     79.00   7.6%\n rain              2     60.00     61.00     59.00   5.7%\n');
+  assert.deepEqual([z.detent, z.frame, z.total, z.max], [6.2, 21.3, 27.5, 31]);
+  assert.deepEqual(z.rows.zoom, { runs: 6, avg: 6.2, max: 7 });
+  assert.deepEqual(z.rows.rain, { runs: 2, avg: 60, max: 61 });
+  assert.equal(z.rows['bg task'].runs, 2);
+  assert.equal(parse.zoom('radar: not in the radar'), null);
 });
 
 test('console session: a restart it asked for is no crash; one it did not is', async () => {

@@ -70,5 +70,12 @@ float radar_ui_range(void);
 /* for the serial console: the state (screen, zoom, centre, what is open, the loading rows), or
  * the aircraft or airport names on the scope with where they are drawn; text into buf */
 enum { RADAR_DESCRIBE_STATE, RADAR_DESCRIBE_AIRCRAFT, RADAR_DESCRIBE_AIRPORTS };
+/* for the serial console, display lock held: a layer or setting as its ring would set it (and
+ * saved, as there): airports, approaches, paths, vectors, labels, weather, status, fps, zoom,
+ * fine "on" or "off"; motion 20, 30 or 60; limit 50, 100, 200 or 0 (all). NULL when done, else
+ * what is wrong */
+const char *radar_ui_set(const char *what, const char *value);
+/* for the serial console, display lock held: the layers and settings, as radar_ui_set names them */
+size_t radar_ui_settings_text(char *buf, size_t n);
 size_t radar_ui_describe(char *buf, size_t n, int what);                                       /* NM, centre to edge */
 int  radar_ui_zoom(void);
