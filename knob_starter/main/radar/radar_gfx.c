@@ -1,6 +1,7 @@
 /* radar_gfx.c — see radar_gfx.h */
 #include "radar_gfx.h"
 #include <math.h>
+#include <stddef.h>
 
 uint16_t gfx_565s(uint32_t rgb)
 {
@@ -240,25 +241,57 @@ static const uint8_t POP4[16] = { 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4
 
 /* Fine draws this for each aircraft that moved a quarter pixel: row by row of the mask, each
  * row's 4-sample groups looked up once, empty rows and their empty ends skipped */
-void gfx_plane_from(uint8_t *a8, int size, const uint64_t *mask, int qx, int qy)
+static const uint8_t SCALE16[17] = { 0, 15, 31, 47, 63, 79, 95, 111, 127, 143, 159, 175, 191, 207, 223, 239, 255 };
+
+gfx_box_t gfx_plane_from(uint8_t *a8, int size, const uint64_t *mask, int qx, int qy)
 {
+    /* A row of the mask is 16 pixels of 4 samples, a nibble each: their counts all at once
+     * (SWAR), the even and odd pixels apart in bytes so four rows' 0-16 fit */
+    const uint64_t M1 = 0x5555555555555555u, M2 = 0x3333333333333333u, M4 = 0x0F0F0F0F0F0F0F0Fu;
     enum { MAXS = GFX_SPRITE + 2 };
     if (size > MAXS) size = MAXS;
+    gfx_box_t box = { 255, 255, 0, 0 };
+    uint64_t ce = 0, co = 0;
+    unsigned cl = 0;
     for (int y = 0; y < size; y++) {
-        uint8_t hits[MAXS] = { 0 };
+        uint64_t even = 0, odd = 0;
+        unsigned last = 0;                                 /* pixel 16: what a shift moves past 64 */
         for (int sy = 4 * y - qy; sy < 4 * y - qy + 4; sy++) {
             if (sy < 0 || sy >= GFX_MASK) continue;
             uint64_t r = mask[sy];
             if (!r) continue;
-            hits[0] += POP4[(r << qx) & 15];               /* samples -qx .. 3 - qx */
-            for (int x = 1, x0 = 4 - qx; x < size && x0 < GFX_MASK; x++, x0 += 4) {
-                uint64_t w = r >> x0;
-                if (!w) break;                             /* nothing further right */
-                hits[x] += POP4[w & 15];
-            }
+            if (qx) last += POP4[(r >> (64 - qx)) & 15];
+            uint64_t v = r << qx;                          /* pixel x: samples 4x - qx .. 4x - qx + 3 */
+            v -= (v >> 1) & M1;
+            v = (v & M2) + ((v >> 2) & M2);                /* a nibble: 0-4 */
+            even += v & M4;
+            odd += (v >> 4) & M4;
         }
-        for (int x = 0; x < size; x++) a8[y * size + x] = (uint8_t)(hits[x] * 255 / 16);
+        uint8_t *o = a8 + y * size;
+        if (even | odd | last) {
+            if (box.y1 > y) box.y1 = (uint8_t)y;
+            box.y2 = (uint8_t)y;
+            ce |= even;
+            co |= odd;
+            cl |= last;
+        }
+        if (size >= 16) {
+            for (int k = 0; k < 8; k++, even >>= 8, odd >>= 8) {
+                o[2 * k] = SCALE16[even & 0xFF];
+                o[2 * k + 1] = SCALE16[odd & 0xFF];
+            }
+            if (size > 16) o[16] = SCALE16[last];
+            if (size > 17) o[17] = 0;
+        } else {
+            for (int x = 0; x < size; x++) o[x] = SCALE16[(x & 1 ? odd : even) >> (8 * (x >> 1)) & 0xFF];
+        }
     }
+    for (int x = 0; x < size; x++) {                       /* the columns with anything */
+        if (!(x < 16 ? ((x & 1 ? co : ce) >> (8 * (x >> 1)) & 0xFF) : x == 16 ? cl : 0)) continue;
+        if (box.x1 > x) box.x1 = (uint8_t)x;
+        box.x2 = (uint8_t)x;
+    }
+    return box;
 }
 
 void gfx_plane(uint8_t *a8, int kind, float deg)
@@ -266,4 +299,55 @@ void gfx_plane(uint8_t *a8, int kind, float deg)
     uint64_t mask[GFX_MASK];
     gfx_plane_mask(mask, kind, deg);
     gfx_plane_from(a8, GFX_SPRITE, mask, 0, 0);
+}
+
+/* LVGL's RGB565 mix (lv_color_16_16_mix): fg over bg at a 0-255 */
+static inline uint16_t mix565(uint16_t fg, uint16_t bg, uint32_t a)
+{
+    uint32_t a5 = (a + 4) >> 3;
+    uint32_t b = (bg | (uint32_t)bg << 16) & 0x7E0F81F, f = (fg | (uint32_t)fg << 16) & 0x7E0F81F;
+    uint32_t r = ((((f - b) * a5) >> 5) + b) & 0x7E0F81F;
+    return (uint16_t)(r >> 16 | r);
+}
+
+static inline uint16_t swap16(uint16_t v) { return (uint16_t)(v << 8 | v >> 8); }
+
+gfx_box_t gfx_trim(const uint8_t *a8, int w, int h)
+{
+    gfx_box_t b = { 255, 255, 0, 0 };
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (a8[y * w + x]) {
+                if (x < b.x1) b.x1 = (uint8_t)x;
+                if (x > b.x2) b.x2 = (uint8_t)x;
+                if (y < b.y1) b.y1 = (uint8_t)y;
+                b.y2 = (uint8_t)y;
+            }
+    return b;
+}
+
+void gfx_blit_a8(void *buf, int stride, int bx, int by, int swapped, const gfx_area_t *clip,
+                 const uint8_t *a8, int w, gfx_box_t box, int x, int y, uint16_t rgb565, int opa)
+{
+    int x1 = x + box.x1 > clip->x1 ? x + box.x1 : clip->x1, y1 = y + box.y1 > clip->y1 ? y + box.y1 : clip->y1;
+    int x2 = x + box.x2 < clip->x2 ? x + box.x2 : clip->x2, y2 = y + box.y2 < clip->y2 ? y + box.y2 : clip->y2;
+    if (x1 > x2 || y1 > y2 || opa <= 0) return;
+    uint16_t full = swapped ? swap16(rgb565) : rgb565;
+    for (int py = y1; py <= y2; py++) {
+        const uint8_t *m = a8 + (py - y) * w;
+        uint16_t *d = (uint16_t *)((uint8_t *)buf + (size_t)(py - by) * stride) - bx;
+        for (int px = x1; px <= x2; px++) {
+            uint32_t a = m[px - x];
+            if (!a) continue;
+            if (opa < 253) a = a * (uint32_t)opa >> 8;              /* LV_OPA_MIX2 */
+            else if (a >= 253) {                                    /* LV_OPA_MAX: opaque */
+                d[px] = full;
+                continue;
+            }
+            if (!a) continue;
+            uint16_t bg = swapped ? swap16(d[px]) : d[px];
+            uint16_t r = bg == rgb565 ? bg : mix565(rgb565, bg, a);
+            d[px] = swapped ? swap16(r) : r;
+        }
+    }
 }

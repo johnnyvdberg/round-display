@@ -526,7 +526,35 @@ static void test_fine_sprites(void)
         NEAR(sx / sum - x0, q * 0.25, 0.02);
         NEAR(sy / sum - y0, -q * 0.25, 0.02);
         NEAR(sum, s0, s0 * 0.01);                      /* nothing lost at the sprite's edges */
+        gfx_box_t box = gfx_plane_from(b, GFX_SPRITE + 1, m, q, 3 - q), t = gfx_trim(b, GFX_SPRITE + 1, GFX_SPRITE + 1);
+        CHECK(!memcmp(&box, &t, sizeof box) && box.x1 <= box.x2 && box.y1 <= box.y2);   /* where it has anything */
     }
+    /* the blit: clipped, swapped or not, opaque where the sprite is */
+    static uint16_t fb[2][40 * 30];
+    gfx_box_t box = gfx_plane_from(b, GFX_SPRITE + 1, m, 1, 2);
+    const gfx_area_t clip = { 12, 8, 30, 20 };
+    for (int sw = 0; sw < 2; sw++) {
+        for (int k = 0; k < 40 * 30; k++) fb[sw][k] = sw ? 0x2301 : 0x0123;         /* the same colour */
+        gfx_blit_a8(fb[sw], 40 * 2, 0, 0, sw, &clip, b, GFX_SPRITE + 1, box, 10, 6, 0xF800, 255);
+    }
+    int outside = 0, inside = 0, agree = 1, full = 0;
+    for (int y = 0; y < 30; y++)
+        for (int x = 0; x < 40; x++) {
+            uint16_t v = fb[0][y * 40 + x];
+            agree &= fb[1][y * 40 + x] == (uint16_t)(v << 8 | v >> 8);
+            bool in = x >= clip.x1 && x <= clip.x2 && y >= clip.y1 && y <= clip.y2;
+            if (v != 0x0123) *(in ? &inside : &outside) += 1;
+            int sx = x - 10, sy = y - 6;
+            if (in && sx >= 0 && sy >= 0 && sx <= GFX_SPRITE && sy <= GFX_SPRITE && b[sy * (GFX_SPRITE + 1) + sx] == 255)
+                full += v == 0xF800;
+        }
+    CHECK(outside == 0 && inside > 20 && agree && full > 0);
+    gfx_box_t none = { 255, 255, 0, 0 };                                         /* nothing to draw */
+    gfx_blit_a8(fb[0], 40 * 2, 0, 0, 0, &clip, b, GFX_SPRITE + 1, none, 10, 6, 0x001F, 255);
+    gfx_blit_a8(fb[0], 40 * 2, 0, 0, 0, &clip, b, GFX_SPRITE + 1, box, 10, 6, 0x001F, 0);
+    int blue = 0;
+    for (int k = 0; k < 40 * 30; k++) blue += fb[0][k] == 0x001F;
+    CHECK(blue == 0);
 }
 
 int main(void)

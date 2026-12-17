@@ -61,6 +61,7 @@ since the reset (sections on the two cores add up past 100 %):
 | tick | the motion timer: aircraft moved, areas marked | 1 |
 | fg draw | aircraft, labels and airport names drawn, per area LVGL redraws | 1 |
 | symbol, fine sprite | a symbol made the first time; an aircraft's Fine sprite again | 1 |
+| symbol blit | an aircraft's symbol written into the frame (`radar set blit off`: LVGL draws them) | 1 |
 | poll | a feed answer parsed and into the model | net |
 | rain http, rain png | a rain tile fetched; decoded into the grid | 0 |
 
@@ -78,6 +79,42 @@ instruction, so `__builtin_popcount` is a call. `gfx_plane_from` now looks group
 up in a table, row by row, skipping empty rows: 3.6 times faster, the same bytes. The task's
 background a poll went from 0.92 to 0.12 ms there, with its water and rain kept (`base copy` in
 `radar prof`). The whole session: 1.82 to 1.21 billion instructions.
+
+### Many aircraft
+
+With 300 aircraft (zoom 4, the rain, Fine at 60/s, the same harness), drawing the aircraft was
+58 % of all the work, and it grew faster than the traffic. Where it went, and what each part became:
+
+- **An LVGL image draw for each symbol**, in every area LVGL redraws: a draw task, its
+  descriptor, the image decoder, a dispatch, then 289 pixels blended. A symbol is now written
+  straight into the frame's buffer (`fg_target`, `gfx_blit_a8`), all of them in one loop, with
+  LVGL's own blend: the UI tests check it against LVGL's drawing, pixel for pixel. It needs what
+  the knob has: LVGL drawing each task as it is asked (`LV_USE_OS` none) into a plain RGB565
+  buffer. Anything else (a layer, a task still waiting) and the symbol goes through
+  `lv_draw_image` as before. `radar set blit off` does that for every symbol, to compare. The
+  layer's buffer and task list come from `lvgl_private.h`: an LVGL update may move them.
+- **The empty part of a symbol**: each sprite keeps the box it has anything in (`gfx_box_t`,
+  worked out as it is made), and only that is blended.
+- **Fine sprites**: `gfx_plane_from` counts a row's 16 pixels at once (bits in a 64-bit word, a
+  nibble a pixel) and writes through a table: 2.6 times faster again, the same bytes.
+- **Every aircraft looked at for every area** (up to 32 a frame, cut in 36-line strips: hundreds
+  of calls a frame, each reading all aircraft from PSRAM). Once a frame (`LV_EVENT_REFR_START`)
+  each aircraft's box is worked out and listed under the 16-px bands of the screen it touches;
+  an area looks only at its bands' aircraft, still drawn in their order.
+- **The screen's fill under the background**: LVGL counts an image as covering only with an
+  opaque background style, so the screen was filled under every area before the picture went
+  over it. The background now says it covers (`bg_cover_cb`).
+
+Instructions for 10 s of traffic (callgrind), whole session and drawing the aircraft:
+
+| aircraft | before | after | aircraft before | after |
+|---|---|---|---|---|
+| 150 | 1.42 G | 1.05 G | 0.64 G | 0.32 G |
+| 300 | 2.42 G | 1.59 G | 1.39 G | 0.62 G |
+| 600 | 4.65 G | 2.72 G | 3.27 G | 1.40 G |
+
+What is left is mostly LVGL's per-area work (events, styles, the background's pixels), the
+symbols' own pixels and the tick placing every aircraft.
 
 What did it, in order of effect (LVGL's own profiler, `CONFIG_LV_USE_PROFILER_BUILTIN` and the
 `lvprof start|stop` console command, showed time spread thinly over every widget drawn, with gaps

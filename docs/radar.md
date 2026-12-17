@@ -136,7 +136,8 @@ page can't read the feed directly) or airplanes.live (with an API key).
   ~350 KB more while one is decoded), the rain radar's two grids (~600 KB each, from the first
   time the Weather layer is on; ~300 KB more while a tile is decoded) and the background task's copy
   of the water and rain (253 KB, from the first rain it draws), the symbols' fine masks
-  (36 KB a kind) and each aircraft's own Fine sprite (~170 KB). Internal RAM keeps what the
+  (36 KB a kind), each aircraft's own Fine sprite (~170 KB) and where each one is this frame,
+  by bands of the screen (~38 KB). Internal RAM keeps what the
   screen needs fast: LVGL's draw buffers.
 - **Drawing:** the background (water, rain, rings, compass, runways, approaches, paths, history dots)
   is a picture drawn by `radar_gfx.c` on a zoom, a layer change or an answer. After an answer, a
@@ -148,7 +149,8 @@ page can't read the feed directly) or airplanes.live (with an API key).
   Fine) or turned to the next symbol, so a frame redraws a few small areas, not the scope. The
   symbols are made when first drawn, 72 a kind (every 5 degrees), each from a mask sampled 4 x 4
   a pixel; with Fine each aircraft gets its own sprite from that mask, moved by its quarter
-  pixels, made again only when that changes. See [performance.md](performance.md#the-radar) for what keeps that true in busy traffic.
+  pixels, made again only when that changes. The symbols are written straight into LVGL's
+  buffer, not drawn as images one by one. See [performance.md](performance.md#the-radar) for what keeps that true in busy traffic.
 
 **The cover** (`main/images/radar_cover.c`, the Radar cover's still and the radar's first
 picture) is baked from the map's own water by `tools/make_radar_cover.py`, home at 47.6 NM to the

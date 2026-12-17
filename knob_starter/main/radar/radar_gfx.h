@@ -40,6 +40,17 @@ void gfx_plane(uint8_t *a8, int kind, float deg);
  * of row y), its centre between samples 31 and 32 */
 #define GFX_MASK (GFX_SPRITE * 4)
 void gfx_plane_mask(uint64_t *mask, int kind, float deg);
+
+/* an A8 sprite w x h at x, y in colour (RGB565, not swapped) at opa (0-255), blended as LVGL
+ * blends a recoloured A8 image, into an RGB565 buffer (swapped: big-endian) whose top left
+ * pixel is bx, by and whose rows are stride bytes apart; only clip (inclusive) is touched */
+typedef struct { int x1, y1, x2, y2; } gfx_area_t;
+typedef struct { uint8_t x1, y1, x2, y2; } gfx_box_t;     /* in a sprite, inclusive; x1 > x2: empty */
+void gfx_blit_a8(void *buf, int stride, int bx, int by, int swapped, const gfx_area_t *clip,
+                 const uint8_t *a8, int w, gfx_box_t box, int x, int y, uint16_t rgb565, int opa);
 /* a size x size sprite (A8) from a mask, moved right by qx and down by qy quarter pixels (0-3):
- * aircraft between whole pixels. At size GFX_SPRITE and 0, 0 it is gfx_plane's */
-void gfx_plane_from(uint8_t *a8, int size, const uint64_t *mask, int qx, int qy);
+ * aircraft between whole pixels. At size GFX_SPRITE and 0, 0 it is gfx_plane's. Returns where it
+ * has anything (gfx_trim's) */
+gfx_box_t gfx_plane_from(uint8_t *a8, int size, const uint64_t *mask, int qx, int qy);
+/* where an A8 sprite w x h has anything: all a blit need look at */
+gfx_box_t gfx_trim(const uint8_t *a8, int w, int h);

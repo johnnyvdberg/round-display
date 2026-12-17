@@ -91,7 +91,8 @@ knob_starter has a command line on its USB port (`main/console.c`, on unless `BO
   is selected, what is open over the scope, the layers, where Centre here is, the loading rows),
   `radar ac` and `radar apt` (the aircraft and the airport names on the scope, with where they
   are drawn, so a script can tap them), `radar set [what value]` (a layer or setting as its ring
-  sets it, and saved: `weather off`, `fine on`, `motion 20`, `limit 100`; alone: all of them),
+  sets it, and saved: `weather off`, `fine on`, `motion 20`, `limit 100`; alone: all of them; `blit off`, not saved: LVGL draws the symbols, to
+  compare),
   `radar help`;
 - **state:** `info`, `settings`, `mem` (internal/DMA/PSRAM heap, LVGL stack left), `tasks`;
 - **profiling:** `top [ms]` (CPU % per task), `perf [ms]` (fps, pixels, frame time, LVGL load, LVGL/app/idle CPU),

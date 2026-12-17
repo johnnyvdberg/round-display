@@ -367,6 +367,7 @@ static const char USAGE[] =
     "radar set                  the layers and settings\n"
     "radar set <what> <value>   a layer or setting, as the rings set it (saved): e.g. weather off, fine on,\n"
     "                           motion 20|30|60, limit 50|100|200|0\n"
+    "radar set blit off|on      LVGL draws the aircraft symbols, not the radar (not saved): to compare\n"
     "radar bg                   the background task: draws a second, avg and max ms";
 
 /* the console's "radar ...": formatted under the display lock, printed after it */

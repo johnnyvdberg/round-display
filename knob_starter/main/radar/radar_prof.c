@@ -13,7 +13,7 @@ volatile bool rp_on = true;
 static const char *const NAME[RP_N] = {
     [RP_KNOB] = "zoom", [RP_LOCK] = "zoom lock", [RP_BG_NOW] = "bg now", [RP_BG_TASK] = "bg task",
     [RP_BASE] = " base copy", [RP_WATER] = " water", [RP_WX] = " rain", [RP_OVERLAY] = " overlay", [RP_DECLUTTER] = "labels",
-    [RP_TICK] = "tick", [RP_FG] = "fg draw", [RP_SPRITE] = "symbol", [RP_FINE] = "fine sprite",
+    [RP_TICK] = "tick", [RP_FG] = "fg draw", [RP_SPRITE] = "symbol", [RP_FINE] = "fine sprite", [RP_BLIT] = "symbol blit",
     [RP_POLL] = "poll", [RP_WX_HTTP] = "rain http", [RP_WX_PNG] = "rain png",
 };
 

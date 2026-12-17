@@ -804,6 +804,38 @@ static void test_console_set(void)
     close_scope();
 }
 
+/* the symbols written straight into the frame (fg_target) look as LVGL's own drawing of them,
+ * pixel for pixel: Fine and whole pixels, with vectors and labels drawn between them */
+static void test_blit(void)
+{
+    puts("symbols: blitted as LVGL draws them");
+    static uint16_t lvgl[360 * 360];
+    for (int fine = 0; fine < 2; fine++) {
+        open_scope(150, 4);
+        CHECK(radar_ui_set("fine", fine ? "on" : "off") == NULL);
+        CHECK(radar_ui_set("vectors", "on") == NULL && radar_ui_set("labels", "on") == NULL);
+        run(300);
+        CHECK(radar_ui_set("blit", "off") == NULL);
+        lv_obj_invalidate(lv_screen_active());
+        rp_reset();
+        lv_refr_now(NULL);
+        CHECK(rp_count(RP_BLIT) == 0);
+        memcpy(lvgl, s_fb, sizeof lvgl);
+        CHECK(radar_ui_set("blit", "on") == NULL);
+        lv_obj_invalidate(lv_screen_active());
+        lv_refr_now(NULL);
+        long blits = rp_count(RP_BLIT), differ = 0;
+        for (int k = 0; k < 360 * 360; k++) differ += lvgl[k] != s_fb[k];
+        printf("  %s: %ld symbols blitted, %ld pixels differ\n", fine ? "fine" : "whole pixels", blits, differ);
+        CHECK(blits > 100);
+        CHECK(differ == 0);
+        char buf[256];
+        radar_ui_settings_text(buf, sizeof buf);
+        CHECK(strstr(buf, "blit on") != NULL);
+        close_scope();
+    }
+}
+
 static void test_redraw_cost(void)
 {
     puts("redraw cost: what moving traffic hands the display");
@@ -874,6 +906,7 @@ int main(void)
     test_weather();
     test_zoom_rain();
     test_console_set();
+    test_blit();
     test_redraw_cost();
     printf("radar ui: %d checks, %d failed\n", s_checks, s_failed);
     return s_failed ? 1 : 0;

@@ -23,6 +23,7 @@ enum {
     RP_FG,            /* the aircraft, labels and airport names drawn, per area LVGL asks for */
     RP_SPRITE,        /* a symbol made (its mask, first time a kind and turn is drawn) */
     RP_FINE,          /* an aircraft's own Fine sprite made again */
+    RP_BLIT,          /* an aircraft's symbol blitted into the frame (fg_target) */
     RP_POLL,          /* an answer of the feed: parsed and into the model */
     RP_WX_HTTP,       /* a rain tile (or the list of maps) fetched */
     RP_WX_PNG,        /* a rain tile decoded and into the grid */

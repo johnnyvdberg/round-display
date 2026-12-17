@@ -18,6 +18,7 @@
 #include <string.h>
 #include "esp_timer.h"
 #include "lvgl.h"
+#include "lvgl_private.h"   /* the layer's draw buffer and tasks: fg_blit */
 #include "palette.h"
 #include "radar_gfx.h"
 #include "radar_mem.h"
@@ -113,9 +114,21 @@ static lv_image_dsc_t *s_spr;         /* [kind * ROTS + rot], made when first dr
 static uint8_t *s_spr_px[GFX_KINDS];  /* [rot] a kind's whole-pixel symbols, from its first */
 static uint64_t *s_mask[GFX_KINDS];   /* [rot] GFX_MASK rows: a kind's symbols, finely sampled */
 static uint8_t *s_spr_ok;             /* [kind * ROTS + rot] its mask and whole-pixel sprite are made */
+static gfx_box_t *s_spr_box;          /* [kind * ROTS + rot] where its sprite has anything (gfx_trim) */
 static uint8_t *s_fine_px;            /* Fine: each aircraft's own sprite, [i] FINE_SPR x FINE_SPR */
 static lv_image_dsc_t *s_fine_dsc;
 static uint32_t *s_fine_key;          /* what s_fine_px[i] shows (fine_key), 0: nothing */
+static gfx_box_t *s_fine_box;         /* [i] where it has anything */
+/* What each aircraft covers this frame, by bands of the screen: LVGL asks for up to 32 areas a
+ * frame (in strips of the draw buffer), and each looked at every aircraft (in PSRAM) */
+#define BAND_SH 4
+#define BANDS   ((S >> BAND_SH) + 1)
+static lv_area_t *s_box;              /* [i] its ac_box, this frame */
+static int16_t *s_band_ac;            /* the aircraft in band b: [s_band_at[b] .. s_band_at[b + 1]) */
+static int16_t *s_pick;               /* the ones an area draws */
+static uint16_t s_band_at[BANDS + 1];
+static uint32_t s_frame = 1, s_band_frame;
+static bool s_direct = true;          /* symbols blitted (fg_target), false: LVGL draws them (radar set blit) */
 static wx_grid_t *s_wx;               /* the rain radar's picture (radar_ui_wx), referenced */
 static char s_wx_why[48];             /* why there is none */
 static float *s_apt_xy;               /* NM from the centre, 2 an airport */
@@ -240,6 +253,23 @@ static lv_area_t ac_box(const rm_ac_t *a)
         grow(&b, &v);
     }
     return b;
+}
+
+/* The background is opaque and whole: it covers what is under it, which then isn't drawn. LVGL's
+ * image takes only an image with an opaque bg style as covering (lv_obj's check comes first),
+ * and drew the screen's fill under every area for nothing */
+static void bg_cover_cb(lv_event_t *e)
+{
+    lv_cover_check_info_t *info = lv_event_get_param(e);
+    lv_area_t c;
+    lv_obj_get_coords(lv_event_get_current_target(e), &c);
+    if (info->res != LV_COVER_RES_MASKED && lv_area_is_in(info->area, &c, 0)) info->res = LV_COVER_RES_COVER;
+}
+
+/* a frame starts: nothing moves while it is drawn (the tick, a poll, a turn of the knob are not in it) */
+static void frame_cb(lv_event_t *e)
+{
+    if (!++s_frame) s_frame = 1;
 }
 
 static void invalidate_ac(const rm_ac_t *a)
@@ -699,7 +729,7 @@ static const uint64_t *mask_of(int kind, int rot)
         uint32_t t = rp_t0();
         gfx_plane_mask(mask, kind, rot * (360.0f / ROTS));
         uint8_t *px = s_spr_px[kind] + rot * GFX_SPRITE * GFX_SPRITE;
-        gfx_plane_from(px, GFX_SPRITE, mask, 0, 0);
+        s_spr_box[k] = gfx_plane_from(px, GFX_SPRITE, mask, 0, 0);
         s_spr[k] = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
                                                  .w = GFX_SPRITE, .h = GFX_SPRITE, .stride = GFX_SPRITE },
                                      .data_size = GFX_SPRITE * GFX_SPRITE, .data = px };
@@ -726,7 +756,7 @@ static const lv_image_dsc_t *fine_sprite(int i, const rm_ac_t *a)
         if (!mask) return NULL;
         uint32_t t = rp_t0();
         uint8_t *px = s_fine_px + (size_t)i * FINE_SPR * FINE_SPR;
-        gfx_plane_from(px, FINE_SPR, mask, a->ui_sub & 3, a->ui_sub >> 2);
+        s_fine_box[i] = gfx_plane_from(px, FINE_SPR, mask, a->ui_sub & 3, a->ui_sub >> 2);
         rp_end(RP_FINE, t);
         *d = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
                                            .w = FINE_SPR, .h = FINE_SPR, .stride = FINE_SPR },
@@ -736,7 +766,47 @@ static const lv_image_dsc_t *fine_sprite(int i, const rm_ac_t *a)
     return d;
 }
 
+/* The aircraft's symbols straight into the layer's buffer: one loop, no LVGL image draw (a draw
+ * task, its descriptor, a decoder and a dispatch) for each, the cost of many aircraft. Only
+ * where LVGL has drawn everything before them (it draws as it is asked: LV_USE_OS none) into
+ * a plain RGB565 buffer; else NULL and they go through lv_draw_image */
+static lv_draw_buf_t *fg_target(lv_layer_t *layer, int *swapped)
+{
+    lv_draw_buf_t *b = layer->draw_buf;
+    if (!b || !b->data) return NULL;
+    lv_color_format_t cf = b->header.cf;
+    if (cf != LV_COLOR_FORMAT_RGB565 && cf != LV_COLOR_FORMAT_RGB565_SWAPPED) return NULL;
+    for (const lv_draw_task_t *t = layer->draw_task_head; t; t = t->next)
+        if (t->state != LV_DRAW_TASK_STATE_FINISHED) return NULL;
+    *swapped = cf == LV_COLOR_FORMAT_RGB565_SWAPPED;
+    return b;
+}
+
 static lv_area_t apt_label_box(int x, int y) { return (lv_area_t){ x + 5, y + 2, x + 5 + 36, y + 2 + 15 }; }
+
+static void bands_build(void)
+{
+    uint16_t n[BANDS] = { 0 };
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) {                                     /* counted: where each band starts */
+            s_band_at[0] = 0;
+            for (int b = 0; b < BANDS; b++) s_band_at[b + 1] = (uint16_t)(s_band_at[b] + n[b]);
+            memset(n, 0, sizeof n);
+        }
+        for (int i = 0; i < s_m->n; i++) {
+            const rm_ac_t *a = &s_m->ac[i];
+            if (a->ui_x == HIDDEN) continue;
+            if (!pass) s_box[i] = ac_box(a);
+            const lv_area_t *b = &s_box[i];
+            if (b->x2 < 0 || b->x1 >= S || b->y2 < 0 || b->y1 >= S) continue;
+            for (int k = LV_MAX(b->y1, 0) >> BAND_SH; k <= LV_MIN(b->y2, S - 1) >> BAND_SH; k++) {
+                if (pass) s_band_ac[s_band_at[k] + n[k]] = (int16_t)i;
+                n[k]++;
+            }
+        }
+    }
+    s_band_frame = s_frame;
+}
 
 static void fg_draw_(lv_event_t *e);
 static void fg_draw_cb(lv_event_t *e)
@@ -766,16 +836,21 @@ static void fg_draw_(lv_event_t *e)
             lv_draw_label(layer, &t, &a);
         }
     uint32_t now = now_ms();
-    /* without vectors nothing of an aircraft is further from it than its label: the far ones
-     * skipped before their box is worked out (LVGL asks for many small areas a frame) */
-    const int reach = s_layer[L_VECTORS] ? S * 4 : 14 + 10 + LBL_W + LBL_H;
-    for (int i = 0; i < s_m->n; i++) {
+    if (s_band_frame != s_frame) bands_build();
+    uint32_t want[(RM_MAX + 31) / 32] = { 0 };          /* the aircraft in the clip's bands, in order */
+    if (clip->y2 >= 0 && clip->y1 < S)
+        for (int k = LV_MAX(clip->y1, 0) >> BAND_SH; k <= LV_MIN(clip->y2, S - 1) >> BAND_SH; k++)
+            for (int j = s_band_at[k]; j < s_band_at[k + 1]; j++) want[s_band_ac[j] >> 5] |= 1u << (s_band_ac[j] & 31);
+    int swapped = 0;
+    lv_draw_buf_t *db;
+    gfx_area_t gclip = { clip->x1, clip->y1, clip->x2, clip->y2 };
+    int np = 0;
+    for (int w = 0; w < (s_m->n + 31) / 32; w++)
+        for (uint32_t bits = want[w]; bits; bits &= bits - 1) s_pick[np++] = (int16_t)(w * 32 + __builtin_ctz(bits));
+    for (int k = 0; k < np; k++) {
+        int i = s_pick[k];
         const rm_ac_t *a = &s_m->ac[i];
-        if (a->ui_x == HIDDEN) continue;
-        if (a->ui_x + reach < clip->x1 || a->ui_x - reach > clip->x2 || a->ui_y + reach < clip->y1 ||
-            a->ui_y - reach > clip->y2) continue;
-        lv_area_t box = ac_box(a);
-        if (!overlap(&box, clip)) continue;
+        if (!overlap(&s_box[i], clip)) continue;
         lv_color_t col = COL(ac_color(a));
         lv_opa_t opa = stale(a, now) ? LV_OPA_40 : LV_OPA_COVER;
         bool sel = a->d.hex == s_sel;
@@ -805,15 +880,24 @@ static void fg_draw_(lv_event_t *e)
             r.color = COL(C_ACCENT);
             lv_draw_arc(layer, &r);
         }
-        lv_draw_image_dsc_t d;
-        lv_draw_image_dsc_init(&d);
         bool fine = s_prefs.fine && s_fine_px;
-        d.src = fine ? fine_sprite(i, a) : sprite(a->kind, a->ui_rot);
-        d.recolor = col;
-        d.recolor_opa = LV_OPA_COVER;
-        d.opa = opa;
-        lv_area_t sa = { a->ui_x - 8, a->ui_y - 8, a->ui_x + (fine ? 8 : 7), a->ui_y + (fine ? 8 : 7) };
-        if (d.src) lv_draw_image(layer, &d, &sa);
+        const lv_image_dsc_t *src = fine ? fine_sprite(i, a) : sprite(a->kind, a->ui_rot);
+        gfx_box_t sbox = !src ? (gfx_box_t){ 0 } : fine ? s_fine_box[i] : s_spr_box[(a->kind < GFX_KINDS ? a->kind : 0) * ROTS + a->ui_rot % ROTS];
+        if (src && s_direct && (db = fg_target(layer, &swapped))) {   /* checked each time: a line, a ring or a label before it is drawn first */
+            uint32_t tb = rp_t0();
+            gfx_blit_a8(db->data, (int)db->header.stride, layer->buf_area.x1, layer->buf_area.y1, swapped, &gclip,
+                        src->data, src->header.w, sbox, a->ui_x - 8, a->ui_y - 8, lv_color_to_u16(col), opa);
+            rp_end(RP_BLIT, tb);
+        } else if (src) {
+            lv_draw_image_dsc_t d;
+            lv_draw_image_dsc_init(&d);
+            d.src = src;
+            d.recolor = col;
+            d.recolor_opa = LV_OPA_COVER;
+            d.opa = opa;
+            lv_area_t sa = { a->ui_x - 8, a->ui_y - 8, a->ui_x + src->header.w - 9, a->ui_y + src->header.h - 9 };
+            lv_draw_image(layer, &d, &sa);
+        }
         if ((s_layer[L_LABELS] || sel) && a->ui_label != NO_LABEL) {
             lv_area_t la = label_box(a->ui_x, a->ui_y, a->ui_label);
             if (!overlap(&la, clip)) continue;
@@ -1756,9 +1840,15 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     s_px = RADAR_CALLOC(S * S, sizeof *s_px);
     s_spr = RADAR_CALLOC(GFX_KINDS * ROTS, sizeof *s_spr);
     s_spr_ok = RADAR_CALLOC(GFX_KINDS * ROTS, 1);
+    s_spr_box = RADAR_CALLOC(GFX_KINDS * ROTS, sizeof *s_spr_box);
     s_fine_px = RADAR_CALLOC(RM_MAX, FINE_SPR * FINE_SPR);
     s_fine_dsc = RADAR_CALLOC(RM_MAX, sizeof *s_fine_dsc);
     s_fine_key = RADAR_CALLOC(RM_MAX, sizeof *s_fine_key);
+    s_fine_box = RADAR_CALLOC(RM_MAX, sizeof *s_fine_box);
+    s_box = RADAR_CALLOC(RM_MAX, sizeof *s_box);
+    s_band_ac = RADAR_CALLOC((size_t)RM_MAX * BANDS, sizeof *s_band_ac);
+    s_pick = RADAR_CALLOC(RM_MAX, sizeof *s_pick);
+    s_band_frame = 0;
     s_apt_xy = RADAR_CALLOC(map->n_apt ? 2 * map->n_apt : 1, sizeof *s_apt_xy);
     s_apt_px = RADAR_CALLOC(map->n_apt ? 2 * map->n_apt : 1, sizeof *s_apt_px);
     s_order = RADAR_CALLOC(RM_MAX, sizeof *s_order);
@@ -1775,7 +1865,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
         bg_ok = bg_ok && s_back;
     }
     atomic_store(&s_bg_state, st(-1, -1));
-    if (!s_px || !s_spr || !s_spr_ok || !s_fine_px || !s_fine_dsc || !s_fine_key || !s_apt_xy ||
+    if (!s_px || !s_spr || !s_spr_ok || !s_fine_px || !s_fine_dsc || !s_fine_key || !s_fine_box || !s_box || !s_band_ac || !s_pick || !s_spr_box || !s_apt_xy ||
         !s_apt_px || !s_order || !bg_ok) {
         radar_ui_close();
         return false;
@@ -1793,12 +1883,14 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
     lv_image_set_src(s_bg, &s_bg_dsc);
     lv_obj_set_pos(s_bg, 0, 0);
     lv_obj_move_to_index(s_bg, 0);
+    lv_obj_add_event_cb(s_bg, bg_cover_cb, LV_EVENT_COVER_CHECK, NULL);
     s_fg = lv_obj_create(s_scr);
     plain(s_fg);
     lv_obj_set_size(s_fg, S, S);
     lv_obj_set_clickable(s_fg, true);
     lv_obj_move_to_index(s_fg, 1);
     lv_obj_add_event_cb(s_fg, fg_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    lv_display_add_event_cb(lv_obj_get_display(s_fg), frame_cb, LV_EVENT_REFR_START, NULL);
     lv_obj_add_event_cb(s_fg, tap_cb, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(s_fg, long_cb, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(s_fg, scope_press_cb, LV_EVENT_PRESSING, NULL);
@@ -1946,6 +2038,7 @@ bool radar_ui_open(const rmap_t *map, rm_t *model, int zoom, int centre, double 
 /* on the knob the radar never closes (its Exit restarts): nothing waits for the background task */
 void radar_ui_close(void)
 {
+    if (s_fg) lv_display_remove_event_cb_with_user_data(lv_obj_get_display(s_fg), frame_cb, NULL);
     if (s_tick) lv_timer_delete(s_tick);
     s_tick = NULL;
     for (int k = 0; k < 2; k++) {
@@ -1973,10 +2066,20 @@ void radar_ui_close(void)
     RADAR_FREE(s_fine_px);
     RADAR_FREE(s_fine_dsc);
     RADAR_FREE(s_fine_key);
+    RADAR_FREE(s_fine_box);
+    RADAR_FREE(s_box);
+    RADAR_FREE(s_band_ac);
+    RADAR_FREE(s_pick);
+    RADAR_FREE(s_spr_box);
     s_spr_ok = NULL;
     s_fine_px = NULL;
     s_fine_dsc = NULL;
     s_fine_key = NULL;
+    s_fine_box = NULL;
+    s_box = NULL;
+    s_band_ac = NULL;
+    s_pick = NULL;
+    s_spr_box = NULL;
     wx_unref(s_wx);
     s_wx = NULL;
     s_wx_why[0] = 0;
@@ -2086,7 +2189,7 @@ static const char *const LAYER_KEY[L_N] = { "airports", "approaches", "paths", "
 
 const char *radar_ui_set(const char *what, const char *value)
 {
-    static const char USAGE[] = "radar set <airports|approaches|paths|vectors|labels|weather|status|fps|zoom|fine> "
+    static const char USAGE[] = "radar set <airports|approaches|paths|vectors|labels|weather|status|fps|zoom|fine|blit> "
                                 "<on|off>, motion <20|30|60>, limit <50|100|200|0>";
     if (!s_fg) return "the scope isn't open";
     if (!what || !value) return USAGE;
@@ -2102,6 +2205,12 @@ const char *radar_ui_set(const char *what, const char *value)
             status_update();
             return NULL;
         }
+    if (!strcmp(what, "blit")) {                    /* a debugging switch, not kept: fg_target */
+        if (!on && !off) return USAGE;
+        s_direct = on;
+        redraw_all();
+        return NULL;
+    }
     if (!strcmp(what, "motion")) {
         int m = -1;
         for (int k = 0; k < RADAR_MOTIONS; k++)
@@ -2133,10 +2242,10 @@ size_t radar_ui_settings_text(char *buf, size_t n)
     for (int i = 0; i < L_N && k < n; i++)
         k += (size_t)snprintf(buf + k, n - k, "%s %s  ", LAYER_KEY[i], s_layer[i] ? "on" : "off");
     if (k < n)
-        k += (size_t)snprintf(buf + k, n - k, "\nstatus %s  fps %s  zoom %s  fine %s  motion %d  limit %d\n",
+        k += (size_t)snprintf(buf + k, n - k, "\nstatus %s  fps %s  zoom %s  fine %s  motion %d  limit %d  blit %s\n",
                               s_prefs.status ? "on" : "off", s_prefs.fps ? "on" : "off", s_prefs.zoom ? "on" : "off",
                               s_prefs.fine ? "on" : "off", MOTION_NAME[s_prefs.motion % RADAR_MOTIONS],
-                              LIMITS[s_prefs.limit % RADAR_LIMITS]);
+                              LIMITS[s_prefs.limit % RADAR_LIMITS], s_direct ? "on" : "off");
     return k < n ? k : n - 1;
 }
 
