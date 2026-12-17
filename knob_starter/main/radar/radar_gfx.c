@@ -235,22 +235,30 @@ void gfx_plane_mask(uint64_t *mask, int kind, float deg)
     }
 }
 
-static int bits4(uint64_t row, int x0)          /* samples x0 .. x0 + 3 of a row */
-{
-    if (x0 >= GFX_MASK || x0 <= -4) return 0;
-    uint64_t w = x0 >= 0 ? row >> x0 : row << -x0;
-    return __builtin_popcount((unsigned)(w & 15));
-}
+/* set bits in 4: a table, not __builtin_popcount (no such instruction on the ESP32-S3: a call) */
+static const uint8_t POP4[16] = { 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4 };
 
+/* Fine draws this for each aircraft that moved a quarter pixel: row by row of the mask, each
+ * row's 4-sample groups looked up once, empty rows and their empty ends skipped */
 void gfx_plane_from(uint8_t *a8, int size, const uint64_t *mask, int qx, int qy)
 {
-    for (int y = 0; y < size; y++)
-        for (int x = 0; x < size; x++) {
-            int hits = 0;
-            for (int sy = 4 * y - qy; sy < 4 * y - qy + 4; sy++)
-                if (sy >= 0 && sy < GFX_MASK) hits += bits4(mask[sy], 4 * x - qx);
-            a8[y * size + x] = (uint8_t)(hits * 255 / 16);
+    enum { MAXS = GFX_SPRITE + 2 };
+    if (size > MAXS) size = MAXS;
+    for (int y = 0; y < size; y++) {
+        uint8_t hits[MAXS] = { 0 };
+        for (int sy = 4 * y - qy; sy < 4 * y - qy + 4; sy++) {
+            if (sy < 0 || sy >= GFX_MASK) continue;
+            uint64_t r = mask[sy];
+            if (!r) continue;
+            hits[0] += POP4[(r << qx) & 15];               /* samples -qx .. 3 - qx */
+            for (int x = 1, x0 = 4 - qx; x < size && x0 < GFX_MASK; x++, x0 += 4) {
+                uint64_t w = r >> x0;
+                if (!w) break;                             /* nothing further right */
+                hits[x] += POP4[w & 15];
+            }
         }
+        for (int x = 0; x < size; x++) a8[y * size + x] = (uint8_t)(hits[x] * 255 / 16);
+    }
 }
 
 void gfx_plane(uint8_t *a8, int kind, float deg)

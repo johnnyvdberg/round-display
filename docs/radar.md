@@ -89,7 +89,9 @@ page can't read the feed directly) or airplanes.live (with an API key).
   background draws it in the scope's own projection: worked out exactly every 8 pixels, linear
   between, inside the round screen only. It is most of a background's work, so a zoom or a new
   centre, drawn at once, leaves it out: the background task draws it all again straight after,
-  and the rain follows a moment later. A zoom or a new centre fetches only tiles it hasn't
+  and the rain follows a moment later. The task keeps its water and rain while they stay the
+  same (the rain changes every 10 minutes, the paths every poll): a poll copies them and draws
+  only its paths, rings and runways over them. A zoom or a new centre fetches only tiles it hasn't
   got. Nothing at all while the layer is off (not even the memory) or the screen is; after a
   failure it waits a minute, doubling to 10. In the web preview the page fetches the same tiles
   (RainViewer sends CORS headers).
@@ -132,7 +134,8 @@ page can't read the feed directly) or airplanes.live (with an API key).
   symbols (72 a kind, 18 KB; a kind's memory comes when the first of it flies by), the airport, runway and centre tables, the fetch task's stack and mbedTLS's buffers
   (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`; only the feed and the photos use TLS), and the photos' (12 kept, ~160 KB;
   ~350 KB more while one is decoded), the rain radar's two grids (~600 KB each, from the first
-  time the Weather layer is on; ~300 KB more while a tile is decoded), the symbols' fine masks
+  time the Weather layer is on; ~300 KB more while a tile is decoded) and the background task's copy
+  of the water and rain (253 KB, from the first rain it draws), the symbols' fine masks
   (36 KB a kind) and each aircraft's own Fine sprite (~170 KB). Internal RAM keeps what the
   screen needs fast: LVGL's draw buffers.
 - **Drawing:** the background (water, rain, rings, compass, runways, approaches, paths, history dots)

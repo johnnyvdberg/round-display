@@ -725,6 +725,28 @@ static void test_zoom_rain(void)
     run(50);
     printf("  red at a point: dry %d, the zoom at once %d, after the task %d\n", dry, now_red, red_at(240, 150));
     CHECK(now_red - dry < 30 && red_at(240, 150) - dry > 100);
+    /* a poll with the same rain: the task copies its water and rain, it doesn't draw them */
+    rp_reset();
+    radar_ui_polled(true, NULL);
+    CHECK(radar_ui_bg_work());
+    radar_ui_bg_swap();
+    run(50);
+    CHECK(rp_count(RP_BG_TASK) == 1 && rp_count(RP_WX) == 0 && rp_count(RP_BASE) == 1);
+    CHECK(red_at(240, 150) - dry > 100);
+    /* a new picture: drawn again (the rain gone from here) */
+    static wx_grid_t g2;
+    rain_cell(&g2, rmap_zoom_nm(&s_map, 7), 0, 0.01f, 0xFF0000FF);
+    rp_reset();
+    radar_ui_wx(&g2, NULL);
+    CHECK(radar_ui_bg_work());
+    radar_ui_bg_swap();
+    run(50);
+    CHECK(rp_count(RP_WX) == 1 && red_at(240, 150) - dry < 30);
+    rp_reset();
+    radar_ui_polled(true, NULL);                       /* and kept again */
+    CHECK(radar_ui_bg_work());
+    CHECK(rp_count(RP_WX) == 0 && rp_count(RP_BASE) == 1);
+    radar_ui_bg_swap();
     /* the layer off: nothing for the task after a zoom */
     radar_ui_set("weather", "off");
     while (radar_ui_bg_work()) {}
@@ -733,7 +755,7 @@ static void test_zoom_rain(void)
     CHECK(radar_ui_knob(1));
     CHECK(s_kicks == kicks);
     close_scope();
-    CHECK(atomic_load(&g.refs) == 0);
+    CHECK(atomic_load(&g.refs) == 0 && atomic_load(&g2.refs) == 0);
 }
 
 /* the console's "radar set": as the rings set them */

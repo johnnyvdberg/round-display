@@ -405,6 +405,7 @@ typedef struct {
     float ppn, hx, hy;                    /* px a NM; home, NM from the centre */
     geo_home_t geo;                       /* the centre, for the rain's projection */
     wx_grid_t *wx;                        /* the rain, referenced (NULL: none, or the layer off) */
+    uint32_t wx_gen;                      /* which picture that is (radar_ui_wx counts them) */
     bool layer[L_N];
     int n_end, n_ac, n_pt;
     rm_end_t *end;                        /* the runway ends */
@@ -419,6 +420,14 @@ static uint16_t *s_back;                  /* drawn into, off screen */
 static uint32_t s_bg_gen;                 /* the newest snapshot (display lock) */
 static uint32_t s_bg_shown;               /* the snapshot on screen (display lock) */
 static uint32_t s_back_gen;               /* the one in s_back (the task's) */
+/* the task's water and rain, kept while they stay the same: a poll draws its paths over a copy.
+ * The rain is most of a background's work and changes every 10 minutes, the paths every poll.
+ * The task's alone (one writer); made the first time there is rain to draw */
+typedef struct { int centre, zoom, wdx, wdy; float ppn; double lat, lon; uint32_t wx_gen; } base_key_t;
+static uint16_t *s_base;
+static base_key_t s_base_key;
+static bool s_base_ok;
+static uint32_t s_wx_gen;                 /* radar_ui_wx's pictures, counted */
 
 static int st_ready(int s) { return (s & 3) - 1; }
 static int st_busy(int s) { return ((s >> 2) & 3) - 1; }
@@ -481,8 +490,8 @@ static void paths(gfx_t *g, const bg_snap_t *p)
     }
 }
 
-/* the background of snapshot p into px: no lock needed, nothing but p and the map is read */
-static void bg_render(const bg_snap_t *p, uint16_t *px)
+/* the water and the rain of snapshot p into px */
+static void bg_base(const bg_snap_t *p, uint16_t *px)
 {
     gfx_t g = { px, S, S };
     uint16_t shade[16];
@@ -497,7 +506,37 @@ static void bg_render(const bg_snap_t *p, uint16_t *px)
         wx_draw(&g, p->wx, &p->geo, p->ppn, WX_OPACITY);   /* under the rings and runways */
         rp_end(RP_WX, t);
     }
-    t = rp_t0();
+}
+
+/* the background of snapshot p into px: no lock needed, nothing but p and the map is read.
+ * cached (the task only): the water and rain from s_base when they haven't changed */
+static void bg_render(const bg_snap_t *p, uint16_t *px, bool cached)
+{
+    gfx_t g = { px, S, S };
+    if (cached && p->wx && !s_base) s_base = RADAR_CALLOC(S * S, sizeof *s_base);
+    if (cached && p->wx && s_base) {
+        base_key_t key;
+        memset(&key, 0, sizeof key);                  /* its padding too: compared as bytes */
+        key.centre = p->centre;
+        key.zoom = p->zoom;
+        key.wdx = p->wdx;
+        key.wdy = p->wdy;
+        key.ppn = p->ppn;
+        key.lat = p->geo.lat;
+        key.lon = p->geo.lon;
+        key.wx_gen = p->wx_gen;
+        if (!s_base_ok || memcmp(&key, &s_base_key, sizeof key)) {
+            bg_base(p, s_base);
+            s_base_key = key;
+            s_base_ok = true;
+        }
+        uint32_t t = rp_t0();
+        memcpy(px, s_base, S * S * sizeof *px);
+        rp_end(RP_BASE, t);
+    } else {
+        bg_base(p, px);
+    }
+    uint32_t t = rp_t0();
     /* range rings, a nice step at least 50 px apart */
     static const float STEP[] = { 0.5f, 1, 2, 5, 10, 20, 25, 50, 100 };
     float step = 100;
@@ -542,6 +581,7 @@ static void snap_fill(bg_snap_t *p, bool rain)
     p->geo = s_m->home;
     wx_unref(p->wx);                      /* this one isn't being drawn (snap_claim): its rain goes */
     p->wx = rain && s_layer[L_WEATHER] ? wx_ref(s_wx) : NULL;
+    p->wx_gen = s_wx_gen;
     geo_xy(&s_m->home, s_me.lat, s_me.lon, &p->hx, &p->hy);
     p->n_end = s_m->n_end < s_end_cap ? s_m->n_end : s_end_cap;
     memcpy(p->end, s_m->end, (size_t)p->n_end * sizeof *p->end);
@@ -570,7 +610,7 @@ static void bg_draw_at(bool now)
     snap_fill(p, !rain_later);
     if (now) {
         uint32_t t = rp_t0();
-        bg_render(p, s_px);
+        bg_render(p, s_px, false);
         rp_end(RP_BG_NOW, t);
         s_bg_shown = p->gen;
         /* LV_CACHE_DEF_SIZE is 0: the buffer is drawn straight from s_bg_dsc, no cache to drop */
@@ -593,7 +633,7 @@ bool radar_ui_bg_work(void)
         if (r < 0 || !s_back) return false;
     } while (!atomic_compare_exchange_weak(&s_bg_state, &s, st(-1, r)));
     uint32_t t = rp_t0();
-    bg_render(&s_snap[r], s_back);
+    bg_render(&s_snap[r], s_back, true);
     rp_end(RP_BG_TASK, t);
     s_back_gen = s_snap[r].gen;
     s = atomic_load(&s_bg_state);
@@ -726,9 +766,14 @@ static void fg_draw_(lv_event_t *e)
             lv_draw_label(layer, &t, &a);
         }
     uint32_t now = now_ms();
+    /* without vectors nothing of an aircraft is further from it than its label: the far ones
+     * skipped before their box is worked out (LVGL asks for many small areas a frame) */
+    const int reach = s_layer[L_VECTORS] ? S * 4 : 14 + 10 + LBL_W + LBL_H;
     for (int i = 0; i < s_m->n; i++) {
         const rm_ac_t *a = &s_m->ac[i];
         if (a->ui_x == HIDDEN) continue;
+        if (a->ui_x + reach < clip->x1 || a->ui_x - reach > clip->x2 || a->ui_y + reach < clip->y1 ||
+            a->ui_y - reach > clip->y2) continue;
         lv_area_t box = ac_box(a);
         if (!overlap(&box, clip)) continue;
         lv_color_t col = COL(ac_color(a));
@@ -1693,6 +1738,7 @@ void radar_ui_wx(wx_grid_t *g, const char *why)
         wx_ref(g);
         wx_unref(s_wx);
         s_wx = g;
+        s_wx_gen++;
         s_wx_why[0] = 0;
         if (s_layer[L_WEATHER]) bg_draw();
     } else {
@@ -1911,6 +1957,9 @@ void radar_ui_close(void)
     }
     RADAR_FREE(s_back);
     s_back = NULL;
+    RADAR_FREE(s_base);
+    s_base = NULL;
+    s_base_ok = false;
     s_back_gen = s_bg_shown = 0;
     RADAR_FREE(s_px);
     RADAR_FREE(s_spr);

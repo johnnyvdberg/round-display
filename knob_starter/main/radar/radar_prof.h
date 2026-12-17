@@ -14,7 +14,8 @@ enum {
     RP_LOCK,          /* the knob's wait for the display lock before that */
     RP_BG_NOW,        /* a background drawn at once, on LVGL's core: a zoom, a new centre, no task */
     RP_BG_TASK,       /* a background drawn by the radar's task, core 0 */
-    RP_WATER,         /*   of which: the water and coast */
+    RP_BASE,          /*   of which: the task's water and rain copied, unchanged since the last */
+    RP_WATER,         /*   the water and coast */
     RP_WX,            /*   the rain */
     RP_OVERLAY,       /*   rings, compass, approaches, runways, paths */
     RP_DECLUTTER,     /* labels placed */

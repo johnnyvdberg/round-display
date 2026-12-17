@@ -55,6 +55,7 @@ since the reset (sections on the two cores add up past 100 %):
 | zoom | a detent: labels placed and the background drawn at once | LVGL's (1) |
 | zoom lock | the knob's wait for the display before that | app |
 | bg now / bg task | a whole background, drawn at once (zoom, centre) or by the task | 1 / 0 |
+| base copy | the task's kept water and rain, copied (unchanged since the last) | 0 |
 | water, rain, overlay | its parts: water and coast; the rain; rings, runways, paths | either |
 | labels | labels placed (declutter) | 1 |
 | tick | the motion timer: aircraft moved, areas marked | 1 |
@@ -69,6 +70,14 @@ with `radar set` and run it again. In 1.14.0 the rain was drawn into each zoom's
 about ten times the rest of it: a zoom with Weather on waited for that on every detent. Now a
 detent draws without it and the task adds the rain straight after: the rain shows a moment later
 than the rest. The e2e suite checks that a detent costs about the same with the rain as without.
+
+Found on the host before profiling on the knob (the UI tests' harness, 150 aircraft, the rain,
+Fine at 60/s, a poll a second, under callgrind): a third of all the work was making Fine
+sprites, half of it in `__popcountdi2`. Neither the host build nor the ESP32-S3 has a popcount
+instruction, so `__builtin_popcount` is a call. `gfx_plane_from` now looks groups of 4 samples
+up in a table, row by row, skipping empty rows: 3.6 times faster, the same bytes. The task's
+background a poll went from 0.92 to 0.12 ms there, with its water and rain kept (`base copy` in
+`radar prof`). The whole session: 1.82 to 1.21 billion instructions.
 
 What did it, in order of effect (LVGL's own profiler, `CONFIG_LV_USE_PROFILER_BUILTIN` and the
 `lvprof start|stop` console command, showed time spread thinly over every widget drawn, with gaps
