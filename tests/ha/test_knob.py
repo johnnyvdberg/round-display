@@ -310,3 +310,28 @@ async def test_dashboard_today(hass, ble):
         c.say("energy")
         await settle(hass)
         assert c.lines() == ["E grid 500", "E home 500", "E day_in 3.5"], "the house's power and today's totals"
+
+
+async def test_advertisement_ends_the_wait(hass, ble):
+    """Back from a restart: the knob's first advertisement brings the next attempt forward."""
+    with patch("custom_components.round_knob.knob.BACKOFF", (5,)):
+        entry, c = await setup(hass, ble)
+        c.say("hello v1.0.0 2")              # it talked: a disconnect, not a refusal
+        await settle(hass)
+        await c.disconnect()
+        await settle(hass, 0.5)              # 1.5 s: past a fifth of the 5 s, nothing heard yet
+        assert len(ble) == 1, "no advertisement: still waiting"
+        entry.runtime_data._advertised(MagicMock(rssi=-60, source=PROXY), None)
+        await settle(hass)
+        assert len(ble) == 2 and ble[-1].is_connected, "advertising again: connected at once"
+
+
+async def test_refusal_keeps_the_backoff(hass, ble):
+    """Refused: an advertisement doesn't bring the next try forward (it would only hang up again)."""
+    with patch("custom_components.round_knob.knob.BACKOFF", (3,)):
+        entry, c = await setup(hass, ble)
+        await c.disconnect()                 # before a word: refused
+        await settle(hass, 0.3)              # 0.9 s: past a fifth of the 3 s
+        entry.runtime_data._advertised(MagicMock(rssi=-60, source=PROXY), None)
+        await settle(hass)
+        assert len(ble) == 1, "still waiting out the backoff"

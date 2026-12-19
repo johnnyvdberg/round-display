@@ -49,6 +49,11 @@
   pace below. The `Z` at the end of a sync shows it at once; without it (an older blueprint or
   integration) the knob takes the list as complete after 400 ms without a line. Lines wait in a
   256-line queue in PSRAM, so a sync that lands in one or two connection events isn't dropped.
+- **Reconnecting (integration):** after a disconnect or a failed attempt, Home Assistant waits
+  1, 2, 5, 10, 30, then 60 s between attempts. The knob advertises only while nothing is
+  connected to it, so its advertisement cuts the wait short once a fifth of it has passed (at
+  least 0.5 s): back from a restart or in range again, it reconnects within a second or so,
+  after a long absence within 12 s. Not after the knob refused the proxy: it would hang up again.
 - **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.
   Asleep, it asks for 0.5–1 s with a slave latency of 9 (it may skip 9 events when it has nothing
   to send) and a 22 s supervision timeout, so the radio costs little battery. It also asks for

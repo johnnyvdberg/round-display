@@ -37,6 +37,8 @@ from .suggest import energy_from_dashboard
 _LOGGER = logging.getLogger(__name__)
 
 BACKOFF = (1, 2, 5, 10, 30, 60)      # seconds between attempts, the last one repeated
+EARLY_MIN = 0.5                      # the knob advertising again cuts a wait short, to a fifth of it,
+EARLY_SHARE = 0.2                    # but not below this: it restarted, or came back in range
 COALESCE = 0.1                       # a scene's five lights in one write, not five
 REGISTRY_SETTLE = 2.0                # an area renamed, a scene added: one resync once it settles
 
@@ -232,9 +234,24 @@ class Knob:
             except (BleakError, TimeoutError, asyncio.TimeoutError, OSError) as err:
                 _LOGGER.debug("%s: connecting failed: %s", self.name, err)
                 self._log("failed", str(err)[:80])
-            await self._went_down()
-            await asyncio.sleep(BACKOFF[min(attempt, len(BACKOFF) - 1)])
+            refused = await self._went_down()
+            await self._pause(BACKOFF[min(attempt, len(BACKOFF) - 1)], early=not refused)
             attempt += 1
+
+    async def _pause(self, delay: float, early: bool) -> None:
+        """The wait before the next attempt. The knob only advertises while nothing is connected to
+        it, so an advertisement means it can be reached now (back from a restart, back in range):
+        it ends the wait once a fifth of it has passed. Not after a refusal: the knob would only
+        hang up again."""
+        if not early:
+            await asyncio.sleep(delay)
+            return
+        self._seen.clear()
+        first = min(delay, max(EARLY_MIN, delay * EARLY_SHARE))
+        await asyncio.sleep(first)
+        if delay > first and not self._stop:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._seen.wait(), delay - first)
 
     async def _connect(self, device: BLEDevice) -> None:
         self._disconnected = asyncio.Event()
@@ -277,7 +294,8 @@ class Knob:
                 return scanner.name
         return source
 
-    async def _went_down(self) -> None:
+    async def _went_down(self) -> bool:
+        """The link is down; true if the knob refused this proxy."""
         was = self.connected
         quick = was and not self._heard and time.monotonic() - self._connected_at < REFUSED_WITHIN
         self.connected = False
@@ -295,6 +313,7 @@ class Knob:
             self._down_since = time.monotonic()
         self._arm_unreachable()
         self._changed()
+        return quick
 
     def _refused(self, source: str, name: str) -> None:
         """The knob trusts other proxies: it hung up on this one before saying a word."""
