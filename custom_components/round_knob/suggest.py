@@ -1,8 +1,9 @@
 """Guesses for the setup, without Home Assistant: which of a car's entities is which, which scenes
-belong to a room, and what the energy dashboard already knows.
+belong to a room, and where the energy page's numbers come from (the energy dashboard, a SolarEdge
+inverter read with SolarEdge Modbus Multi, Marstek batteries read with Marstek Local API).
 
 The config flow gathers the facts (the registries, the states, the energy preferences) and asks
-here; tests/integration_test.py checks the guesses with made-up cars and dashboards.
+here; tests/integration_test.py checks the guesses with made-up cars, dashboards and inverters.
 """
 from __future__ import annotations
 
@@ -21,6 +22,10 @@ class Ent:
     device_class: str = ""
     translation_key: str = ""
     unit: str = ""
+    platform: str = ""             # the integration it comes from
+    unique_id: str = ""
+    device: str = ""               # its device's id
+    hw: str = ""                   # its device's hardware version (a SolarEdge meter's role)
 
     @property
     def domain(self) -> str:
@@ -254,45 +259,128 @@ def cover_position(preset: dict[str, Any], cover: str) -> Any:
 
 
 # ------------------------------------------------------------------------ the energy page ----
+# The energy settings as the options hold them: power now (summed per field; energy_flip: the grid
+# or battery sensors that count the other way round) and the meters today's totals come from.
+ENERGY_POWER = ("energy_grid", "energy_solar", "energy_battery", "energy_home")
+ENERGY_METERS = ("meter_in", "meter_out", "meter_solar", "meter_bat_in", "meter_bat_out", "meter_gas")
+SOURCES = ("solaredge", "marstek", "dashboard")       # better first
+
+
 def energy_from_dashboard(prefs: dict[str, Any] | None) -> dict[str, Any]:
-    """Fields from the energy dashboard's preferences: its power sensors (energy_grid and so on,
-    with grid_invert and battery_invert), and the meters the knob's daily values come from
-    (meters: day key -> statistic ids, added up since midnight; gas_avg since the 1st)."""
-    out: dict[str, Any] = {}
-    meters: dict[str, list[str]] = {"day_in": [], "day_out": [], "day_solar": [], "bat_in": [], "bat_out": [],
-                                    "gas_day": []}
+    """The energy settings from the energy dashboard's preferences: its power sensors (a pair, from
+    and to in two sensors, the knob can't read as one) and its meters."""
+    out: dict[str, list[str]] = {}
+
+    def add(key: str, *ids: str | None) -> None:
+        for i in ids:
+            if i and i not in out.setdefault(key, []):
+                out[key].append(i)
+
+    def power(key: str, rate: tuple[str, bool] | None) -> None:
+        if rate and key not in out:
+            add(key, rate[0])
+            if rate[1]:
+                add("energy_flip", rate[0])
+
     for src in (prefs or {}).get("energy_sources") or []:
         t = src.get("type")
         if t == "grid":
-            meters["day_in"] += [f["stat_energy_from"] for f in src.get("flow_from") or [] if f.get("stat_energy_from")]
-            meters["day_out"] += [f["stat_energy_to"] for f in src.get("flow_to") or [] if f.get("stat_energy_to")]
-            if src.get("stat_energy_from"):          # the newer one-meter form
-                meters["day_in"].append(src["stat_energy_from"])
-            if src.get("stat_energy_to"):
-                meters["day_out"].append(src["stat_energy_to"])
+            add("meter_in", *(f.get("stat_energy_from") for f in src.get("flow_from") or []), src.get("stat_energy_from"))
+            add("meter_out", *(f.get("stat_energy_to") for f in src.get("flow_to") or []), src.get("stat_energy_to"))
             rate = _rate(src.get("power_config"), src.get("stat_rate"))
             for p in src.get("power") or []:
                 rate = rate or _rate(p.get("power_config"), p.get("stat_rate"))
-            if rate and "energy_grid" not in out:
-                out["energy_grid"], out["grid_invert"] = rate
+            power("energy_grid", rate)
         elif t == "solar":
-            if src.get("stat_energy_from"):
-                meters["day_solar"].append(src["stat_energy_from"])
-            if src.get("stat_rate") and "energy_solar" not in out:
-                out["energy_solar"] = src["stat_rate"]
+            add("meter_solar", src.get("stat_energy_from"))
+            add("energy_solar", src.get("stat_rate"))
         elif t == "battery":
-            if src.get("stat_energy_from"):
-                meters["bat_out"].append(src["stat_energy_from"])
-            if src.get("stat_energy_to"):
-                meters["bat_in"].append(src["stat_energy_to"])
-            rate = _rate(src.get("power_config"), src.get("stat_rate"))
-            if rate and "energy_battery" not in out:
-                out["energy_battery"], out["battery_invert"] = rate
+            add("meter_bat_out", src.get("stat_energy_from"))
+            add("meter_bat_in", src.get("stat_energy_to"))
+            power("energy_battery", _rate(src.get("power_config"), src.get("stat_rate")))
         elif t == "gas":
-            if src.get("stat_energy_from"):
-                meters["gas_day"].append(src["stat_energy_from"])
-    out["meters"] = {k: list(dict.fromkeys(v)) for k, v in meters.items() if v}
+            add("meter_gas", src.get("stat_energy_from"))
+    return {k: v for k, v in out.items() if v}
+
+
+def _ending(e: Ent, *suffixes: str) -> bool:
+    return any(e.unique_id.endswith(x) for x in suffixes)
+
+
+def energy_from_solaredge(ents: Iterable[Ent]) -> dict[str, Any]:
+    """The energy settings from SolarEdge Modbus Multi's entities, by their unique ids. Its meter
+    counts export as positive and its batteries charging as positive: the knob reads both the
+    other way round (energy_flip). With batteries (DC coupled: the inverter's AC power holds what
+    they give) solar is the DC side, the inverter's input plus what goes into the batteries."""
+    mine = [e for e in ents if e.platform == "solaredge_modbus_multi" and e.domain == "sensor"]
+    meter = re.compile(r"_M\d+_(ac_power|imported_kwh|exported_kwh)$")
+    battery = re.compile(r"_B\d+_(dc_power)$")
+    inverters = [e for e in mine if not meter.search(e.unique_id) and not re.search(r"_[MB]\d+_", e.unique_id)
+                 and "_system_" not in e.unique_id]
+    meters = [e for e in mine if meter.search(e.unique_id)]
+    roles = {e.device: e.hw.lower().replace(" ", "") for e in meters}
+    grid_devs = [d for d, r in roles.items() if "export" in r and "import" in r]
+    if not grid_devs and meters and not any(roles.values()):        # roles unknown: the first meter
+        grid_devs = [sorted(meters, key=lambda e: e.unique_id)[0].device]
+    grid = [e for e in meters if e.device in grid_devs]
+    bats = [e for e in mine if battery.search(e.unique_id)]
+    out: dict[str, list[str]] = {
+        "energy_grid": [e.entity_id for e in grid if _ending(e, "_ac_power")],
+        "meter_in": [e.entity_id for e in grid if _ending(e, "_imported_kwh")],
+        "meter_out": [e.entity_id for e in grid if _ending(e, "_exported_kwh")],
+        "energy_battery": [e.entity_id for e in bats],
+        "meter_solar": [e.entity_id for e in inverters if _ending(e, "_ac_energy_kwh")],
+    }
+    if bats:
+        out["energy_solar"] = [e.entity_id for e in inverters if _ending(e, "_dc_power")] + out["energy_battery"]
+    else:
+        out["energy_solar"] = [e.entity_id for e in inverters if _ending(e, "_ac_power")]
+    out["energy_flip"] = out["energy_grid"] + out["energy_battery"]
+    return {k: v for k, v in out.items() if v}
+
+
+def energy_from_marstek(ents: Iterable[Ent]) -> dict[str, Any]:
+    """The energy settings from the Marstek Local API's entities, by their translation keys. Its
+    batteries count discharging as positive and its CT meter importing as positive, as the knob
+    does. Every battery reports the same CT meter: it is taken once."""
+    mine = sorted((e for e in ents if e.platform == "marstek" and e.domain == "sensor"), key=lambda e: e.entity_id)
+
+    def all_(k: str) -> list[str]:
+        return [e.entity_id for e in mine if e.translation_key == k or (not e.translation_key and _ending(e, "_" + k))]
+
+    out = {"energy_battery": all_("battery_power"), "energy_solar": all_("pv_power"),
+           "energy_grid": all_("em_total_power")[:1], "meter_in": all_("em_input_energy")[:1],
+           "meter_out": all_("em_output_energy")[:1], "meter_bat_in": all_("total_grid_input_energy"),
+           "meter_bat_out": all_("total_grid_output_energy"), "meter_solar": all_("total_pv_energy")}
+    return {k: v for k, v in out.items() if v}
+
+
+def energy_guess(found: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The energy settings from every source found (SOURCES -> its settings): the grid and the
+    house from the best of them; solar, the battery and their meters from every device there is,
+    else from the dashboard; gas from the dashboard."""
+    devices = [found[s] for s in SOURCES[:-1] if found.get(s)]
+    dash = found.get("dashboard") or {}
+    out: dict[str, list[str]] = {}
+    for k in ENERGY_POWER + ENERGY_METERS:
+        if k in ("energy_grid", "energy_home", "meter_in", "meter_out", "meter_gas"):
+            v = next((d[k] for d in devices + [dash] if d.get(k)), [])
+        else:
+            v = [e for d in devices for e in d.get(k, [])] or list(dash.get(k, []))
+        if v:
+            out[k] = list(dict.fromkeys(v))
+    flips = {e for d in devices + [dash] for e in d.get("energy_flip", [])}
+    chosen = set(out.get("energy_grid", []) + out.get("energy_battery", []))
+    if flips & chosen:
+        out["energy_flip"] = sorted(flips & chosen)
     return out
+
+
+def meters_of(settings: dict[str, Any]) -> dict[str, list[str]]:
+    """The meters as the totals want them: day_in and the rest (protocol.METERS)."""
+    names = {"meter_in": "day_in", "meter_out": "day_out", "meter_solar": "day_solar", "meter_bat_in": "bat_in",
+             "meter_bat_out": "bat_out", "meter_gas": "gas_day"}
+    return {names[k]: list(v) for k, v in settings.items() if k in names and v}
 
 
 def _rate(config: dict[str, Any] | None, stat_rate: str | None) -> tuple[str, bool] | None:

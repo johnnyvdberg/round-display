@@ -81,16 +81,39 @@ knob turns between them:
   current flow. Gas in m³, litres or ft³.
 
 Grid power is positive when it comes from the grid, and battery power is positive when the
-battery discharges. Use the switches if your sensors count the other way. The daily values
-need meters that start at 0 each day, such as daily utility meters.
+battery discharges. With the blueprint, use its switches if your sensors count the other way, and
+give the daily values as meters that start at 0 each day, such as daily utility meters.
 
-**From the energy dashboard** (integration only). If Home Assistant's energy dashboard is set up,
-its grid, solar and battery power sensors are filled in for you, with the switches set the way
-the dashboard counts. (A battery with two power sensors, one per direction, can't be one field.)
-With *Take what's left empty from the energy dashboard* on, the knob also gets what has no sensor
-of its own: today's totals from the dashboard's meters (grid in and out over all tariffs, solar,
-the house, gas today and this month), updated every 5 minutes, and the house's power as grid +
-solar + battery. No daily utility meters needed. Home Assistant sends the
+**In the integration** the *Energy* settings have two parts:
+
+- **Power now:** grid, solar, home battery and (optional) house. A field takes several sensors and
+  adds them up: two inverters, two batteries. *Read the other way round* lists the grid or battery
+  sensors that count the other way (positive when sending to the grid, or when charging). Left
+  empty, the house's power is grid + solar + battery.
+- **Today's totals:** energy meters for the grid (in and out, every tariff), solar, the home
+  battery (in and out) and gas, lifetime or daily: the knob gets their change since midnight
+  from Home Assistant's statistics, every 5 minutes. The house's total is worked out from them,
+  and gas this month from the gas meter. *Gas flow* is a sensor of its own.
+
+*Fill in from* puts what Home Assistant already has in the fields, to check before you submit:
+
+- **SolarEdge Modbus Multi:** the Export+Import meter's power (read the other way round: it counts
+  export as positive) and its import and export totals; every inverter's AC power and AC energy.
+  With batteries: their DC power (read the other way round), and solar as the inverters' DC power
+  plus the batteries' (the batteries are DC coupled, so the AC power holds what they give).
+  Solar today is then the inverters' AC energy, battery included.
+- **Marstek** (Local API): every battery's power (positive when discharging, as the knob counts),
+  the energy into and out of them, a Venus A or D's solar, and the CT meter's power and totals
+  once (every battery reads the same meter; check its import and export against your utility
+  meter once).
+- **The energy dashboard:** its grid, solar and battery power sensors (a battery with one sensor
+  per direction can't be one field) and its meters, over all tariffs, gas too.
+- **Everything found:** the grid from SolarEdge, else Marstek, else the dashboard; solar and the
+  battery from every device there is; gas from the dashboard.
+
+A new knob starts with *Everything found*. Settings from before (the invert switches, daily
+sensors, *Take what's left empty from the energy dashboard*) keep working and show in the new
+fields the next time you open *Energy*. Home Assistant sends the
 values only when the knob asks: when it connects, when its screen wakes, and every 10 seconds
 while an Energy page is open. A power sensor that updates every second doesn't fill the
 Bluetooth link, and nothing is sent while the screen is off.

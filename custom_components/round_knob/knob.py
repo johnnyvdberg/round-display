@@ -32,7 +32,7 @@ from .const import (
 )
 from .dashboard import REFRESH, async_prefs, async_today
 from .protocol import PROTOCOL, Config, Session, pack
-from .suggest import energy_from_dashboard
+from .suggest import energy_from_dashboard, meters_of
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ class HassWorld:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
-        self.today: dict[str, tuple[str, str]] = {}     # the energy dashboard's daily values
+        self.today: dict[str, tuple[str, str]] = {}     # today's totals from the meters' statistics
 
     def dashboard(self, key: str) -> tuple[str, str] | None:
         return self.today.get(key)
@@ -151,7 +151,7 @@ class Knob:
 
     # --------------------------------------------------------------- configuration ----
     def _watch(self) -> None:
-        """Follow the states the config shows, and the dashboard's totals if it uses them."""
+        """Follow the states the config shows, and today's totals if it has meters."""
         for u in self._watching:
             u()
         self._watching.clear()
@@ -159,7 +159,7 @@ class Knob:
         watched = sorted(config.watched())
         if watched:
             self._watching.append(async_track_state_change_event(self.hass, watched, self._state_changed))
-        if config.energy_dashboard:
+        if config.meters or config.energy_dashboard:
             self._watching.append(async_track_time_interval(self.hass, self._refresh_today, REFRESH))
             self.hass.async_create_task(self._refresh_today())
         else:
@@ -188,7 +188,9 @@ class Knob:
 
     async def _refresh_today(self, _now: Any = None) -> None:
         self._today_at = time.monotonic()
-        meters = energy_from_dashboard(await async_prefs(self.hass)).get("meters") or {}
+        meters = self.session.config.meters
+        if not meters and self.session.config.energy_dashboard:     # set up before the meters were options
+            meters = meters_of(energy_from_dashboard(await async_prefs(self.hass)))
         self.world.today = await async_today(self.hass, meters)
 
     # ----------------------------------------------------------------- advertising ----
@@ -373,7 +375,7 @@ class Knob:
                 ir.async_delete_issue(self.hass, DOMAIN,
                                       f"refused_{self.entry.entry_id}_{self.source.replace(':', '').lower()}")
         self.last_seen = time.time()
-        if text.strip() == "energy" and self.session.config.energy_dashboard \
+        if text.strip() == "energy" and (self.session.config.meters or self.session.config.energy_dashboard) \
                 and time.monotonic() - self._today_at > 60:
             self.hass.async_create_task(self._refresh_today())   # this answer from the last; the next fresh
         res = self.session.handle(text)

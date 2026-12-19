@@ -28,6 +28,12 @@ CAR_KEYS = ("battery", "limit", "range", "power", "charging", "plugged", "wish",
 CAR_ON = ("on", "true", "charging", "starting", "yes", "open", "opening")
 UNKNOWN = ("unavailable", "unknown", None)
 PLANNED_RESETS = ("restart", "deepsleep")   # the knob's own doing: an update, a setting, deep sleep
+POWER_KEYS = ("grid", "solar", "battery", "home")   # power now (W): each the sum of its sensors
+FLIP_KEYS = ("grid", "battery")     # where a sensor may count the other way round (energy_flip)
+# today's totals: each the change since midnight of its meters (meter_<name> in the options);
+# day_home is worked out from them, gas_avg is gas since the 1st
+METERS = {"day_in": "meter_in", "day_out": "meter_out", "day_solar": "meter_solar",
+          "bat_in": "meter_bat_in", "bat_out": "meter_bat_out", "gas_day": "meter_gas"}
 
 
 class World(_Protocol):
@@ -37,7 +43,7 @@ class World(_Protocol):
     def area(self, entity_id: str) -> str | None: ...
     def home(self) -> tuple[float, float] | None: ...
     def day_of_month(self) -> int: ...
-    # optional: the energy dashboard's daily values, (state, unit) per key (see knob.HassWorld)
+    # optional: today's totals from the meters, (state, unit) per key (see knob.HassWorld)
     # def dashboard(self, key: str) -> tuple[str, str] | None: ...
 
 
@@ -59,28 +65,40 @@ def _s(v: Any) -> str:
 
 
 # ------------------------------------------------------------------------- the config ----
+def _ids(v: Any) -> list[str]:
+    """An option that holds one entity or a list of them, as a list."""
+    if isinstance(v, str):
+        return [v] if v else []
+    return [str(e) for e in v or [] if e]
+
+
 @dataclass
 class Config:
     targets: list[str] = field(default_factory=list)
     presets: list[dict[str, Any]] = field(default_factory=list)
-    energy: dict[str, str] = field(default_factory=dict)       # ENERGY_KEYS -> entity
-    grid_invert: bool = False
-    battery_invert: bool = False
+    energy: dict[str, list[str]] = field(default_factory=dict)  # ENERGY_KEYS -> its sensors (power: summed)
+    flip: set[str] = field(default_factory=set)                 # grid or battery sensors read the other way
+    meters: dict[str, list[str]] = field(default_factory=dict)  # METERS keys -> energy meters
     car: dict[str, str] = field(default_factory=dict)          # CAR_KEYS -> entity
     car_state: str = ""
     chargers: list[dict[str, Any]] = field(default_factory=list)  # entity, name, spots
     rooms: dict[str, str] = field(default_factory=dict)        # entity -> its room, over its area
-    energy_dashboard: bool = False                              # the rest from the energy dashboard
+    energy_dashboard: bool = False      # from before the meters: the meters taken from the energy dashboard
 
     @classmethod
     def from_options(cls, o: dict[str, Any]) -> "Config":
         chargers = [c for c in o.get("chargers") or [] if c.get("entity")]
+        energy = {k: _ids(o.get(f"energy_{k}")) for k in ENERGY_KEYS}
+        flip = set(_ids(o.get("energy_flip")))
+        for k in FLIP_KEYS:                 # the older switch for the whole field
+            if o.get(f"{k}_invert"):
+                flip |= set(energy[k])
         return cls(
             targets=[t for t in o.get("targets") or [] if t.split(".")[0] in DOMAINS],
             presets=list(o.get("presets") or [])[:6],
-            energy={k: o.get(f"energy_{k}") or "" for k in ENERGY_KEYS},
-            grid_invert=bool(o.get("grid_invert")),
-            battery_invert=bool(o.get("battery_invert")),
+            energy=energy,
+            flip=flip,
+            meters={k: _ids(o.get(opt)) for k, opt in METERS.items() if _ids(o.get(opt))},
             car={k: o.get(f"car_{k}") or "" for k in CAR_KEYS},
             car_state=o.get("car_state") or "",
             chargers=chargers[:2],
@@ -90,7 +108,7 @@ class Config:
 
     @property
     def has_energy(self) -> bool:
-        return bool(self.energy.get("grid") or self.energy.get("gas_day") or self.energy_dashboard)
+        return bool(self.energy.get("grid") or self.energy.get("gas_day") or self.meters or self.energy_dashboard)
 
     @property
     def has_car(self) -> bool:
@@ -99,7 +117,7 @@ class Config:
     def watched(self) -> set[str]:
         """Every entity whose state the knob shows."""
         out = set(self.targets)
-        out |= {e for e in self.energy.values() if e}
+        out |= {e for ids in self.energy.values() for e in ids}
         out |= {e for e in self.car.values() if e}
         out |= {c["entity"] for c in self.chargers}
         if self.car_state:
@@ -253,30 +271,49 @@ class Renderer:
         out.append("Z")       # the sync is complete: the knob shows it now (older knobs skip it)
         return out
 
+    def _power(self, key: str) -> str | None:
+        """Power now: its sensors added up, in W ("-" while none has a value; None: no sensor)."""
+        ids = self.c.energy.get(key) or []
+        if not ids:
+            return None
+        total, any_ = 0.0, False
+        for e in ids:
+            st, a = self._st(e)
+            v = _float(energy_value(key, st, a.get("unit_of_measurement") or "", e in self.c.flip and key in FLIP_KEYS,
+                                    1))
+            if v is not None:
+                total, any_ = total + v, True
+        return _s(_int(round(total, 0))) if any_ else "-"
+
     def energy(self) -> list[str]:
         if not self.c.has_energy:
             return []
         out = []
-        dash = getattr(self.w, "dashboard", None) if self.c.energy_dashboard else None
-        power: dict[str, float] = {}
+        today = getattr(self.w, "dashboard", None)
+        power: dict[str, int] = {}
         for key in ENERGY_KEYS:
-            e = self.c.energy.get(key)
-            if e:
-                st, a = self._st(e)
+            ids = self.c.energy.get(key) or []
+            if key in POWER_KEYS:
+                v = self._power(key)
+                if v is None and key == "home" and "grid" in power and (self.c.energy.get("solar")
+                                                                        or self.c.energy.get("battery")):
+                    v = _s(max(power["grid"] + power.get("solar", 0) + power.get("battery", 0), 0))  # all sides in
+                if v is None:
+                    continue
+                if v != "-":
+                    power[key] = int(v)
+                out.append(f"E {key} " + v)
+                continue
+            if ids:
+                st, a = self._st(ids[0])
                 unit = a.get("unit_of_measurement") or ""
-            elif key == "home" and dash and "grid" in power:   # the house: what comes in from all sides
-                st, unit = _s(max(power["grid"] + power.get("solar", 0) + power.get("battery", 0), 0)), "W"
-            elif dash and dash(key):
-                st, unit = dash(key)
+            elif today and today(key):
+                st, unit = today(key)
             else:
                 continue
-            invert = (key == "grid" and self.c.grid_invert) or (key == "battery" and self.c.battery_invert)
-            v = energy_value(key, st, unit, invert, self.w.day_of_month())
-            if key in ("grid", "solar", "battery") and v != "-":
-                power[key] = int(v)
-            out.append(f"E {key} " + v)
+            out.append(f"E {key} " + energy_value(key, st, unit, False, self.w.day_of_month()))
         if not any(l.startswith(("E grid", "E gas_day")) for l in out):
-            return []                                       # the dashboard had nothing the knob shows
+            return []                                       # nothing the knob's energy page shows
         return out
 
     def car(self) -> list[str]:

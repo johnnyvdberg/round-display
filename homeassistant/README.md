@@ -22,14 +22,15 @@ More: [supported devices, energy and car pages](devices.md) · [how it works](pr
 4. **Add the knob:** *Settings → Devices & services*, **Discovered → Round knob → Add** (or *Add
    integration → Round knob*). Pick whole areas (their lights, curtains, climate, speakers and
    scenes, Hue scenes too, come along), or devices one by one in the order the knob should show
-   them. Energy is taken from the energy dashboard, and a car Home Assistant plainly has is
-   filled in.
+   them. Energy is filled in from SolarEdge Modbus Multi, Marstek batteries or the energy
+   dashboard, and a car Home Assistant plainly has is filled in.
 5. **Areas:** each area is a room on the knob, in the order of its first device. Devices without
    an area share a room (a Hue scene: its Hue room's). A device name that starts with its area's
    name is shortened ("Living Room Lamp" shows as "Lamp").
 6. **More, optional:** *Configure* on the integration: add or change a room, curtain groups
    (covers from several areas as one, a position per preset), the car (picked by its device, its
-   entities suggested) and chargers with the charge-wish bell, energy (from the energy dashboard),
+   entities suggested) and chargers with the charge-wish bell, energy (power now and today's
+   totals, filled in from SolarEdge, Marstek or the energy dashboard),
    and the full device list. Saved changes reach the knob at once, over the same connection; so do
    renamed areas and devices moved between them.
 

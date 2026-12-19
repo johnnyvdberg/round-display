@@ -287,8 +287,10 @@ def test_dashboard_energy():
     check(lines == ["E grid 1200", "E solar 800", "E battery -300", "E home 1700", "E day_in 4.2", "E day_out 1.0",
                     "E day_solar 6.0", "E day_home 9.2", "E gas_day 1234", "E gas_avg 2000"], f"dashboard: the rest filled in {lines}")
     o2 = dict(o, energy_dashboard=False)
-    lines = P.Renderer(P.Config.from_options(o2), FakeWorld(states, today=today)).energy()
-    check(lines == ["E grid 1200", "E solar 800", "E battery -300"], "no dashboard: only what is set")
+    lines = P.Renderer(P.Config.from_options(o2), FakeWorld(states)).energy()
+    check(lines == ["E grid 1200", "E solar 800", "E battery -300", "E home 1700"], f"no meters: power only {lines}")
+    lines = P.Renderer(P.Config.from_options({"energy_grid": "sensor.grid"}), FakeWorld(states)).energy()
+    check(lines == ["E grid 1200"], "the grid alone: the house is the grid, not sent twice")
     lines = P.Renderer(P.Config.from_options({"energy_dashboard": True}), FakeWorld({}, today={})).energy()
     check(lines == [], "dashboard without meters: no energy page")
     lines = P.Renderer(P.Config.from_options({"energy_dashboard": True}),
@@ -424,20 +426,133 @@ def test_suggest_energy():
          "power_config": {"stat_rate_from": "sensor.a", "stat_rate_to": "sensor.b"}},
         {"type": "gas", "stat_energy_from": "sensor.gas"}]}
     d = S.energy_from_dashboard(prefs)
-    check(d["energy_grid"] == "sensor.grid_net" and d["grid_invert"] is True, "energy: inverted grid power")
-    check(d["energy_solar"] == "sensor.pv_power", "energy: solar power")
+    check(d["energy_grid"] == ["sensor.grid_net"] and d["energy_flip"] == ["sensor.grid_net"],
+          "energy: inverted grid power")
+    check(d["energy_solar"] == ["sensor.pv_power"], "energy: solar power")
     check("energy_battery" not in d, "energy: a from/to pair can't be one field")
-    check(d["meters"]["day_in"] == ["sensor.t1_in", "sensor.t2_in"] and d["meters"]["gas_day"] == ["sensor.gas"],
+    check(d["meter_in"] == ["sensor.t1_in", "sensor.t2_in"] and d["meter_gas"] == ["sensor.gas"],
           "energy: both tariffs' meters")
-    check(S.energy_from_dashboard(None) == {"meters": {}}, "energy: no dashboard")
+    check(S.meters_of(d) == {"day_in": ["sensor.t1_in", "sensor.t2_in"], "day_out": ["sensor.t1_out"],
+                             "day_solar": ["sensor.pv_total"], "bat_out": ["sensor.bat_out"], "bat_in": ["sensor.bat_in"],
+                             "gas_day": ["sensor.gas"]}, "energy: the meters as the totals want them")
+    check(S.energy_from_dashboard(None) == {}, "energy: no dashboard")
     v = S.day_values({"day_in": 4.0, "day_out": 1.0, "day_solar": 6.0, "bat_in": 2.0, "bat_out": 0.5})
     check(v == {"day_in": 4.0, "day_out": 1.0, "day_solar": 6.0, "day_home": 7.5}, f"energy: the house today {v}")
+
+
+def _se(entity, uid, device, hw=""):
+    return S.Ent(f"sensor.{entity}", platform="solaredge_modbus_multi", unique_id=uid, device=device, hw=hw)
+
+
+SE_INVERTER = [_se("solaredge_i1_ac_power", "SE5K_7E1_ac_power", "i1"),
+               _se("solaredge_i1_ac_power_a", "SE5K_7E1_ac_power_a", "i1"),
+               _se("solaredge_i1_dc_power", "SE5K_7E1_dc_power", "i1"),
+               _se("solaredge_i1_ac_energy", "SE5K_7E1_ac_energy_kwh", "i1"),
+               _se("solaredge_i2_ac_power", "SE3K_7E2_ac_power", "i2"),
+               _se("solaredge_i2_dc_power", "SE3K_7E2_dc_power", "i2"),
+               _se("solaredge_i2_ac_energy", "SE3K_7E2_ac_energy_kwh", "i2")]
+SE_METERS = [_se("solaredge_i1_m1_ac_power", "SE5K_7E1_M1_ac_power", "m1", "Export+Import"),
+             _se("solaredge_i1_m1_ac_power_inverted", "SE5K_7E1_M1_ac_power_inverted", "m1", "Export+Import"),
+             _se("solaredge_i1_m1_ac_energy_imported", "SE5K_7E1_M1_imported_kwh", "m1", "Export+Import"),
+             _se("solaredge_i1_m1_ac_energy_exported", "SE5K_7E1_M1_exported_kwh", "m1", "Export+Import"),
+             _se("solaredge_i1_m2_ac_power", "SE5K_7E1_M2_ac_power", "m2", "Production"),
+             _se("solaredge_i1_m2_ac_energy_imported", "SE5K_7E1_M2_imported_kwh", "m2", "Production")]
+SE_BATTERY = [_se("solaredge_i1_b1_dc_power", "SE5K_7E1_B1_dc_power", "b1"),
+              _se("solaredge_i1_b1_dc_power_inverted", "SE5K_7E1_B1_dc_power_inverted", "b1"),
+              _se("solaredge_i1_b1_state_of_energy", "SE5K_7E1_B1_battery_soe", "b1")]
+
+
+def test_suggest_solaredge():
+    d = S.energy_from_solaredge(SE_INVERTER + SE_METERS)
+    check(d["energy_grid"] == ["sensor.solaredge_i1_m1_ac_power"], f"solaredge: the export+import meter {d}")
+    check(d["energy_flip"] == ["sensor.solaredge_i1_m1_ac_power"], "solaredge: its meter counts export as positive")
+    check(d["energy_solar"] == ["sensor.solaredge_i1_ac_power", "sensor.solaredge_i2_ac_power"],
+          "solaredge: both inverters' AC power, added up")
+    check(d["meter_in"] == ["sensor.solaredge_i1_m1_ac_energy_imported"]
+          and d["meter_out"] == ["sensor.solaredge_i1_m1_ac_energy_exported"], "solaredge: the grid's meters")
+    check(d["meter_solar"] == ["sensor.solaredge_i1_ac_energy", "sensor.solaredge_i2_ac_energy"], "solaredge: solar meters")
+    d = S.energy_from_solaredge(SE_INVERTER[:4] + SE_METERS[:4] + SE_BATTERY)
+    check(d["energy_battery"] == ["sensor.solaredge_i1_b1_dc_power"], f"solaredge: the battery {d}")
+    check(d["energy_solar"] == ["sensor.solaredge_i1_dc_power", "sensor.solaredge_i1_b1_dc_power"],
+          "solaredge with a battery: solar is the inverter's DC input plus what goes into the battery")
+    check(set(d["energy_flip"]) == {"sensor.solaredge_i1_m1_ac_power", "sensor.solaredge_i1_b1_dc_power"},
+          "solaredge: the battery counts charging as positive")
+    # 3 kW of sun: 1 kW into the battery, 2 kW through the inverter, the house 2.5 kW, 0.5 kW from the grid
+    states = {"sensor.solaredge_i1_dc_power": ("2000", {"unit_of_measurement": "W"}),
+              "sensor.solaredge_i1_b1_dc_power": ("1000", {"unit_of_measurement": "W"}),
+              "sensor.solaredge_i1_m1_ac_power": ("-0.5", {"unit_of_measurement": "kW"})}
+    lines = P.Renderer(P.Config.from_options(d), FakeWorld(states)).energy()
+    check(lines == ["E grid 500", "E solar 3000", "E battery -1000", "E home 2500"], f"solaredge: the knob's numbers {lines}")
+    unknown = [_se("se_m1_ac_power", "X_1_M1_ac_power", "m1"), _se("se_m2_ac_power", "X_1_M2_ac_power", "m2")]
+    check(S.energy_from_solaredge(unknown)["energy_grid"] == ["sensor.se_m1_ac_power"],
+          "solaredge: meters without a role: the first")
+    check(S.energy_from_solaredge([]) == {}, "solaredge: none")
+
+
+def _mt(entity, key, device="v1"):
+    return S.Ent(f"sensor.{entity}", platform="marstek", unique_id=f"aabb{device}_{key}", device=device,
+                 translation_key=key)
+
+
+def test_suggest_marstek():
+    ents = [_mt("venus_e_battery_power", "battery_power"), _mt("venus_e_total_power", "em_total_power"),
+            _mt("venus_e_total_grid_input_energy", "total_grid_input_energy"),
+            _mt("venus_e_total_grid_output_energy", "total_grid_output_energy"),
+            _mt("venus_e_battery_level", "battery_level"),
+            _mt("venus_d_battery_power", "battery_power", "v2"), _mt("venus_d_pv_power", "pv_power", "v2"),
+            _mt("venus_d_total_power", "em_total_power", "v2"), _mt("venus_d_total_solar_energy", "total_pv_energy", "v2")]
+    d = S.energy_from_marstek(ents)
+    check(d["energy_battery"] == ["sensor.venus_d_battery_power", "sensor.venus_e_battery_power"],
+          f"marstek: both batteries, added up {d}")
+    check(d["energy_grid"] == ["sensor.venus_d_total_power"], "marstek: the CT meter once, both batteries read it")
+    check(d["energy_solar"] == ["sensor.venus_d_pv_power"] and d["meter_solar"] == ["sensor.venus_d_total_solar_energy"],
+          "marstek: a Venus D's solar")
+    check(d["meter_bat_in"] == ["sensor.venus_e_total_grid_input_energy"]
+          and d["meter_bat_out"] == ["sensor.venus_e_total_grid_output_energy"], "marstek: in and out of the battery")
+    check("energy_flip" not in d, "marstek: counts as the knob does")
+
+
+def test_energy_guess():
+    se = S.energy_from_solaredge(SE_INVERTER[:4] + SE_METERS[:4])
+    mt = S.energy_from_marstek([_mt("venus_battery_power", "battery_power"), _mt("venus_total_power", "em_total_power"),
+                                _mt("venus_in", "total_grid_input_energy")])
+    dash = {"energy_grid": ["sensor.p1"], "meter_in": ["sensor.p1_in"], "meter_gas": ["sensor.gas"],
+            "energy_solar": ["sensor.dash_pv"]}
+    g = S.energy_guess({"solaredge": se, "marstek": mt, "dashboard": dash})
+    check(g["energy_grid"] == ["sensor.solaredge_i1_m1_ac_power"], f"guess: the inverter's meter first {g}")
+    check(g["energy_battery"] == ["sensor.venus_battery_power"] and g["energy_solar"] == ["sensor.solaredge_i1_ac_power"],
+          "guess: solar from the inverter, the battery from Marstek")
+    check(g["energy_flip"] == ["sensor.solaredge_i1_m1_ac_power"], "guess: only the chosen sensors flipped")
+    check(g["meter_gas"] == ["sensor.gas"] and g["meter_bat_in"] == ["sensor.venus_in"], "guess: gas from the dashboard")
+    g = S.energy_guess({"marstek": mt, "dashboard": dash})
+    check(g["energy_grid"] == ["sensor.venus_total_power"] and g["energy_solar"] == ["sensor.dash_pv"],
+          f"guess: without the inverter, the CT meter; solar from the dashboard {g}")
+    check(S.energy_guess({}) == {}, "guess: nothing")
+
+
+def test_energy_options():
+    states = {"sensor.a": ("1000", {"unit_of_measurement": "W"}), "sensor.b": ("0.5", {"unit_of_measurement": "kW"}),
+              "sensor.c": ("unavailable", {}), "sensor.bat": ("200", {"unit_of_measurement": "W"})}
+    c = P.Config.from_options({"energy_grid": ["sensor.a"], "energy_solar": ["sensor.b", "sensor.c"],
+                               "energy_battery": "sensor.bat", "energy_flip": ["sensor.bat", "sensor.b"],
+                               "meter_in": ["sensor.in"], "meter_gas": ["sensor.gas"]})
+    check(c.meters == {"day_in": ["sensor.in"], "gas_day": ["sensor.gas"]}, "options: the meters")
+    lines = P.Renderer(c, FakeWorld(states, today={"day_in": ("3", "kWh")})).energy()
+    check(lines == ["E grid 1000", "E solar 500", "E battery -200", "E home 1300", "E day_in 3.0"],
+          f"options: summed, one unavailable left out, flipped only where it may be {lines}")
+    c = P.Config.from_options({"energy_grid": "sensor.a", "grid_invert": True})
+    check(c.flip == {"sensor.a"}, "options: the older switch flips the field's sensor")
+    lines = P.Renderer(P.Config.from_options({"energy_grid": ["sensor.c"]}), FakeWorld(states)).energy()
+    check(lines == ["E grid -"], "options: none with a value: -")
+    check("sensor.b" in P.Config.from_options({"energy_solar": ["sensor.a", "sensor.b"]}).watched(),
+          "options: every summed sensor watched")
 
 
 if __name__ == "__main__":
     for t in [test_parity, test_lock_states, test_packing, test_only_changes, test_sleep_holds, test_chargers_pushed, test_restart_token, test_knob_says, test_config,
               test_rooms_override, test_dashboard_energy, test_resync, test_suggest_car, test_suggest_rooms,
-              test_suggest_presets, test_suggest_energy]:
+              test_suggest_presets, test_suggest_energy, test_suggest_solaredge, test_suggest_marstek,
+              test_energy_guess, test_energy_options]:
         t()
     print(f"{len(bt.FAILED)} failed")
     sys.exit(1 if bt.FAILED else 0)

@@ -64,21 +64,21 @@ async def test_options(hass):
         r = await hass.config_entries.options.async_configure(r["flow_id"], {})     # no car device
         assert r["step_id"] == "car_entities"
         r = await hass.config_entries.options.async_configure(r["flow_id"], {
-            "car_battery": "sensor.car_battery", "car_wish": "input_boolean.laadwens",
-            "charger_1": "sensor.laadpaal_abtstraat_vrij", "charger_1_name": "Abtstraat", "charger_1_spots": 2,
-            "charger_2_spots": 2})
+            "car_battery": "sensor.car_battery", "car_wish": "input_boolean.laadwens", "openings": {}, "tyres": {},
+            "chargers": {"charger_1": "sensor.laadpaal_abtstraat_vrij", "charger_1_name": "Abtstraat",
+                         "charger_1_spots": 2, "charger_2_spots": 2}})
         assert r["type"] is FlowResultType.MENU
         r = await hass.config_entries.options.async_configure(r["flow_id"], {"next_step_id": "energy"})
         assert r["step_id"] == "energy"
-        r = await hass.config_entries.options.async_configure(r["flow_id"], {"energy_grid": "sensor.grid",
-                                                                             "grid_invert": True})
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {
+            "power": {"energy_grid": ["sensor.grid"], "energy_flip": ["sensor.grid"]}, "today": {}})
         r = await hass.config_entries.options.async_configure(r["flow_id"], {"next_step_id": "save"})
         assert r["type"] is FlowResultType.CREATE_ENTRY
     o = entry.options
     assert o["targets"] == ["light.a"]
     assert o["chargers"] == [{"entity": "sensor.laadpaal_abtstraat_vrij", "name": "Abtstraat", "spots": 2}]
     assert o["car_battery"] == "sensor.car_battery" and o["car_limit"] == ""
-    assert o["energy_grid"] == "sensor.grid" and o["grid_invert"] is True
+    assert o["energy_grid"] == ["sensor.grid"] and o["energy_flip"] == ["sensor.grid"] and "grid_invert" not in o
     assert "charger_1" not in o
 
 
@@ -104,8 +104,17 @@ async def test_options_clear_devices(hass):
 
 
 # ------------------------------------------------------------------------- the helpers ----
+def _fields(schema):
+    """A form's fields, its sections' too."""
+    for k, v in schema.schema.items():
+        inner = getattr(v, "schema", None)
+        if isinstance(getattr(inner, "schema", None), dict):
+            yield from _fields(inner)
+        yield k, v
+
+
 def _suggested(r, key):
-    for k in r["data_schema"].schema:
+    for k, _ in _fields(r["data_schema"]):
         if str(k) == key:
             return (k.description or {}).get("suggested_value")
     raise KeyError(key)
@@ -269,13 +278,92 @@ async def test_energy_from_dashboard(hass):
          patch("custom_components.round_knob.config_flow.async_prefs", return_value=prefs):
         entry, r = await _options(hass, {"targets": []})
         r = await _go(hass, r, "energy")
-        assert _suggested(r, "energy_grid") == "sensor.net" and _suggested(r, "energy_solar") == "sensor.pv_w"
-        defaults = {str(k): k.default() for k in r["data_schema"].schema if callable(getattr(k, "default", None))}
-        assert defaults["grid_invert"] is True and defaults["energy_dashboard"] is True
+        assert _suggested(r, "energy_grid") == ["sensor.net"] and _suggested(r, "energy_solar") == ["sensor.pv_w"]
+        assert _suggested(r, "energy_flip") == ["sensor.net"] and _suggested(r, "meter_in") == ["sensor.in"]
         r = await hass.config_entries.options.async_configure(r["flow_id"], {
-            "energy_grid": "sensor.net", "energy_solar": "sensor.pv_w", "grid_invert": True, "energy_dashboard": True})
+            "power": {"energy_grid": ["sensor.net"], "energy_solar": ["sensor.pv_w"], "energy_flip": ["sensor.net"]},
+            "today": {"meter_in": ["sensor.in"]}})
         r = await _go(hass, r, "save")
-    assert entry.options["energy_dashboard"] is True and entry.options["energy_grid"] == "sensor.net"
+    o = entry.options
+    assert o["energy_grid"] == ["sensor.net"] and o["meter_in"] == ["sensor.in"] and o["meter_solar"] == []
+
+
+async def test_energy_from_before(hass):
+    """Set up before: an invert switch, today's totals as a sensor or from the dashboard."""
+    prefs = {"energy_sources": [{"type": "gas", "stat_energy_from": "sensor.gas"}]}
+    with patch("custom_components.round_knob.async_setup_entry", return_value=True), \
+         patch("custom_components.round_knob.config_flow.async_prefs", return_value=prefs):
+        entry, r = await _options(hass, {"targets": [], "energy_grid": "sensor.net", "grid_invert": True,
+                                         "energy_day_in": "sensor.in_today", "energy_gas_avg": "sensor.gas_month",
+                                         "energy_dashboard": True})
+        r = await _go(hass, r, "energy")
+        assert _suggested(r, "energy_grid") == ["sensor.net"] and _suggested(r, "energy_flip") == ["sensor.net"]
+        assert _suggested(r, "meter_in") == ["sensor.in_today"] and _suggested(r, "meter_gas") == ["sensor.gas"]
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {
+            "power": {"energy_grid": ["sensor.net"], "energy_flip": ["sensor.net"]},
+            "today": {"meter_in": ["sensor.in_today"], "meter_gas": ["sensor.gas"]}})
+        r = await _go(hass, r, "save")
+    o = entry.options
+    assert o["meter_gas"] == ["sensor.gas"] and o["energy_flip"] == ["sensor.net"]
+    for old in ("grid_invert", "energy_day_in", "energy_gas_avg", "energy_dashboard"):
+        assert old not in o, old
+
+
+def _solaredge(hass):
+    """An inverter with its meter and battery, as SolarEdge Modbus Multi registers them."""
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    se = MockConfigEntry(domain="solaredge_modbus_multi")
+    se.add_to_hass(hass)
+    devs, ents = dr.async_get(hass), er.async_get(hass)
+    out = {}
+    for dev, hw, rows in [("Solaredge I1", None, [("ac_power", "AC Power"), ("dc_power", "DC Power"),
+                                                   ("ac_energy_kwh", "AC Energy")]),
+                          ("Solaredge I1 M1", "Export+Import", [("M1_ac_power", "AC Power"),
+                                                                ("M1_imported_kwh", "AC Energy Imported"),
+                                                                ("M1_exported_kwh", "AC Energy Exported")]),
+                          ("Solaredge I1 B1", None, [("B1_dc_power", "DC Power")])]:
+        d = devs.async_get_or_create(config_entry_id=se.entry_id, identifiers={("solaredge_modbus_multi", dev)},
+                                     name=dev, hw_version=hw)
+        for uid, name in rows:
+            e = ents.async_get_or_create("sensor", "solaredge_modbus_multi", f"SE5K_7E1_{uid}", config_entry=se,
+                                         device_id=d.id, has_entity_name=True, original_name=name,
+                                         suggested_object_id=f"{dev} {name}".lower().replace(" ", "_"))
+            out[uid] = e.entity_id
+    return out
+
+
+async def test_energy_from_solaredge(hass):
+    se = _solaredge(hass)
+    assert se["M1_ac_power"] == "sensor.solaredge_i1_m1_ac_power"
+    prefs = {"energy_sources": [{"type": "grid", "flow_from": [{"stat_energy_from": "sensor.p1_in"}], "flow_to": [],
+                                 "stat_rate": "sensor.p1"}, {"type": "gas", "stat_energy_from": "sensor.gas"}]}
+    with patch("custom_components.round_knob.async_setup_entry", return_value=True), \
+         patch("custom_components.round_knob.config_flow.async_prefs", return_value=prefs):
+        entry, r = await _options(hass, {"targets": [], "energy_grid": "sensor.p1"})
+        r = await _go(hass, r, "energy")
+        assert _suggested(r, "energy_grid") == ["sensor.p1"], "set already: kept until filled in"
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"fill": "found", "power": {}, "today": {}})
+        assert r["step_id"] == "energy"
+        assert _suggested(r, "energy_grid") == [se["M1_ac_power"]]
+        assert _suggested(r, "energy_solar") == [se["dc_power"], se["B1_dc_power"]]
+        assert _suggested(r, "energy_battery") == [se["B1_dc_power"]]
+        assert set(_suggested(r, "energy_flip")) == {se["M1_ac_power"], se["B1_dc_power"]}
+        assert _suggested(r, "meter_in") == [se["M1_imported_kwh"]] and _suggested(r, "meter_gas") == ["sensor.gas"]
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {
+            "power": {k: _suggested(r, k) for k in ("energy_grid", "energy_solar", "energy_battery", "energy_flip")},
+            "today": {k: _suggested(r, k) for k in ("meter_in", "meter_out", "meter_solar", "meter_gas")}})
+        r = await _go(hass, r, "save")
+    o = entry.options
+    assert o["energy_grid"] == [se["M1_ac_power"]] and o["meter_solar"] == [se["ac_energy_kwh"]]
+
+
+async def test_first_guess_solaredge(hass):
+    from custom_components.round_knob.config_flow import _first_guesses
+    se = _solaredge(hass)
+    with patch("custom_components.round_knob.config_flow.async_prefs", return_value=None):
+        g = await _first_guesses(hass)
+    assert g["energy_grid"] == [se["M1_ac_power"]] and g["energy_battery"] == [se["B1_dc_power"]]
 
 
 async def test_scene_order(hass):

@@ -309,7 +309,7 @@ async def test_dashboard_today(hass, ble):
         c.lines()
         c.say("energy")
         await settle(hass)
-        assert c.lines() == ["E grid 500", "E home 500", "E day_in 3.5"], "the house's power and today's totals"
+        assert c.lines() == ["E grid 500", "E day_in 3.5"], "set up before the meters: today's totals all the same"
 
 
 async def test_advertisement_ends_the_wait(hass, ble):

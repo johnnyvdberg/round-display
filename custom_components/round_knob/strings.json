@@ -12,7 +12,7 @@
         "description": "Set up {name} ({address})? If it is set up with the blueprint and knob_proxy.yaml, remove those afterwards: the proxy's connection keeps the knob from being found."
       },
       "devices": {
-        "description": "The rooms and devices the knob controls. Pick whole areas: their lights, curtains, climate, fans, speakers and scenes (Hue scenes too, by their Hue room) come along, each area a room on the knob. Or pick devices one by one, in the order the knob shows them. Energy is taken from the energy dashboard, and a car that is plainly there is filled in; change any of it under Configure.",
+        "description": "The rooms and devices the knob controls. Pick whole areas: their lights, curtains, climate, fans, speakers and scenes (Hue scenes too, by their Hue room) come along, each area a room on the knob. Or pick devices one by one, in the order the knob shows them. Energy is filled in from SolarEdge Modbus Multi, Marstek batteries or the energy dashboard, and a car that is plainly there is filled in; change any of it under Configure.",
         "data": {
           "areas": "Rooms (areas)",
           "targets": "More devices"
@@ -49,25 +49,41 @@
         "description": "Every device on the knob, in order. Rooms and curtain groups fill this for you."
       },
       "energy": {
-        "description": "Filled in from the energy dashboard where it has power sensors. With grid power (or a gas meter, or the dashboard's meters) the knob gets an Energy page. Dashboard meters found: {meters}. Sent only when the knob asks for it.",
+        "description": "Filled in from what is there: {found}. With grid power, a grid meter or a gas meter the knob gets an Energy page, sent only when the knob asks for it.",
         "data": {
-          "energy_grid": "Grid power",
-          "energy_solar": "Solar power",
-          "energy_battery": "Home battery power",
-          "energy_home": "House power",
-          "energy_day_in": "From the grid today",
-          "energy_day_out": "To the grid today",
-          "energy_day_solar": "Solar today",
-          "energy_day_home": "House today",
-          "energy_gas_day": "Gas today",
-          "energy_gas_avg": "Gas this month",
-          "energy_gas_rate": "Gas flow",
-          "grid_invert": "Grid power is negative when drawing",
-          "battery_invert": "Battery power is negative when charging",
-          "energy_dashboard": "Take what's left empty from the energy dashboard"
+          "fill": "Fill in from"
         },
         "data_description": {
-          "energy_dashboard": "Today's totals (grid in and out, solar, house, gas) from the dashboard's meters, and the house's power from grid, solar and battery."
+          "fill": "Puts that source's sensors in the fields below to check; nothing changes until you submit them."
+        },
+        "sections": {
+          "power": {
+            "name": "Power now",
+            "description": "Watts or kilowatts. Several sensors in a field are added up (two inverters, two batteries). Left empty, the house's power is worked out from grid, solar and battery.",
+            "data": {
+              "energy_grid": "Grid (positive when drawing)",
+              "energy_solar": "Solar",
+              "energy_battery": "Home battery (positive when discharging)",
+              "energy_flip": "Read the other way round",
+              "energy_home": "House"
+            },
+            "data_description": {
+              "energy_flip": "Grid or battery sensors that count the other way: positive when sending to the grid, or when charging (a SolarEdge meter and battery do)."
+            }
+          },
+          "today": {
+            "name": "Today's totals",
+            "description": "Energy meters, lifetime or daily: their change since midnight, from Home Assistant's statistics. The house's total is worked out from them; gas this month from the gas meter.",
+            "data": {
+              "meter_in": "From the grid",
+              "meter_out": "To the grid",
+              "meter_solar": "Solar",
+              "meter_bat_in": "Into the home battery",
+              "meter_bat_out": "Out of the home battery",
+              "meter_gas": "Gas meter",
+              "energy_gas_rate": "Gas flow"
+            }
+          }
         }
       },
       "room": {
@@ -115,26 +131,44 @@
           "car_outside": "Outside temperature (°C or °F)",
           "car_climate": "Climate (on while it heats or cools)",
           "car_locked": "Lock (a lock, or a binary sensor)",
-          "car_doors": "Doors open (all of them)",
-          "car_door_fl": "Door front left (driver's side) open",
-          "car_door_fr": "Door front right open",
-          "car_door_rl": "Door rear left open",
-          "car_door_rr": "Door rear right open",
-          "car_windows": "Windows open",
-          "car_trunk": "Trunk open",
-          "car_frunk": "Frunk open",
-          "car_sentry": "Sentry mode",
-          "car_tyre_fl": "Tyre front left (bar, psi or kPa)",
-          "car_tyre_fr": "Tyre front right",
-          "car_tyre_rl": "Tyre rear left",
-          "car_tyre_rr": "Tyre rear right",
-          "car_state": "Car state (asleep, driving, ...)",
-          "charger_1": "Charger 1: free spots",
-          "charger_1_name": "Charger 1: name",
-          "charger_1_spots": "Charger 1: spots",
-          "charger_2": "Charger 2: free spots",
-          "charger_2_name": "Charger 2: name",
-          "charger_2_spots": "Charger 2: spots"
+          "car_state": "Car state (asleep, driving, ...)"
+        },
+        "sections": {
+          "openings": {
+            "name": "Doors, windows and sentry",
+            "data": {
+              "car_doors": "Doors open (all of them)",
+              "car_door_fl": "Door front left (driver's side) open",
+              "car_door_fr": "Door front right open",
+              "car_door_rl": "Door rear left open",
+              "car_door_rr": "Door rear right open",
+              "car_windows": "Windows open",
+              "car_trunk": "Trunk open",
+              "car_frunk": "Frunk open",
+              "car_sentry": "Sentry mode"
+            }
+          },
+          "tyres": {
+            "name": "Tyres",
+            "data": {
+              "car_tyre_fl": "Tyre front left (bar, psi or kPa)",
+              "car_tyre_fr": "Tyre front right",
+              "car_tyre_rl": "Tyre rear left",
+              "car_tyre_rr": "Tyre rear right"
+            }
+          },
+          "chargers": {
+            "name": "Public chargers",
+            "description": "A sensor with the number of free spots, per charger.",
+            "data": {
+              "charger_1": "Charger 1: free spots",
+              "charger_1_name": "Charger 1: name",
+              "charger_1_spots": "Charger 1: spots",
+              "charger_2": "Charger 2: free spots",
+              "charger_2_name": "Charger 2: name",
+              "charger_2_spots": "Charger 2: spots"
+            }
+          }
         }
       },
       "curtain_positions": {

@@ -2,7 +2,8 @@
 
 The options are a menu: a room at a time (its area's devices and Hue scenes found for it), curtain
 groups (covers from anywhere as one room's curtains, a position per preset), the car (its entities
-guessed from the car's device), energy (taken from the energy dashboard) and the full device list.
+guessed from the car's device), energy (filled in from SolarEdge Modbus Multi, Marstek batteries or
+the energy dashboard) and the full device list.
 Saving applies them to the knob at once, over the same connection.
 """
 from __future__ import annotations
@@ -14,19 +15,26 @@ import voluptuous as vol
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak, async_discovered_service_info
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.helpers import selector as sel
 
 from .const import CONF_ADDRESS, CONF_PRESETS, CONF_TARGETS, DEFAULT_PRESETS, DOMAIN, SERVICE_UUID
 from .dashboard import async_prefs
-from .protocol import CAR_KEYS, DOMAINS, ENERGY_KEYS
+from .protocol import CAR_KEYS, DOMAINS
 from .suggest import (
     ROOM_DOMAINS,
     Ent,
     car_likeness,
     cover_position,
     cover_positions,
+    ENERGY_METERS,
+    ENERGY_POWER,
+    SOURCES,
     energy_from_dashboard,
+    energy_from_marstek,
+    energy_from_solaredge,
+    energy_guess,
     norm,
     place_room,
     room_order,
@@ -41,6 +49,10 @@ AREA = sel.AreaSelector(sel.AreaSelectorConfig())
 AREAS = sel.AreaSelector(sel.AreaSelectorConfig(multiple=True))
 DEVICE = sel.DeviceSelector(sel.DeviceSelectorConfig())
 SENSOR = sel.EntitySelector(sel.EntitySelectorConfig(domain=["sensor"]))
+SENSORS = sel.EntitySelector(sel.EntitySelectorConfig(domain=["sensor"], multiple=True))
+POWER = sel.EntitySelector(sel.EntitySelectorConfig(domain=["sensor"], device_class=["power"], multiple=True))
+METER = sel.EntitySelector(sel.EntitySelectorConfig(domain=["sensor"], device_class=["energy"], multiple=True))
+GAS = sel.EntitySelector(sel.EntitySelectorConfig(domain=["sensor"], device_class=["gas"], multiple=True))
 STATE = sel.EntitySelector(sel.EntitySelectorConfig(domain=["sensor", "binary_sensor", "input_boolean", "switch"]))
 WISH = sel.EntitySelector(sel.EntitySelectorConfig(domain=["input_boolean", "switch"]))
 SPOTS = sel.NumberSelector(sel.NumberSelectorConfig(min=1, max=4, step=1, mode=sel.NumberSelectorMode.BOX))
@@ -60,8 +72,54 @@ CAR_SELECTORS = {"battery": SENSOR,
                  "locked": sel.EntitySelector(sel.EntitySelectorConfig(domain=["lock", "binary_sensor", "sensor"])),
                  "doors": OPEN, "windows": OPEN, "trunk": OPEN, "frunk": OPEN, "sentry": STATE,
                  "tyre_fl": SENSOR, "tyre_fr": SENSOR, "tyre_rl": SENSOR, "tyre_rr": SENSOR}
+CAR_GROUPS = {"openings": ("doors", "door_fl", "door_fr", "door_rl", "door_rr", "windows", "trunk", "frunk",
+                          "sentry"),
+              "tyres": ("tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr")}
+CAR_FOLDED = {f for g in CAR_GROUPS.values() for f in g}
 CAR_LIKE = 6           # at first setup, a device this car-like is taken for the car without asking
 CAR_HINT = 3           # in the options, one this car-like is offered
+
+
+ENERGY_LEGACY = {"energy_day_in": "meter_in", "energy_day_out": "meter_out", "energy_day_solar": "meter_solar",
+                 "energy_gas_day": "meter_gas"}      # sensors of today's totals, from before the meters
+ENERGY_OLD = ("energy_day_home", "energy_gas_avg", "grid_invert", "battery_invert", "energy_dashboard")
+SOURCE_NAMES = {"found": "Everything found", "solaredge": "SolarEdge Modbus Multi", "marstek": "Marstek",
+                "dashboard": "The energy dashboard"}
+
+
+def _ids(v: Any) -> list[str]:
+    """One entity or a list of them, as a list."""
+    if isinstance(v, str):
+        return [v] if v else []
+    return [str(e) for e in v or [] if e]
+
+
+def _flat(user_input: dict[str, Any]) -> dict[str, Any]:
+    """A form's answers with its sections' answers taken out of them."""
+    out: dict[str, Any] = {}
+    for k, v in user_input.items():
+        if isinstance(v, dict):
+            out.update(v)
+        else:
+            out[k] = v
+    return out
+
+
+def energy_settings(opts: dict[str, Any], found: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The energy settings as the form shows them: power sensors as lists, energy_flip, meters. From
+    before: an invert switch per field, today's totals as sensors or from the energy dashboard."""
+    out: dict[str, Any] = {k: _ids(opts.get(k)) for k in ENERGY_POWER + ENERGY_METERS + ("energy_flip",)}
+    for k in ("grid", "battery"):
+        if opts.get(f"{k}_invert"):
+            out["energy_flip"] += [e for e in out[f"energy_{k}"] if e not in out["energy_flip"]]
+    for old, new in ENERGY_LEGACY.items():
+        if opts.get(old) and not out[new]:
+            out[new] = [opts[old]]
+    if opts.get("energy_dashboard"):
+        for k in ENERGY_METERS:
+            out[k] = out[k] or list((found.get("dashboard") or {}).get(k, []))
+    out["energy_gas_rate"] = opts.get("energy_gas_rate") or ""
+    return out
 
 
 def _knob(info: BluetoothServiceInfoBleak) -> bool:
@@ -101,10 +159,13 @@ class Facts:
         r = self.ents.async_get(entity_id)
         s = self.hass.states.get(entity_id)
         a = s.attributes if s else {}
+        dev = self.devs.async_get(r.device_id) if r and r.device_id else None
         return Ent(entity_id, (r and (r.name or r.original_name)) or a.get("friendly_name") or "",
                    (r and (r.device_class or r.original_device_class)) or a.get("device_class") or "",
                    (r and r.translation_key) or "",
-                   (r and r.unit_of_measurement) or a.get("unit_of_measurement") or "")
+                   (r and r.unit_of_measurement) or a.get("unit_of_measurement") or "",
+                   (r and r.platform) or "", (r and r.unique_id) or "", (r and r.device_id) or "",
+                   (dev and dev.hw_version) or "")
 
     def area_id(self, entity_id: str) -> str | None:
         r = self.ents.async_get(entity_id)
@@ -176,6 +237,14 @@ class Facts:
             out["car_wish"] = wish
         return out
 
+    async def energy(self) -> dict[str, dict[str, Any]]:
+        """The energy settings each source would give (SOURCES), the ones that have any."""
+        ents = [self.ent(r.entity_id) for r in self.ents.entities.values()
+                if r.platform in ("solaredge_modbus_multi", "marstek") and not r.disabled_by]
+        found = {"solaredge": energy_from_solaredge(ents), "marstek": energy_from_marstek(ents),
+                 "dashboard": energy_from_dashboard(await async_prefs(self.hass))}
+        return {k: v for k, v in found.items() if v}
+
     def add_room(self, opts: dict[str, Any], room: str, chosen: list[str]) -> None:
         """A room's devices into the targets: in the room's place, the room's name kept for those
         (a Hue scene, a device from elsewhere) that wouldn't be in it by themselves."""
@@ -194,16 +263,10 @@ class Facts:
 
 
 async def _first_guesses(hass: HomeAssistant) -> dict[str, Any]:
-    """What a new knob starts with besides its devices: energy from the dashboard, the car if one
-    is plainly there."""
-    out: dict[str, Any] = {}
-    d = energy_from_dashboard(await async_prefs(hass))
-    for k in ("energy_grid", "energy_solar", "energy_battery", "grid_invert", "battery_invert"):
-        if k in d:
-            out[k] = d[k]
-    if d.get("meters"):
-        out["energy_dashboard"] = True
+    """What a new knob starts with besides its devices: energy from what is there (an inverter, home
+    batteries, the energy dashboard), the car if one is plainly there."""
     facts = Facts(hass)
+    out: dict[str, Any] = energy_guess(await facts.energy())
     dev, score = facts.best_car()
     if dev and score >= CAR_LIKE:
         out["car_device"] = dev
@@ -286,6 +349,8 @@ class KnobOptionsFlow(OptionsFlow):
         self._fresh_car: dict[str, str] = {}
         self._covers: list[str] = []
         self._dropped: list[str] = []
+        self._found: dict[str, dict[str, Any]] | None = None      # energy: what each source would give
+        self._fill: dict[str, Any] | None = None                  # energy: a source's, to show in the form
 
     @property
     def opts(self) -> dict[str, Any]:
@@ -470,24 +535,56 @@ class KnobOptionsFlow(OptionsFlow):
 
     # --- energy ---
     async def async_step_energy(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        keys = [f"energy_{k}" for k in ENERGY_KEYS]
+        """Power now and today's totals; "fill in from" puts a source's sensors in the form to check."""
         if user_input is not None:
-            self._take(user_input, keys)
-            for k in ("grid_invert", "battery_invert", "energy_dashboard"):
-                self.opts[k] = bool(user_input.get(k))
+            fill = user_input.get("fill")
+            if fill:
+                found = self._found or {}
+                self._fill = energy_guess(found) if fill == "found" else energy_guess({fill: found.get(fill, {})})
+                return await self.async_step_energy()
+            got = _flat(user_input)
+            before = energy_settings(self.opts, self._found or {})
+            for k in ENERGY_POWER + ENERGY_METERS + ("energy_flip",):
+                kept = [e for e in before[k] if ":" in e]       # an external statistic: the form can't show it
+                self.opts[k] = list(dict.fromkeys(_ids(got.get(k)) + kept))
+            self.opts["energy_flip"] = [e for e in self.opts["energy_flip"]
+                                        if e in self.opts["energy_grid"] + self.opts["energy_battery"]]
+            self.opts["energy_gas_rate"] = got.get("energy_gas_rate") or ""
+            for k in tuple(ENERGY_LEGACY) + ENERGY_OLD:
+                self.opts.pop(k, None)
+            self._fill = None
             return await self.async_step_init()
-        d = energy_from_dashboard(await async_prefs(self.hass))
-        blank = not any(self.opts.get(k) for k in keys)
-        schema: dict[Any, Any] = {_opt(k, self.opts, d.get(k), blank): SENSOR for k in keys}
-        for k in ("grid_invert", "battery_invert"):
-            field = "energy_" + k.split("_")[0]
-            on = self.opts.get(k) if self.opts.get(field) else d.get(k, self.opts.get(k))
-            schema[vol.Optional(k, default=bool(on))] = BOOL
-        dash = self.opts.get("energy_dashboard", bool(d.get("meters")))
-        schema[vol.Optional("energy_dashboard", default=bool(dash))] = BOOL
-        return self.async_show_form(step_id="energy", data_schema=vol.Schema(schema),
-                                    description_placeholders={"meters": ", ".join(sorted(d.get("meters") or {}))
-                                                              or "-"})
+        if self._found is None:
+            self._found = await self.facts.energy()
+        now = energy_settings(self.opts, self._found)
+        if self._fill is not None:
+            shown = {**{k: [] for k in now}, "energy_gas_rate": now["energy_gas_rate"], **self._fill}
+        elif not any(now[k] for k in ENERGY_POWER + ENERGY_METERS) and not now["energy_gas_rate"]:
+            shown = {**now, **energy_guess(self._found)}         # nothing set yet: what is there
+        else:
+            shown = now
+
+        def opt(k: str) -> vol.Optional:
+            v = [e for e in shown.get(k) or [] if ":" not in e] if k != "energy_gas_rate" else shown.get(k)
+            return vol.Optional(k, description={"suggested_value": v} if v else None)
+
+        sources = [s for s in SOURCES if self._found.get(s)]
+        options = (["found"] if len(sources) > 1 else []) + sources
+        schema: dict[Any, Any] = {}
+        if options:
+            schema[vol.Optional("fill")] = sel.SelectSelector(sel.SelectSelectorConfig(
+                options=[sel.SelectOptionDict(value=o, label=SOURCE_NAMES[o]) for o in options],
+                mode=sel.SelectSelectorMode.DROPDOWN))
+        schema[vol.Required("power")] = section(vol.Schema({
+            opt("energy_grid"): POWER, opt("energy_solar"): POWER, opt("energy_battery"): POWER,
+            opt("energy_flip"): SENSORS, opt("energy_home"): POWER}), {"collapsed": False})
+        schema[vol.Required("today")] = section(vol.Schema({
+            opt("meter_in"): METER, opt("meter_out"): METER, opt("meter_solar"): METER,
+            opt("meter_bat_in"): METER, opt("meter_bat_out"): METER, opt("meter_gas"): GAS,
+            opt("energy_gas_rate"): SENSOR}), {"collapsed": self._fill is None and not any(
+                shown.get(k) for k in ENERGY_METERS)})
+        return self.async_show_form(step_id="energy", data_schema=vol.Schema(schema), description_placeholders={
+            "found": ", ".join(SOURCE_NAMES[s] for s in sources) or "-"})
 
     # --- the car ---
     async def async_step_car(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -508,20 +605,30 @@ class KnobOptionsFlow(OptionsFlow):
         keys = [f"car_{k}" for k in CAR_KEYS] + ["car_state", "charger_1", "charger_1_name",
                                                   "charger_2", "charger_2_name"]
         if user_input is not None:
-            self._take(user_input, keys)
+            got = _flat(user_input)
+            self._take(got, keys)
             for k in (1, 2):
-                self.opts[f"charger_{k}_spots"] = int(user_input.get(f"charger_{k}_spots") or 2)
+                self.opts[f"charger_{k}_spots"] = int(got.get(f"charger_{k}_spots") or 2)
             return await self.async_step_init()
         guess = self._fresh_car or self.facts.car(self.opts.get("car_device"))
         shown = {**self.opts, **self._fresh_car}
         blank = bool(self._fresh_car) or not any(self.opts.get(k) for k in keys[:len(CAR_KEYS) + 1])
-        schema: dict[Any, Any] = {_opt(f"car_{k}", shown, guess.get(f"car_{k}"), blank): s
+        fields: dict[Any, Any] = {_opt(f"car_{k}", shown, guess.get(f"car_{k}"), blank): s
                                   for k, s in CAR_SELECTORS.items()}
-        schema[_opt("car_state", shown, guess.get("car_state"), blank)] = SENSOR
+        fields[_opt("car_state", shown, guess.get("car_state"), blank)] = SENSOR
+        # the main fields first; openings, tyres and the chargers folded away (open where something is set)
+        schema: dict[Any, Any] = {k: v for k, v in fields.items() if str(k)[4:] not in CAR_FOLDED}
+        for name, group in CAR_GROUPS.items():
+            inner = {k: v for k, v in fields.items() if str(k)[4:] in group}
+            schema[vol.Required(name)] = section(vol.Schema(inner), {"collapsed": not any(
+                (k.description or {}).get("suggested_value") for k in inner)})
+        chargers: dict[Any, Any] = {}
         for k in (1, 2):
-            schema[_opt(f"charger_{k}", self.opts)] = SENSOR
-            schema[_opt(f"charger_{k}_name", self.opts)] = TEXT
-            schema[vol.Optional(f"charger_{k}_spots", default=self.opts.get(f"charger_{k}_spots", 2))] = SPOTS
+            chargers[_opt(f"charger_{k}", self.opts)] = SENSOR
+            chargers[_opt(f"charger_{k}_name", self.opts)] = TEXT
+            chargers[vol.Optional(f"charger_{k}_spots", default=self.opts.get(f"charger_{k}_spots", 2))] = SPOTS
+        schema[vol.Required("chargers")] = section(vol.Schema(chargers),
+                                                   {"collapsed": not self.opts.get("charger_1")})
         return self.async_show_form(step_id="car_entities", data_schema=vol.Schema(schema))
 
     async def async_step_save(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
