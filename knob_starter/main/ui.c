@@ -48,6 +48,7 @@ LV_FONT_DECLARE(icons_56)
 #define ICON_THERMO_S   "\xEE\x87\xBF"   /* U+E1FF device_thermostat (icons_16) */
 #define ICON_EYE        "\xEE\xA3\xB4"   /* U+E8F4 visibility (icons_16) */
 #define ICON_WARNING    "\xEE\x80\x82"   /* U+E002 warning (icons_16) */
+#define ICON_EV_STATION "\xEE\x95\xAD"   /* U+E56D ev_station (icons_16) */
 
 /* Palette (palette.h): the housing is bright red, so the screen stays black with warm whites
  * and greys and a single accent, chosen in Settings > Display. Read when a screen is built. */
@@ -1684,7 +1685,8 @@ static void tenths_text(int v, char *buf, size_t n)
     lv_snprintf(buf, n, "%s%d.%d", v < 0 ? "-" : "", LV_ABS(v) / 10, LV_ABS(v) % 10);
 }
 
-/* the car page's row: what needs a look first (coral), then the lock, the inside, sentry */
+/* the car page's row: what needs a look first (coral), then the chargers' free spots, the lock,
+ * the inside, sentry */
 typedef struct { const char *icon; char text[20]; bool icon_acc, coral; } car_chip_t;
 
 static int32_t text_width(const char *txt, const lv_font_t *font)
@@ -1713,6 +1715,15 @@ static void car_chips(const ui_car_t *k)
     if (k->open & UI_OPEN_FRUNK) c[n++] = (car_chip_t){ ICON_WARNING, "Frunk open", false, true };
     if (k->tyre_low[0] || k->tyre_low[1] || k->tyre_low[2] || k->tyre_low[3])
         c[n++] = (car_chip_t){ ICON_WARNING, "Tyre low", false, true };
+    /* the public chargers' free spots together, while the car isn't plugged in anywhere */
+    int free = -1;
+    for (int i = 0; i < k->chargers; i++)
+        if (k->charger[i].free >= 0) free = LV_MAX(free, 0) + k->charger[i].free;
+    if (n < CAR_CHIPS && !k->plugged && free >= 0) {
+        c[n] = (car_chip_t){ ICON_EV_STATION, "", free > 0, false };
+        lv_snprintf(c[n].text, sizeof c[n].text, "%d free", free);
+        n++;
+    }
     if (n < CAR_CHIPS && k->has_locked && k->locked) c[n++] = (car_chip_t){ ICON_LOCK, "Locked", true, false };
     if (n < CAR_CHIPS && k->has_inside) {
         c[n] = (car_chip_t){ ICON_THERMO_S, "", k->climate, false };

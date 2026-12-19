@@ -950,6 +950,7 @@ static void car_get(ui_car_t *c)
     car_line(true, c->state, sizeof c->state);
     if (c->state[0] >= 'a' && c->state[0] <= 'z') c->state[0] = (char)(c->state[0] - 32);
     c->charging = targets_car(CAR_CHARGING, &v) && v > 0;
+    c->plugged = c->charging || (targets_car(CAR_PLUGGED, &v) && v > 0);
     if (targets_car(CAR_POWER, &v) && v > 0) {
         if (v % 10) snprintf(c->power, sizeof c->power, "%d.%d kW", v / 10, v % 10);
         else snprintf(c->power, sizeof c->power, "%d kW", v / 10);

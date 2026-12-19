@@ -156,7 +156,8 @@ void ui_format_power(int w, char *num, size_t n, const char **unit);
  * The car and the public chargers near home, pages the knob turns between:
  *   UI_CAR_CAR       what it does in caps ("PARKED"), the range big, the charge and its limit
  *                    under it, then a row: what needs a look first (coral: unlocked, open, a low
- *                    tyre), the lock, the inside temperature, sentry; the car's picture at the
+ *                    tyre), the chargers' free spots (not while plugged in), the lock, the
+ *                    inside temperature, sentry; the car's picture at the
  *                    bottom. Ring: bright to the charge, dim to the limit. Charging: "CHARGING"
  *                    with a bolt, "64 % -> 80 %", the power instead of the row, and on the ring
  *                    the stretch from the charge to the limit pulses, the limit a white stripe
@@ -189,7 +190,7 @@ typedef struct {
     bool wish;
     char line[32];                    /* "Charging · 11 kW", "Parked" */
     char state[16];                   /* "Parked", "Charging", "Driving", "Asleep", "" unknown */
-    bool charging;
+    bool charging, plugged;
     char power[24];                   /* "11 kW", "" unknown */
     int chargers;                     /* 0..UI_CHARGERS */
     struct { int free, total; } charger[UI_CHARGERS];   /* free -1: unknown */

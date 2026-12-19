@@ -105,8 +105,9 @@ its pages, each shown only once its entities are set:
 - **Car:** what it does on top (*Parked*, *Plugged in*, *Driving*, *Asleep*), the range big,
   the charge and its limit under it (*78 % · limit 80 %*; the ring: bright up to the charge, dim
   up to the limit), then a row of three: what needs a look first, in coral (*Unlocked*, *Door
-  open*, *Windows open*, *Trunk open*, *Tyre low*), then the lock, the inside temperature (teal
-  while the climate runs) and *Sentry*. Your car's picture at the bottom. Charging: *Charging*
+  open*, *Windows open*, *Trunk open*, *Tyre low*), then the chargers' free spots together
+  (*3 free*, the icon teal when one is free; not while the car is plugged in), the lock, the
+  inside temperature (teal while the climate runs) and *Sentry*. Your car's picture at the bottom. Charging: *Charging*
   with a bolt, *64 % → 80 %*, the power instead of the row, and on the ring the stretch from the
   charge to the limit pulses, the limit a white stripe. TeslaMate's MQTT discovery entities fit
   (battery level, charge limit, range, charger power, charging state, plugged in, state); any

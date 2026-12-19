@@ -36,9 +36,9 @@ gen jost_light_84 84 --font "$J/jost-latin-300-normal.woff" -r 0x30-0x39,0x2E,0x
 gen jost_light_64 64 --font "$J/jost-latin-300-normal.woff" -r 0x30-0x39,0x2D,0x20
 
 # icons: bluetooth, battery_full, battery_charging_full, bolt, usb, wifi; the car's row: lock,
-#        lock_open, device_thermostat, visibility (sentry), warning
+#        lock_open, device_thermostat, visibility (sentry), warning, ev_station (chargers)
 gen icons_16 16 --font "$M/material-symbols-rounded-latin-400-normal.woff" -r 0xe1a7,0xe1a4,0xe1a3,0xea0b,0xe1e0,0xe63e \
-  -r 0xe897,0xe898,0xe1ff,0xe8f4,0xe002
+  -r 0xe897,0xe898,0xe1ff,0xe8f4,0xe002,0xe56d
 # menu: lightbulb, blinds, roller_shades, mode_fan, speaker, thermostat, settings, tune, home,
 #       volume_up, power_settings_new, toggle_on; energy: bolt, solar_power, electric_meter,
 #       battery_full; radar: radar, flight, flight_land, route, navigation, label, logout,
