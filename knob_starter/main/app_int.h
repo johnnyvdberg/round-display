@@ -15,6 +15,7 @@
 #define ACCEL_WINDOW          4  /* the speed: the average of the last this many gaps */
 #define LIST_QUIET_MS      400   /* a new list is complete once no line came for this long */
 #define LIST_HOLD_MAX_MS  4000   /* ... or after this long, whatever is still coming */
+#define SYNC_HURRY_MS     3000   /* the link's fast pace waits this long for a sync's first line */
 #define ADOPT_AFTER_MS    2000   /* a state from HA replaces the knob's value once it rests */
 #define DEMO_MS_PER_STEP    60   /* demo devices: "actual" follows at ~17 steps/s */
 #define REPEAT_AFTER_MS    700   /* the last "set" of a quick run of them goes out once more */

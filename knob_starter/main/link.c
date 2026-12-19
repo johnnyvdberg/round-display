@@ -5,6 +5,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs.h"
 #include "esp_mac.h"
@@ -29,12 +31,15 @@ static const ble_uuid128_t s_cmd_uuid   = KNOB_UUID(0x81);
 static const ble_uuid128_t s_state_uuid = KNOB_UUID(0x82);
 
 typedef struct { char text[LINK_LINE_MAX]; } line_t;
+#define LINK_RX_LINES 256                 /* 40 KB of PSRAM */
 
 static QueueHandle_t s_rx;
 static uint16_t s_cmd_handle;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool s_subscribed, s_synced;
 static bool s_awake = true;
+static volatile bool s_hurry;             /* a sync is coming in: the fastest interval */
+static volatile bool s_params_again;      /* an update was refused as one was under way */
 static uint8_t s_own_addr_type;
 static char s_name[32] = "Knob";
 static ble_addr_t s_trust[LINK_TRUST_MAX];  /* the proxies accepted, by address */
@@ -285,7 +290,13 @@ static void request_params(void)
     if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
     /* units: interval 1.25 ms, timeout 10 ms. Asleep, slave latency lets the radio skip
      * events while it has nothing to send; the timeout must exceed (1 + latency) x interval
-     * x 2 (BLE spec), so 22 s covers latency 9 at 1 s. */
+     * x 2 (BLE spec), so 22 s covers latency 9 at 1 s. A sync coming in: the shortest
+     * interval, no latency (with latency the knob would hear a write only every 10 s
+     * asleep), for the second or two it takes. */
+    static const struct ble_gap_upd_params hurry = {
+        .itvl_min = 6, .itvl_max = 12,              /* 7.5 ms / 15 ms */
+        .latency = 0, .supervision_timeout = 400,   /* 4 s */
+    };
     struct ble_gap_upd_params p = {
         .itvl_min = s_awake ? 24 : 400,             /* 30 ms  / 500 ms */
         .itvl_max = s_awake ? 40 : 800,             /* 50 ms  / 1 s    */
@@ -294,8 +305,10 @@ static void request_params(void)
          * NimBLE enforces (a timeout at the minimum is refused, and nothing slows down) */
         .supervision_timeout = s_awake ? 400 : 400 + 200 * BOARD_BLE_SLEEP_LATENCY,   /* 4 s / 22 s */
     };
-    int rc = ble_gap_update_params(s_conn, &p);
-    if (rc) ESP_LOGD(TAG, "update params: %d", rc);
+    s_params_again = false;
+    int rc = ble_gap_update_params(s_conn, s_hurry ? &hurry : &p);
+    if (rc == BLE_HS_EALREADY) s_params_again = true;   /* asked again once that one is done */
+    else if (rc) ESP_LOGD(TAG, "update params: %d", rc);
 }
 
 static int gap_event(struct ble_gap_event *ev, void *arg)
@@ -317,6 +330,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         s_conn = ev->connect.conn_handle;
         taskEXIT_CRITICAL(&s_trust_lock);
         ESP_LOGI(TAG, "proxy connected");
+        s_hurry = true;                            /* the knob asks for a sync right away */
         request_params();
         /* Less time on air per write: a 240-byte write in one link-layer packet instead of
          * ten 27-byte ones (data length extension), sent at 2 Mbit/s where the proxy can.
@@ -341,6 +355,9 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             s_subscribed = ev->subscribe.cur_notify;
             knob_post(KNOB_SRC_POKE);              /* the app task sends "sync" */
         }
+        break;
+    case BLE_GAP_EVENT_CONN_UPDATE:
+        if (ev->conn_update.conn_handle == s_conn && s_params_again) request_params();
         break;
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "MTU %d", ev->mtu.value);
@@ -401,10 +418,16 @@ static void host_task(void *arg)
 /* ------------------------------------------------------------------- API ---- */
 esp_err_t link_start(const char *name)
 {
-    s_rx = xQueueCreate(64, sizeof(line_t));   /* a sync: ~90 lines, read as they come */
+    /* A sync: ~90 lines for twenty devices, read as they come. At the fast interval a whole
+     * sync can land in a connection event or two, while the app task waits for a frame to be
+     * drawn: room for it in PSRAM, so lines aren't dropped (which would mean another sync). */
+    s_rx = xQueueCreateWithCaps(LINK_RX_LINES, sizeof(line_t), MALLOC_CAP_SPIRAM);
+    bool caps = s_rx != NULL;
+    if (!s_rx) s_rx = xQueueCreate(64, sizeof(line_t));
     s_save_lock = xSemaphoreCreateMutex();
     if (!s_rx || !s_save_lock) {
-        if (s_rx) vQueueDelete(s_rx);
+        if (s_rx && caps) vQueueDeleteWithCaps(s_rx);
+        else if (s_rx) vQueueDelete(s_rx);
         if (s_save_lock) vSemaphoreDelete(s_save_lock);
         s_rx = NULL;
         s_save_lock = NULL;
@@ -448,6 +471,13 @@ void link_set_awake(bool awake)
     s_awake = awake;
     request_params();
     if (s_conn == BLE_HS_CONN_HANDLE_NONE) advertise();
+}
+
+void link_hurry(bool on)
+{
+    if (on == s_hurry) return;
+    s_hurry = on;
+    request_params();
 }
 
 void link_set_name(const char *name)

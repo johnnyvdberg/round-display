@@ -11,8 +11,8 @@
     `R <slot> <domain> <area>`, `S <slot> <value>`, `X <slot> <state word>`, for climate
     `C <slot> <room temperature>`, and for the curtain presets `N <k> <name>` and
     `P <slot> <position per preset>`, the house's energy as `E <key> <value>`, and the car and
-    chargers as `K <key> <value>`, `T <state word>` and `J <k> <free> <spots> <name>`, through the
-    proxy's `<proxy>_<knob_id>_send` action. The blueprint and the knob's firmware go together:
+    chargers as `K <key> <value>`, `T <state word>` and `J <k> <free> <spots> <name>`, and last `Z`
+    (the sync is complete), through the proxy's `<proxy>_<knob_id>_send` action. The blueprint and the knob's firmware go together:
     after flashing a new firmware, re-import the blueprint (*Settings → Automations & scenes →
     Blueprints*, the knob's blueprint, *Re-import*).
   - **For the integration** (the blueprint ignores these): the knob also sends
@@ -43,6 +43,12 @@
   the house, remove one, or *Forget all proxies*. Removing the connected proxy disconnects it.
   Once the list has been set, no proxy is added by itself again, not even when you remove the
   last one; *Forget all proxies* goes back to accepting the next proxy that connects.
+- **A fast first sync:** on connecting the knob sends `sync` at once (before `hello`, and
+  without the pause it keeps between commands), and asks for a 7.5–15 ms connection interval
+  with no slave latency until the list is complete, also with the screen off; then the usual
+  pace below. The `Z` at the end of a sync shows it at once; without it (an older blueprint or
+  integration) the knob takes the list as complete after 400 ms without a line. Lines wait in a
+  256-line queue in PSRAM, so a sync that lands in one or two connection events isn't dropped.
 - **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.
   Asleep, it asks for 0.5–1 s with a slave latency of 9 (it may skip 9 events when it has nothing
   to send) and a 22 s supervision timeout, so the radio costs little battery. It also asks for

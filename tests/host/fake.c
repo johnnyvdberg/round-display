@@ -97,6 +97,8 @@ bool link_recv(char *line, size_t n)
     return true;
 }
 bool link_lost(void) { bool l = fake_lost; fake_lost = false; return l; }
+bool fake_hurry;
+void link_hurry(bool on) { fake_hurry = on; }
 
 /* ------------------------------------------------------------------- ui ---- */
 ui_view_t ui_view(void) { LOCKED(); return fake_view; }

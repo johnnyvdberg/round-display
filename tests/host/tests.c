@@ -105,9 +105,9 @@ static void connect(const char *list)
     tick(10);                                /* the link was down: the app sees it */
     fake_connected = true;
     tick(10);
-    CHECK_STR(fake_sent(), "hello v1.2.3 2");    /* for the integration; blueprints skip it */
-    tick(200);
-    CHECK_STR(fake_sent(), "sync");
+    CHECK_STR(fake_sent(), "sync");          /* at once, first */
+    CHECK_STR(fake_sent(), "hello v1.2.3 2");    /* the same tick; for the integration, blueprints skip it */
+    CHECK(fake_hurry);                       /* the fast interval while the sync comes in */
     fake_ha(list);
     tick(10);
     tick(500);                               /* past the pause after "sync" */
@@ -370,6 +370,63 @@ static void test_playground(void)
     tick(COVER_SETTLE_MS + 10);
     CHECK(fake_play_shows == shows);
     CHECK(no_set_sent());
+}
+
+/* A sync as fast as the link goes: "sync" at once, even right after a paced "set"; a "Z" at
+ * its end shows it without waiting for the quiet; the fast interval only as long as needed. */
+static void test_sync_fast(void)
+{
+    fake_reset();
+    app_init();
+    tick(10);
+    fake_connected = true;
+    tick(10);
+    CHECK_STR(fake_sent(), "sync");
+    CHECK_STR(fake_sent(), "hello v1.2.3 2");
+    CHECK(fake_hurry);
+    int demo = fake_cover.dots;
+    fake_cover_dots_changes = 0;
+    fake_ha(LIVING);
+    fake_ha("Z");
+    tick(10);
+    CHECK(fake_cover_dots_changes == 1 && fake_cover.dots != demo);   /* shown now, not after LIST_QUIET_MS */
+    CHECK(!fake_hurry);                      /* complete: the usual pace again */
+    CHECK(targets_count() == 9);
+
+    /* no "Z" (the blueprint, or an older integration): complete after the quiet, as before */
+    fake_clear_sent();
+    fake_lost = true;
+    tick(10);
+    CHECK_STR(fake_sent(), "sync");
+    CHECK(fake_hurry);
+    fake_ha(LIVING);
+    tick(10);
+    CHECK(fake_hurry);                       /* still coming, as far as the knob knows */
+    tick(LIST_QUIET_MS);
+    CHECK(!fake_hurry);
+
+    /* a "set" just went out: the next "sync" doesn't wait for its pause */
+    fake_ha("S 0 20\nX 0 on");
+    tick(10);
+    fake_clear_sent();
+    app_send("set 0 30", 3);                 /* three lights: 300 ms before the next message */
+    CHECK_STR(fake_sent(), "set 0 30");
+    fake_lost = true;
+    tick(10);
+    CHECK_STR(fake_sent(), "sync");
+
+    /* nobody answers: the fast interval ends after SYNC_HURRY_MS */
+    CHECK(fake_hurry);
+    tick(SYNC_HURRY_MS - 100);
+    CHECK(fake_hurry);
+    tick(200);
+    CHECK(!fake_hurry);
+
+    /* a "Z" with no list loading changes nothing */
+    fake_cover_dots_changes = 0;
+    fake_ha("Z");
+    tick(10);
+    CHECK(fake_cover_dots_changes == 0);
 }
 
 /* a list comes a few lines at a time: home's covers (its dots) change once, when it's complete */
@@ -1434,6 +1491,7 @@ int main(void)
         { "acceleration", test_accel },
         { "knob feel", test_feel },
         { "playground", test_playground },
+        { "sync fast", test_sync_fast },
         { "list settles", test_list_settles },
         { "list kept", test_list_kept },
         { "demo mode", test_demo_mode },

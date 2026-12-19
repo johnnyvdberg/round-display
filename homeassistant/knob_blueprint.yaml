@@ -805,6 +805,8 @@ action:
                                              ~ ' ' ~ (c.spots | int(2)) ~ ' ' ~ name] -%}
                 {%- endfor -%}
               {%- endif -%}
+              {#- the sync is complete: the knob shows it at once (older knobs skip the line) -#}
+              {%- if full -%}{%- set ns.out = ns.out + ['Z'] -%}{%- endif -%}
               {{ ns.out }}
             writes: >-
               {#- greedy packing; bytes counted high for anything outside printable ASCII -#}

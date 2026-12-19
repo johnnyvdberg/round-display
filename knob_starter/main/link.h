@@ -25,8 +25,10 @@
  * leaves the knob accepting none), link_forget() clears them all and accepts the next one.
  * Awake, the knob asks for a 30-50 ms connection interval (a turn reaches HA at once);
  * asleep, 0.5-1 s with slave latency 9 (it listens about every 5-10 s), which keeps the
- * radio's share of the battery small. On connecting it asks for the data length extension
- * and the 2M PHY: a full write in one short packet.
+ * radio's share of the battery small. While a sync comes in (from connecting, or from asking
+ * for one, until the list is complete: link_hurry), 7.5-15 ms whatever the screen, so it
+ * lands at once. On connecting it asks for the data length extension and the 2M PHY: a full
+ * write in one short packet.
  */
 #pragma once
 #include <stdbool.h>
@@ -42,6 +44,7 @@ bool      link_connected(void);                /* a central is connected and sub
 bool      link_send(const char *text);         /* one notification; false if not connected */
 bool      link_recv(char *line, size_t n);     /* next line from HA, non-blocking */
 void      link_set_awake(bool awake);          /* connection and advertising intervals */
+void      link_hurry(bool on);                 /* a sync is coming: the fastest interval meanwhile */
 void      link_set_name(const char *name);     /* BLE device name (advertised) */
 bool      link_lost(void);                     /* lines were dropped since the last call */
 void      link_forget(void);                   /* trust no proxy: the next one is accepted */

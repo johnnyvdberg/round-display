@@ -472,6 +472,7 @@ static void ha_handle(const char *cmd)
         }
         ha_energy();
         ha_car();
+        ha_send("Z");                              /* the sync is complete */
     } else if (lv_strncmp(cmd, "set ", 4) == 0) {
         /* "set <slot> <value>" or "set <slot>,<slot>,... <value>" */
         int slots[HA_N], n = 0;
@@ -575,6 +576,7 @@ bool link_lost(void)
     s_lost = false;
     return lost;
 }
+void link_hurry(bool on) { (void)on; }      /* no radio here */
 
 /* ---------------------------------------------------------------- exports ---- */
 static uint32_t s_last_ms;

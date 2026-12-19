@@ -249,6 +249,7 @@ class Renderer:
             out += now_lines(i, e.split(".")[0], st, a)
         out += self.energy()
         out += self.car()
+        out.append("Z")       # the sync is complete: the knob shows it now (older knobs skip it)
         return out
 
     def energy(self) -> list[str]:

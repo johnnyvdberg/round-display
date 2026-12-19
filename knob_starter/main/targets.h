@@ -30,6 +30,8 @@
  *   T <word>                                    the car's state: asleep, online, driving, ...
  *   J <k> <free> <total> [<name>]               public charger k (0..CHARGERS_MAX-1): free spots
  *                                               of total ("-" = unknown), its name
+ *   Z                                           the sync is complete: show it now (without it,
+ *                                               the knob waits for LIST_QUIET_MS of silence)
  *
  *   D 0 0 100 1 % Living room Lamp
  *   R 0 light Living room
@@ -84,7 +86,8 @@ typedef struct {
     int8_t preset[PRESETS_MAX];  /* cover: position (0-100) per preset, -1 = stays */
 } target_t;
 
-typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY, TGT_VERSION, TGT_HOME, TGT_CAR } tgt_change_t;   /* R, N, P: TGT_DEF */
+typedef enum { TGT_NONE, TGT_LIST, TGT_DEF, TGT_STATE, TGT_ENERGY, TGT_VERSION, TGT_HOME, TGT_CAR,
+               TGT_END } tgt_change_t;   /* R, N, P: TGT_DEF; Z: TGT_END */
 
 /* The protocol this firmware speaks. A sync starts with "V <version>" from the blueprint; a
  * different number (or none) means the blueprint and the firmware don't go together. */

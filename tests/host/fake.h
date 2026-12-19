@@ -8,6 +8,7 @@
 extern uint32_t fake_now;                 /* plat_ms() */
 extern ui_view_t fake_view;
 extern bool fake_connected, fake_lost;
+extern bool fake_hurry;                  /* what the app last told link_hurry() */
 extern bool fake_lock_ok;                 /* false: plat_lock() times out */
 extern int fake_unlocked;                 /* ui_* calls made without the display lock */
 extern bool fake_finger;                  /* a long press still down: ui_menu_show shows */

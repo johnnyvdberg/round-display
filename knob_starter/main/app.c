@@ -285,6 +285,15 @@ static bool demo_kept(const char *msg)
     return false;
 }
 
+/* one message that doesn't wait for the pace, nor delays what comes after it */
+static bool send_unpaced(const char *msg)
+{
+    uint32_t next = s_next_send_ms;
+    if (!app_send(msg, 0)) return false;
+    s_next_send_ms = next;
+    return true;
+}
+
 bool app_send(const char *msg, int lights)
 {
     if (s_demo && demo_kept(msg)) return true;   /* as if sent: the demo answers itself */
@@ -1390,13 +1399,26 @@ static bool battery_send(void)
     return true;
 }
 
+/* A sync goes out at the link's fastest pace: from asking for it until the list is complete
+ * (or SYNC_HURRY_MS without one), whatever the screen; then the usual awake or asleep pace. */
+static bool s_hurry;
+static uint32_t s_hurry_ms;
+
+static void hurry(bool on, uint32_t now)
+{
+    if (on) s_hurry_ms = now;
+    if (on == s_hurry) return;
+    s_hurry = on;
+    link_hurry(on);
+}
+
 /* the lines Home Assistant sent since the last tick */
 static void receive(uint32_t now)
 {
     char line[LINK_LINE_MAX];
     bool refresh = false, home_dirty = false, group_dirty = false, energy_dirty = false, dial_dirty = false;
     bool car_dirty = false;
-    bool list_new = false;
+    bool list_new = false, list_end = false;
     bool locked = plat_lock();               /* the device list doesn't change mid-frame */
     while (link_recv(line, sizeof line)) {
         int slot;
@@ -1452,6 +1474,9 @@ static void receive(uint32_t now)
         case TGT_CAR:
             car_dirty = true;
             break;
+        case TGT_END:                         /* "Z": the sync is all here, no need to wait */
+            list_end = s_list_loading;
+            break;
         default:
             break;
         }
@@ -1486,8 +1511,10 @@ static void receive(uint32_t now)
         show_actual(targets_get(app_sel));
         plat_unlock();
     }
-    if (s_list_loading && (now - s_list_line_ms >= LIST_QUIET_MS || now - s_list_start_ms >= LIST_HOLD_MAX_MS)) {
+    if (s_list_loading && (list_end || now - s_list_line_ms >= LIST_QUIET_MS
+                           || now - s_list_start_ms >= LIST_HOLD_MAX_MS)) {
         s_list_loading = false;              /* complete: home shows it, in one go */
+        hurry(false, now);                   /* the link can slow down again */
         home_dirty |= s_home_held;
         s_home_held = false;
         list_keep();
@@ -1557,18 +1584,23 @@ void app_tick(void)
 
     const target_t *sel = targets_get(app_sel);
     bool settled = !sel || app_settled(sel->dom, now, app_last_turn_ms);
-    if (!up || !app_may_send(now)) {
-        /* nothing goes out */
-    } else if (s_hello_due) {
+    /* "sync" and "hello" don't wait their turn: the pace is for the devices' commands (a Hue
+     * bridge), and the sooner Home Assistant hears "sync", the sooner the knob shows the house.
+     * "sync" first: the answer starts while "hello" goes out. */
+    if (up && s_sync_ask && send_unpaced("sync")) {
+        repeat_forget();                      /* its slots may mean other devices soon */
+        s_sync_ask = s_energy_ask = s_car_ask = false;
+        s_sync_ms = s_energy_ms = s_car_ms = now;
+        hurry(true, now);
+    }
+    if (up && s_hello_due) {
         char msg[48];
         snprintf(msg, sizeof msg, "hello %s %d", plat_version(), TARGETS_PROTOCOL);
-        if (app_send(msg, 0)) s_hello_due = false;
-    } else if (s_sync_ask) {
-        if (app_send("sync", 0)) {
-            repeat_forget();                  /* its slots may mean other devices soon */
-            s_sync_ask = s_energy_ask = s_car_ask = false;
-            s_sync_ms = s_energy_ms = s_car_ms = now;
-        }
+        if (send_unpaced(msg)) s_hello_due = false;
+    }
+    if (s_hurry && !s_list_loading && now - s_hurry_ms >= SYNC_HURRY_MS) hurry(false, now);   /* no answer */
+    if (!up || !app_may_send(now) || s_sync_ask || s_hello_due) {
+        /* nothing goes out (or "sync" and "hello" couldn't, just now: they go first) */
     } else if (s_send_pending && settled) {
         if (send_cmd()) s_send_pending = false;
     } else if (s_screen_sent != (int)s_screen_on) {

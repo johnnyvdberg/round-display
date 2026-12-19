@@ -345,6 +345,8 @@ tgt_change_t targets_apply(const char *line, int *slot)
     case 'V':
         if (!parse_int(&p, &s_version)) s_version = 0;
         return TGT_VERSION;
+    case 'Z':
+        return !line[1] || line[1] == ' ' ? TGT_END : TGT_NONE;
     case 'H': {
         char *e1, *e2;
         double lat = strtod(p, &e1), lon = strtod(e1, &e2);
