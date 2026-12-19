@@ -42,7 +42,7 @@ build (the wasm and the radar map are inlined).
   them to the firmware's own `radar_wxmap.c`.
 - **Car states:** from the browser console, `haLines('K locked 0\nK door_fl 1')` sends lines as if
   Home Assistant did (the protocol's `K` and `T` lines), to see the car pages and cover in any state.
-- **Redrawn areas** flash pink: what LVGL invalidated and the device would send over QSPI.
+- **Redrawn areas** flash pink with *Show redrawn areas* (off by default): what LVGL invalidated and the device would send over QSPI.
 
 ## Same rendering as the device
 
