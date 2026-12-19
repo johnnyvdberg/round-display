@@ -158,6 +158,47 @@ def test_sleep_holds():
     check(s.find() == ["F"] and s.update() == ["U"], "find and update")
 
 
+def test_chargers_pushed():
+    """A charger's free spots go out when they change, as a device's state; the car waits to be asked."""
+    bt.reset()
+    s = session()
+    s.connected()
+    s.handle("sync")
+    e = "sensor.laadpaal_abtstraat_vrij"
+    bt.put(e, "0", {})
+    check(s.state_changed(e) == ["J 0 0 2 Abtstraat"], "a spot taken: its J line, at once")
+    check(s.state_changed(e) == [], "the same again: nothing")
+    check(s.state_changed("sensor.car_battery") == [], "the car waits for the knob to ask")
+    bt.put(e, "unavailable", {})
+    check(s.state_changed(e) == ["J 0 - 2 Abtstraat"], "unknown: '-'")
+    # an answer to "car" counts as sent: a change back to what the sync said still goes out
+    bt.put(e, "2", {})
+    s.handle("car")
+    bt.put(e, "1", {})
+    check(s.state_changed(e) == ["J 0 1 2 Abtstraat"], "after a car answer: the change goes out")
+    # screen off: held, and the last value sent on waking
+    s.handle("sleep")
+    bt.put(e, "0", {})
+    check(s.state_changed(e) == [], "asleep: held")
+    bt.put(e, "2", {})
+    check(s.handle("wake").lines == ["J 0 2 2 Abtstraat"], "wake: the charger's last value")
+
+
+def test_restart_token():
+    """hello's boot token: the same one is a reconnect, a new one a restart, with its reason."""
+    bt.reset()
+    s = session()
+    check(s.handle("hello v1.5.0 2 1a2b3c4d power").events == [], "the first hello: nothing to compare")
+    check(s.reset == "power", "why it started")
+    s.connected()
+    check(s.handle("hello v1.5.0 2 1a2b3c4d power").events == [], "the same token: a reconnect")
+    r = s.handle("hello v1.5.0 2 99887766 crash")
+    check(r.events == [("restarted", {"reason": "crash", "planned": False})], "a new token: restarted, unplanned")
+    r = s.handle("hello v1.6.0 2 55555555 restart")
+    check(r.events == [("restarted", {"reason": "restart", "planned": True})], "an update: planned")
+    check(s.handle("hello v1.4.0 2").events == [] and s.version == "v1.4.0", "an older knob: no token, no event")
+
+
 def test_knob_says():
     bt.reset()
     s = session()
@@ -394,7 +435,7 @@ def test_suggest_energy():
 
 
 if __name__ == "__main__":
-    for t in [test_parity, test_lock_states, test_packing, test_only_changes, test_sleep_holds, test_knob_says, test_config,
+    for t in [test_parity, test_lock_states, test_packing, test_only_changes, test_sleep_holds, test_chargers_pushed, test_restart_token, test_knob_says, test_config,
               test_rooms_override, test_dashboard_energy, test_resync, test_suggest_car, test_suggest_rooms,
               test_suggest_presets, test_suggest_energy]:
         t()

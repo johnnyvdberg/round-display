@@ -78,6 +78,7 @@ void plat_wake_screen(void) { fake_screen_woken++; }
 void plat_update(void) { fake_updates++; }
 int plat_battery(bool *ext, bool *charging) { *ext = fake_ext; *charging = fake_charging; return fake_soc; }
 const char *plat_version(void) { return "v1.2.3"; }
+const char *plat_boot(void) { return "c0ffee01 power"; }
 
 /* ----------------------------------------------------------------- link ---- */
 bool link_connected(void) { return fake_connected; }

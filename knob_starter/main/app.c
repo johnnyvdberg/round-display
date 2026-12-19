@@ -33,8 +33,9 @@ static bool s_wish_due;          /* "wish <s_wish>" waits to go out */
 static int s_wish;
 #define CAR_EVERY_MS 10000       /* while a car page is up */
 #define CAR_STALE_MS 60000       /* on waking, if older than this */
-/* For the Home Assistant integration (blueprints ignore these): "hello <version> <protocol>"
- * when the link comes up, "sleep" and "wake" with the screen (it holds its news while the
+/* For the Home Assistant integration (blueprints ignore these): "hello <version> <protocol>
+ * <boot token> <reset reason>" when the link comes up (plat_boot: a new token means the knob
+ * restarted), "sleep" and "wake" with the screen (it holds its news while the
  * screen is off and sends it all at the wake), "bat <soc> <ext> <charging>" when it changes. */
 static bool s_hello_due;
 static bool s_screen_on = true;
@@ -1561,8 +1562,8 @@ void app_tick(void)
         hurry(true, now);
     }
     if (up && s_hello_due) {
-        char msg[48];
-        snprintf(msg, sizeof msg, "hello %s %d", plat_version(), TARGETS_PROTOCOL);
+        char msg[80];
+        snprintf(msg, sizeof msg, "hello %s %d %s", plat_version(), TARGETS_PROTOCOL, plat_boot());
         if (send_unpaced(msg)) s_hello_due = false;
     }
     if (s_hurry && !s_list_loading && now - s_hurry_ms >= SYNC_HURRY_MS) hurry(false, now);   /* no answer */

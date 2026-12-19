@@ -7,6 +7,7 @@
 #include "freertos/semphr.h"
 #include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "esp_log.h"
 #include "nvs.h"
 #include "esp_mac.h"
@@ -407,6 +408,18 @@ static void on_sync(void)
     advertise();
 }
 
+/* esp_restart() (an update, a setting, the radar, the console): hang up first, so Home Assistant
+ * knows at once and reconnects as soon as the knob is back, instead of waiting out the
+ * supervision timeout (4 s awake, 22 s asleep). The proxy hears it at the next connection
+ * event: up to a second asleep. */
+static void link_shutdown(void)
+{
+    uint16_t conn = s_conn;
+    if (conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM) != 0) return;
+    for (int i = 0; i < 60 && s_conn != BLE_HS_CONN_HANDLE_NONE; i++) vTaskDelay(pdMS_TO_TICKS(20));
+}
+
 static void on_reset(int reason) { s_synced = false; ESP_LOGW(TAG, "host reset %d", reason); }
 
 static void host_task(void *arg)
@@ -444,6 +457,7 @@ esp_err_t link_start(const char *name)
     if (ble_gatts_count_cfg(s_svcs) || ble_gatts_add_svcs(s_svcs)) return ESP_FAIL;
     ble_svc_gap_device_name_set(s_name);
     nimble_port_freertos_init(host_task);
+    esp_register_shutdown_handler(link_shutdown);
     return ESP_OK;
 }
 

@@ -27,6 +27,7 @@ CAR_KEYS = ("battery", "limit", "range", "power", "charging", "plugged", "wish",
             "windows", "trunk", "frunk", "sentry", "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr")
 CAR_ON = ("on", "true", "charging", "starting", "yes", "open", "opening")
 UNKNOWN = ("unavailable", "unknown", None)
+PLANNED_RESETS = ("restart", "deepsleep")   # the knob's own doing: an update, a setting, deep sleep
 
 
 class World(_Protocol):
@@ -292,7 +293,15 @@ class Renderer:
         if self.c.car_state:
             st = str(self._st(self.c.car_state)[0]).lower().replace(" ", "_")
             out.append("T " + (st[:12] if st not in ("unavailable", "unknown") else "-"))
+        out += self.chargers()
+        return out
+
+    def chargers(self, entity_id: str | None = None) -> list[str]:
+        """The public chargers' J lines; with entity_id, only the ones that sensor feeds."""
+        out = []
         for k, ch in enumerate(self.c.chargers):
+            if entity_id is not None and ch["entity"] != entity_id:
+                continue
             st, a = self._st(ch["entity"])
             n = _float(st, -1.0)
             name = ((ch.get("name") or "").strip() or a.get("friendly_name") or ch["entity"])[:24].strip()
@@ -397,6 +406,8 @@ class Session:
         self.screen_on = True
         self.version: str | None = None
         self.protocol: int | None = None
+        self.boot: str | None = None        # the knob's token for this boot (hello): new = it restarted
+        self.reset: str | None = None       # why it started: power, restart, crash, watchdog, ...
         self.battery: int | None = None
         self.external: bool | None = None
         self.charging: bool | None = None
@@ -431,7 +442,13 @@ class Session:
 
     def car_lines(self) -> list[str]:
         """The car's lines as they are now (after a wish has been switched)."""
-        return self._out(self.r.car())
+        return self._out(self._sent(self.r.car()))
+
+    def _sent(self, lines: list[str]) -> list[str]:
+        """Lines going out whole (an answer to "energy" or "car"): what the knob has from now."""
+        for l in lines:
+            self.sent[_key(l)] = l
+        return lines
 
     def _out(self, lines: list[str]) -> list[str]:
         if lines:
@@ -446,15 +463,22 @@ class Session:
         return out
 
     # --- Home Assistant changed something ---
+    def _changed_lines(self, entity_id: str) -> list[str]:
+        """What an entity's state shows on the knob: a device's lines, or a charger's."""
+        lines = self.r.device(entity_id) if entity_id in self.config.targets else []
+        return lines + self.r.chargers(entity_id)
+
     def state_changed(self, entity_id: str, urgent: bool = False) -> list[str]:
-        """The lines a device's change alters: now if the screen is on, else on waking."""
-        if entity_id not in self.config.targets:
-            return []                       # energy and the car: the knob asks for them
+        """The lines a device's or a charger's change alters: now if the screen is on, else on
+        waking. The energy and the car change all the time: the knob asks for them."""
+        lines = self._changed_lines(entity_id)
+        if not lines:
+            return []
         if not self.screen_on and not urgent:
             if entity_id not in self.held:
                 self.held.append(entity_id)
             return []
-        return self._out(self._fresh(self.r.device(entity_id)))
+        return self._out(self._fresh(lines))
 
     def message(self, text: str) -> list[str]:
         t = clean_text(text)
@@ -489,9 +513,9 @@ class Session:
         elif verb == "sync":
             res.lines = self.sync()
         elif verb == "energy":
-            res.lines = self._out(self.r.energy())
+            res.lines = self._out(self._sent(self.r.energy()))
         elif verb == "car":
-            res.lines = self._out(self.r.car())
+            res.lines = self._out(self._sent(self.r.car()))
         elif verb == "wish" and len(words) >= 2:
             on = words[1] == "1"
             wish = self.config.car.get("wish")
@@ -505,6 +529,11 @@ class Session:
                 self.protocol = int(words[2])
             except ValueError:
                 self.protocol = None
+            if len(words) >= 4:                # older knobs send no token
+                boot, reset = words[3], words[4] if len(words) >= 5 else "other"
+                if self.boot is not None and boot != self.boot:
+                    res.events.append(("restarted", {"reason": reset, "planned": reset in PLANNED_RESETS}))
+                self.boot, self.reset = boot, reset
             res.changed = True
         elif verb == "sleep":
             self.screen_on = False
@@ -515,8 +544,7 @@ class Session:
             held, self.held = self.held, []
             lines: list[str] = []
             for e in held:
-                if e in self.config.targets:
-                    lines += self._fresh(self.r.device(e))
+                lines += self._fresh(self._changed_lines(e))
             res.lines = self._out(lines)
             res.events.append(("woke", {}))
             res.changed = True

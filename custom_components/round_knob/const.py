@@ -17,7 +17,7 @@ DEFAULT_PRESETS = [
     {"name": "Closed", "position": 0},
 ]
 
-EVENT_TYPES = ["turned", "wish_on", "wish_off", "woke", "slept"]
+EVENT_TYPES = ["turned", "wish_on", "wish_off", "woke", "slept", "restarted"]
 
 UNREACHABLE_AFTER = 30 * 60      # seconds without a connection before a repair card
 REFUSED_WITHIN = 5.0             # a disconnect this soon after connecting, before a word: refused

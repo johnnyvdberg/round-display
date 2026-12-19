@@ -45,7 +45,7 @@ connection and the integration can't reach it. A repair card lists what's left.
 | Connected, Proxy, Signal, Last seen | the connection; Signal is from just before connecting (the knob stops advertising once connected) |
 | Message | `notify.send_message`: text on the knob, a buzz, the screen on |
 | Find my knob, Resync | buttons: buzz and "Here I am"; send the whole device list again |
-| Knob (event) | `turned`, `wish_on`, `wish_off`, `woke`, `slept`, for automations |
+| Knob (event) | `turned`, `wish_on`, `wish_off`, `woke`, `slept`, `restarted` (with `reason` and `planned`), for automations |
 | Firmware | the latest GitHub release; *Install* makes the knob update itself over Wi-Fi |
 
 Diagnostics (*⋮ → Download diagnostics*) hold the last lines sent and the connection history.

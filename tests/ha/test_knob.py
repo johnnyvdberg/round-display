@@ -335,3 +335,50 @@ async def test_refusal_keeps_the_backoff(hass, ble):
         entry.runtime_data._advertised(MagicMock(rssi=-60, source=PROXY), None)
         await settle(hass)
         assert len(ble) == 1, "still waiting out the backoff"
+
+
+async def test_restart_noticed_by_advertising(hass, ble):
+    """The knob restarted: it advertises while the link still looks up. Hang up and reconnect."""
+    with patch("custom_components.round_knob.knob.GONE_AFTER", 0.1):
+        entry, c = await setup(hass, ble)
+        c.say("hello v1.0.0 2")
+        await settle(hass)
+        entry.runtime_data._advertised(MagicMock(rssi=-60, source=PROXY), None)
+        await settle(hass)
+        assert not c.is_connected, "the dead link hung up"
+        assert len(ble) == 2 and ble[-1].is_connected, "connected again at once"
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        assert "gone" in [h["what"] for h in diag["connection_history"]]
+
+
+async def test_advertising_right_after_connecting_is_ignored(hass, ble):
+    """An advertisement still on its way as the connection lands is no sign of a restart."""
+    entry, c = await setup(hass, ble)
+    entry.runtime_data._advertised(MagicMock(rssi=-60, source=PROXY), None)
+    await settle(hass)
+    assert c.is_connected and len(ble) == 1
+
+
+async def test_charger_change_pushed(hass, ble):
+    entry, c = await setup(hass, ble)
+    c.say("hello v1.0.0 2")
+    c.say("sync")
+    await settle(hass)
+    c.lines()
+    hass.states.async_set("sensor.abtstraat", "0")
+    await settle(hass)
+    assert c.lines() == ["J 0 0 2 Abtstraat"], "a charger's change goes out by itself"
+
+
+async def test_restarted_event(hass, ble):
+    entry, c = await setup(hass, ble)
+    c.say("hello v1.0.0 2 aaaa0001 power")
+    await settle(hass)
+    c.say("hello v1.0.0 2 aaaa0002 crash")
+    await settle(hass)
+    st = hass.states.get(ent(hass, "event", "knob"))
+    assert st.attributes["event_type"] == "restarted" and st.attributes["reason"] == "crash"
+    assert st.attributes["planned"] is False
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["knob"]["last_reset"] == "crash"
+    assert {"at": diag["connection_history"][-1]["at"], "what": "restarted", "detail": "crash"} in diag["connection_history"]

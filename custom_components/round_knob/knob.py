@@ -41,6 +41,7 @@ EARLY_MIN = 0.5                      # the knob advertising again cuts a wait sh
 EARLY_SHARE = 0.2                    # but not below this: it restarted, or came back in range
 COALESCE = 0.1                       # a scene's five lights in one write, not five
 REGISTRY_SETTLE = 2.0                # an area renamed, a scene added: one resync once it settles
+GONE_AFTER = 5.0                     # s connected before an advertisement means the link is gone
 
 
 class HassWorld:
@@ -196,8 +197,21 @@ class Knob:
         self.rssi = info.rssi
         if not self.connected:
             self.source = info.source
+        elif self.client and time.monotonic() - self._connected_at > GONE_AFTER:
+            # It advertises only while nothing is connected to it: it restarted (power, a crash)
+            # and this link is dead, though the proxy only notices at the supervision timeout,
+            # up to 22 s. Hang up now: the next attempt connects to the knob as it is.
+            self._log("gone", "advertising while connected")
+            _LOGGER.debug("%s: advertising while connected: reconnecting", self.name)
+            client, self.client = self.client, None
+            self.hass.async_create_task(self._hang_up(client))
         self._seen.set()
         self._changed()
+
+    async def _hang_up(self, client: Any) -> None:
+        with contextlib.suppress(Exception):
+            await client.disconnect()
+        self._disconnected.set()             # if the proxy had already let it go: down all the same
 
     def _best_device(self) -> BLEDevice | None:
         """The knob as Home Assistant sees it. Which proxy or adapter connects is Home Assistant's
@@ -369,6 +383,10 @@ class Knob:
             for call in res.calls:
                 self.hass.async_create_task(self._call(call))
         for kind, data in res.events:
+            if kind == "restarted":              # a new boot token in hello: not just a reconnect
+                self._log("restarted", data["reason"])
+                (_LOGGER.debug if data["planned"] else _LOGGER.warning)(
+                    "%s: restarted (%s)", self.name, data["reason"])
             async_dispatcher_send(self.hass, signal_event(self.entry.entry_id), kind, data)
         if text.startswith("hello "):
             self._hello()

@@ -14,7 +14,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry) -> dict
         "connected": knob.connected,
         "proxy": {"source": knob.source, "name": knob.source_name, "rssi": knob.rssi},
         "refused_proxies": knob.refused,
-        "knob": {"version": s.version, "protocol": s.protocol, "battery": s.battery,
+        "knob": {"version": s.version, "protocol": s.protocol, "last_reset": s.reset, "battery": s.battery,
                  "external_power": s.external, "charging": s.charging, "screen_on": s.screen_on,
                  "last_seen": s.last_seen},
         "held_while_asleep": list(s.held),

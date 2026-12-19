@@ -120,6 +120,7 @@ void plat_wake_screen(void) {}
 void plat_update(void) {}
 int plat_battery(bool *ext, bool *charging) { *ext = *charging = false; return 72; }
 const char *plat_version(void) { return "preview"; }
+const char *plat_boot(void) { return "00000000 power"; }
 static char s_list_kept[PLAT_LIST_MAX];          /* until the page reloads */
 static size_t s_list_kept_n;
 bool plat_list_save(const char *buf, size_t n) { lv_memcpy(s_list_kept, buf, n); s_list_kept_n = n; return true; }

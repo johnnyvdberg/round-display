@@ -207,7 +207,8 @@
               "wish_on": "Charge wish on",
               "wish_off": "Charge wish off",
               "woke": "Screen on",
-              "slept": "Screen off"
+              "slept": "Screen off",
+              "restarted": "Restarted"
             }
           }
         }

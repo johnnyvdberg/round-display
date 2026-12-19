@@ -106,7 +106,7 @@ static void connect(const char *list)
     fake_connected = true;
     tick(10);
     CHECK_STR(fake_sent(), "sync");          /* at once, first */
-    CHECK_STR(fake_sent(), "hello v1.2.3 2");    /* the same tick; for the integration, blueprints skip it */
+    CHECK_STR(fake_sent(), "hello v1.2.3 2 c0ffee01 power");    /* the same tick; for the integration, blueprints skip it */
     CHECK(fake_hurry);                       /* the fast interval while the sync comes in */
     fake_ha(list);
     tick(10);
@@ -382,7 +382,7 @@ static void test_sync_fast(void)
     fake_connected = true;
     tick(10);
     CHECK_STR(fake_sent(), "sync");
-    CHECK_STR(fake_sent(), "hello v1.2.3 2");
+    CHECK_STR(fake_sent(), "hello v1.2.3 2 c0ffee01 power");
     CHECK(fake_hurry);
     int demo = fake_cover.dots;
     fake_cover_dots_changes = 0;

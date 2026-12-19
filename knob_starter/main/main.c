@@ -13,6 +13,9 @@
  * in reset. Power: power.h (CPU clock, light sleep while the screen is off, wake sources).
  */
 #include <stdio.h>
+#include <inttypes.h>
+#include "esp_random.h"
+#include "esp_system.h"
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -96,6 +99,29 @@ int plat_battery(bool *ext, bool *charging)
     return b.valid ? b.soc : -1;
 }
 const char *plat_version(void) { return esp_app_get_description()->version; }
+/* A random token per boot and why the chip started: Home Assistant tells a reconnect (the same
+ * token) from a restart (a new one), and a planned restart from a crash. */
+const char *plat_boot(void)
+{
+    static char s[32];
+    if (s[0]) return s;
+    const char *why;
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   why = "power"; break;
+    case ESP_RST_SW:        why = "restart"; break;      /* esp_restart(): an update, a setting */
+    case ESP_RST_DEEPSLEEP: why = "deepsleep"; break;
+    case ESP_RST_PANIC:     why = "crash"; break;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:       why = "watchdog"; break;
+    case ESP_RST_BROWNOUT:  why = "brownout"; break;
+    case ESP_RST_EXT:       why = "reset"; break;
+    case ESP_RST_USB:       why = "usb"; break;
+    default:                why = "other"; break;
+    }
+    snprintf(s, sizeof s, "%08" PRIx32 " %s", esp_random(), why);
+    return s;
+}
 bool plat_list_save(const char *buf, size_t n) { return settings_list_save(buf, n); }
 size_t plat_list_load(char *buf, size_t cap) { return settings_list_load(buf, cap); }
 

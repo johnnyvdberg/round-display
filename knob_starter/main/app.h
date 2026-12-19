@@ -66,6 +66,7 @@ void     plat_wake_screen(void);              /* Home Assistant wants the screen
 void     plat_update(void);                   /* restart into the update screen and install */
 int      plat_battery(bool *ext, bool *charging);   /* 0-100 %, -1 = not known yet */
 const char *plat_version(void);               /* the firmware's version, "v1.2.3" */
+const char *plat_boot(void);                  /* this boot: "<random token> <why it started>", for hello */
 /* The last device list, kept for a cold boot (targets_snapshot): at most PLAT_LIST_MAX bytes.
  * save: n = 0 forgets it; false if it couldn't be kept. load: its length, 0 = none. */
 #define PLAT_LIST_MAX 6144              /* ~60 bytes a device: ~95 devices; NVS is 24 KB in all */

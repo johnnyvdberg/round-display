@@ -16,7 +16,9 @@
     after flashing a new firmware, re-import the blueprint (*Settings → Automations & scenes →
     Blueprints*, the knob's blueprint, *Re-import*).
   - **For the integration** (the blueprint ignores these): the knob also sends
-    `hello <version> <protocol>` on connecting, `sleep` and `wake` with its screen, and
+    `hello <version> <protocol> <boot token> <reset reason>` on connecting (a random token per
+    boot: a new one means the knob restarted; the reason is `power`, `restart`, `deepsleep`,
+    `crash`, `watchdog`, `brownout`, `reset`, `usb` or `other`), `sleep` and `wake` with its screen, and
     `bat <percent> <external power 0|1> <charging 0|1>`. The integration may send `M <text>` (a
     message: buzz, wake, show it), `F` (find: buzz, "Here I am") and `U` (restart into the update
     mode and install the latest release). Older knobs skip these lines.
@@ -54,6 +56,14 @@
   connected to it, so its advertisement cuts the wait short once a fifth of it has passed (at
   least 0.5 s): back from a restart or in range again, it reconnects within a second or so,
   after a long absence within 12 s. Not after the knob refused the proxy: it would hang up again.
+- **Restarts:** before a planned restart (an update, a setting, the radar) the knob hangs up, so
+  Home Assistant reconnects as soon as it is back. After a power cut or a crash it can't: the
+  integration notices it advertising while the link still looks up (more than 5 s after
+  connecting) and hangs up itself, instead of waiting out the supervision timeout (up to 22 s).
+  The boot token in `hello` tells it the knob restarted: the knob's event entity fires
+  `restarted` with `reason` and `planned`, and the diagnostics show the last reason.
+- **Chargers (integration):** a charger's free spots go out when they change, like a device's
+  state (held while the screen is off); the rest of the car waits for the knob to ask.
 - **Power:** awake, the knob asks for a 30–50 ms connection interval, so turns arrive at once.
   Asleep, it asks for 0.5–1 s with a slave latency of 9 (it may skip 9 events when it has nothing
   to send) and a 22 s supervision timeout, so the radio costs little battery. It also asks for
