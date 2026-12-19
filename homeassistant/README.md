@@ -28,7 +28,8 @@ More: [supported devices, energy and car pages](devices.md) · [how it works](pr
    an area share a room (a Hue scene: its Hue room's). A device name that starts with its area's
    name is shortened ("Living Room Lamp" shows as "Lamp").
 6. **More, optional:** *Configure* on the integration: add or change a room, curtain groups
-   (covers from several areas as one, a position per preset), the car (picked by its device, its
+   (curtains from several areas as one), curtain presets (names and positions, each curtain's
+   own where it differs), the car (picked by its device, its
    entities suggested) and chargers with the charge-wish bell, energy (power now and today's
    totals, filled in from SolarEdge, Marstek or the energy dashboard),
    and the full device list. Saved changes reach the knob at once, over the same connection; so do

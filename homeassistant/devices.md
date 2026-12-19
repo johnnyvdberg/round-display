@@ -37,7 +37,10 @@ the next more open preset, turning right to the next more closed one; a tap on t
 knob to the first cover alone, the next tap to the next one, and after the last to all of them again. The knob sends a curtain's new position once it has rested for 0.4 s,
 so turning through several presets moves the motors once, to the last one. All the way open or closed (100 or 0) uses the cover's open and close actions, as a remote does; anything in between sets its position. The presets are the *Curtain presets* option (blueprint: input), a list of names
 and positions, most open to most closed or in any order (the knob sorts them by how open they
-leave the room). A position is one number for every cover, or one per cover:
+leave the room). In the integration, *Configure → Curtain presets* sets up to six, a name and a
+position each (empty: the curtains stay where they are), then each curtain's own position per
+preset where it differs. With the blueprint a position is one number for every cover, or one per
+cover:
 
 ```yaml
 - name: Open
@@ -53,10 +56,9 @@ list there are no presets: turning moves no curtains until a tap picks one.
 
 **Curtain groups** (*Configure → Curtain groups*, integration only). The knob groups covers by
 room, so curtains in different areas are separate screens. A curtain group puts covers from any
-area on one screen: pick a group (a room with covers, an area, or a new name), choose the covers,
-then set where each curtain goes for each preset: every curtain can have its own in-between
-position. They are stored per cover in the presets above (only where a curtain differs from the
-preset's own position).
+area on one screen: pick a group to change or a new one, then pick its curtains one by one, from
+any area, and give it a name (left empty: the first curtain's area). Where each curtain goes per
+preset is set under *Curtain presets*.
 A group named after a room joins that room; with any other name it is a room of its own. Remove
 every cover to remove the group.
 

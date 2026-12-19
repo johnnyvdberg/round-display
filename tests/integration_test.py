@@ -487,6 +487,19 @@ def test_suggest_solaredge():
     check(S.energy_from_solaredge(unknown)["energy_grid"] == ["sensor.se_m1_ac_power"],
           "solaredge: meters without a role: the first")
     check(S.energy_from_solaredge([]) == {}, "solaredge: none")
+    system = _se("solaredge_system_consumption", "01JX_system_power_consumption", "sys")
+    check(S.energy_from_solaredge(SE_INVERTER + SE_METERS + [system])["energy_home"] == [system.entity_id],
+          "solaredge: the virtual system's consumption for the house")
+
+
+def test_gas_flow():
+    meter = S.Ent("sensor.p1_gas", device_class="gas", unit="m³")
+    ents = [meter, S.Ent("sensor.p1_power", device_class="power", unit="W"),
+            S.Ent("sensor.p1_gas_flow", device_class="volume_flow_rate", unit="m³/h")]
+    check(S.gas_flow(meter, ents) == "sensor.p1_gas_flow", "gas flow: the meter's device's flow sensor")
+    check(S.gas_flow(meter, ents[:2]) == "", "gas flow: none")
+    g = S.energy_guess({"dashboard": {"meter_gas": ["sensor.p1_gas"], "energy_gas_rate": ["sensor.p1_gas_flow"]}})
+    check(g["energy_gas_rate"] == ["sensor.p1_gas_flow"], "gas flow: guessed with the meter")
 
 
 def _mt(entity, key, device="v1"):
@@ -552,7 +565,7 @@ if __name__ == "__main__":
     for t in [test_parity, test_lock_states, test_packing, test_only_changes, test_sleep_holds, test_chargers_pushed, test_restart_token, test_knob_says, test_config,
               test_rooms_override, test_dashboard_energy, test_resync, test_suggest_car, test_suggest_rooms,
               test_suggest_presets, test_suggest_energy, test_suggest_solaredge, test_suggest_marstek,
-              test_energy_guess, test_energy_options]:
+              test_energy_guess, test_energy_options, test_gas_flow]:
         t()
     print(f"{len(bt.FAILED)} failed")
     sys.exit(1 if bt.FAILED else 0)

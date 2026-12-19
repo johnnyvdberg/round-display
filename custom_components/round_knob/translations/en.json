@@ -31,22 +31,19 @@
         "menu_options": {
           "room": "Add or change a room",
           "curtains": "Curtain groups",
+          "presets": "Curtain presets",
           "scenes": "Scene order",
           "car": "Car and chargers",
           "energy": "Energy",
-          "devices": "All devices, order and curtain presets",
+          "devices": "All devices and their order",
           "save": "Save"
         }
       },
       "devices": {
+        "description": "Every device on the knob, in order. Rooms and curtain groups fill this for you.",
         "data": {
-          "targets": "Devices",
-          "presets": "Curtain presets"
-        },
-        "data_description": {
-          "presets": "A name and a position (0-100) each, at most 6. A position can differ per cover: {default: 60, cover.far_side: 30}."
-        },
-        "description": "Every device on the knob, in order. Rooms and curtain groups fill this for you."
+          "targets": "Devices"
+        }
       },
       "energy": {
         "description": "Filled in from what is there: {found}. With grid power, a grid meter or a gas meter the knob gets an Energy page, sent only when the knob asks for it.",
@@ -65,10 +62,10 @@
               "energy_solar": "Solar",
               "energy_battery": "Home battery (positive when discharging)",
               "energy_flip": "Read the other way round",
-              "energy_home": "House"
+              "energy_home": "House (left empty: grid + solar + battery)"
             },
             "data_description": {
-              "energy_flip": "Grid or battery sensors that count the other way: positive when sending to the grid, or when charging (a SolarEdge meter and battery do)."
+              "energy_flip": "Only grid or battery sensors that count the other way: positive when sending to the grid, or when charging (a SolarEdge meter and battery do). Empty when every sensor counts as the labels say."
             }
           },
           "today": {
@@ -99,16 +96,19 @@
         }
       },
       "curtains": {
-        "description": "Covers from any area can be one curtain group: the knob shows a room's covers together, turns them as one and opens them to its presets. Pick a group, an area, or type a new name.",
+        "description": "Covers from any area can be one curtain group: the knob shows them together, turns them as one and opens them to its presets.",
         "data": {
           "group": "Group"
         }
       },
       "curtain_group": {
-        "description": "The curtains of {group}. Take every curtain away to remove the group.",
+        "description": "The curtains of {group}: pick them one by one, from any area. Take every curtain away to remove the group.",
         "data": {
-          "name": "Name (a room's name puts them in that room)",
-          "covers": "Curtains"
+          "covers": "Curtains",
+          "name": "Name"
+        },
+        "data_description": {
+          "name": "A room's name puts them in that room. Left empty: the first curtain's area."
         }
       },
       "car": {
@@ -172,10 +172,27 @@
         }
       },
       "curtain_positions": {
-        "description": "Where each curtain of {group} goes for each preset (0 closed, 100 open). Each curtain can have its own in-between position. Left empty: the preset's own position."
+        "description": "Each curtain's own position per preset (0 closed, 100 open). Left empty: the preset's position."
       },
       "scenes": {
         "description": "Each room's scenes, in the order the knob steps through them: drag them into the order you want. Remove one (its ✕) to take it off the knob."
+      },
+      "presets": {
+        "description": "Up to 6 presets the knob opens the curtains to (0 closed, 100 open). A position left empty: the curtains stay where they are. A name left empty removes the preset. Next: each curtain's own position, where it differs.",
+        "data": {
+          "preset_1": "Preset 1",
+          "preset_2": "Preset 2",
+          "preset_3": "Preset 3",
+          "preset_4": "Preset 4",
+          "preset_5": "Preset 5",
+          "preset_6": "Preset 6",
+          "preset_1_position": "Preset 1: position",
+          "preset_2_position": "Preset 2: position",
+          "preset_3_position": "Preset 3: position",
+          "preset_4_position": "Preset 4: position",
+          "preset_5_position": "Preset 5: position",
+          "preset_6_position": "Preset 6: position"
+        }
       }
     }
   },

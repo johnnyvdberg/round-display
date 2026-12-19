@@ -336,6 +336,8 @@ def energy_from_solaredge(ents: Iterable[Ent]) -> dict[str, Any]:
     else:
         out["energy_solar"] = [e.entity_id for e in inverters if _ending(e, "_ac_power")]
     out["energy_flip"] = out["energy_grid"] + out["energy_battery"]
+    # the virtual system device (no batteries, a meter): the house's power, worked out the same way
+    out["energy_home"] = [e.entity_id for e in mine if _ending(e, "_system_power_consumption")]
     return {k: v for k, v in out.items() if v}
 
 
@@ -362,8 +364,8 @@ def energy_guess(found: dict[str, dict[str, Any]]) -> dict[str, Any]:
     devices = [found[s] for s in SOURCES[:-1] if found.get(s)]
     dash = found.get("dashboard") or {}
     out: dict[str, list[str]] = {}
-    for k in ENERGY_POWER + ENERGY_METERS:
-        if k in ("energy_grid", "energy_home", "meter_in", "meter_out", "meter_gas"):
+    for k in ENERGY_POWER + ENERGY_METERS + ("energy_gas_rate",):
+        if k in ("energy_grid", "energy_home", "meter_in", "meter_out", "meter_gas", "energy_gas_rate"):
             v = next((d[k] for d in devices + [dash] if d.get(k)), [])
         else:
             v = [e for d in devices for e in d.get(k, [])] or list(dash.get(k, []))
@@ -374,6 +376,15 @@ def energy_guess(found: dict[str, dict[str, Any]]) -> dict[str, Any]:
     if flips & chosen:
         out["energy_flip"] = sorted(flips & chosen)
     return out
+
+
+def gas_flow(meter: Ent, device_ents: Iterable[Ent]) -> str:
+    """The gas meter's flow sensor: one of its device's (a P1 meter's gas rate), in volume per time."""
+    for e in device_ents:
+        if e.entity_id != meter.entity_id and e.domain == "sensor" and (
+                e.device_class == "volume_flow_rate" or e.unit.endswith(("/h", "/min"))):
+            return e.entity_id
+    return ""
 
 
 def meters_of(settings: dict[str, Any]) -> dict[str, list[str]]:

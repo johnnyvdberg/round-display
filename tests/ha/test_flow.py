@@ -208,7 +208,7 @@ async def test_first_setup_by_area(hass):
 
 # ------------------------------------------------------------------------ curtain groups ----
 async def test_curtain_group_across_areas(hass):
-    """Three curtains in three areas: one group, in the living room, each its own in-between."""
+    """Three curtains in three areas: one group, in the living room; then each its own in-between."""
     h = _house(hass)
     for c in ("left", "bed", "desk"):
         hass.states.async_set(h[c], "open", {"friendly_name": c.capitalize()})
@@ -220,20 +220,25 @@ async def test_curtain_group_across_areas(hass):
         assert r["step_id"] == "curtain_group" and _suggested(r, "covers") == [h["left"]]
         r = await hass.config_entries.options.async_configure(r["flow_id"], {
             "name": "Living Room", "covers": [h["left"], h["bed"], h["desk"]]})
-        assert r["step_id"] == "curtain_positions"
-        assert _suggested(r, "Default · Bed") == 60 and _suggested(r, "Open · Desk") == 100
-        r = await hass.config_entries.options.async_configure(r["flow_id"], {
-            "Open · Left": 100, "Default · Left": 45, "Closed · Left": 0,
-            "Open · Bed": 100, "Default · Bed": 70, "Closed · Bed": 0,
-            "Open · Desk": 100, "Default · Desk": 60, "Closed · Desk": 0})
-        assert r["type"] is FlowResultType.MENU
+        assert r["type"] is FlowResultType.MENU, "the group alone: positions are the presets' own step"
         assert "Living Room (4)" in r["description_placeholders"]["rooms"]
+        r = await _go(hass, r, "presets")
+        assert _suggested(r, "preset_2") == "Default" and _suggested(r, "preset_2_position") == 60
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {
+            "preset_1": "Open", "preset_1_position": 100, "preset_2": "Default", "preset_2_position": 60,
+            "preset_3": "Closed", "preset_3_position": 0, "preset_4": "Half", "preset_4_position": 50})
+        assert r["step_id"] == "curtain_positions"
+        assert _suggested(r, "Default · Bed") is None, "empty: the preset's own"
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {
+            "Default · Left": 45, "Default · Bed": 70, "Half · Desk": 50})
+        assert r["type"] is FlowResultType.MENU
         r = await _go(hass, r, "save")
     o = entry.options
     assert o["targets"] == [h["lamp"], h["left"], h["bed"], h["desk"]]
     assert o["rooms"] == {h["bed"]: "Living Room", h["desk"]: "Living Room"}
     assert o["presets"][0]["position"] == 100 and o["presets"][2]["position"] == 0
     assert o["presets"][1]["position"] == {"default": 60, h["left"]: 45, h["bed"]: 70}
+    assert o["presets"][3] == {"name": "Half", "position": 50}, "the same as the preset: no entry of its own"
 
     # renamed and one taken away: its own position goes with it
     with patch("custom_components.round_knob.async_setup_entry", return_value=True):
@@ -243,13 +248,35 @@ async def test_curtain_group_across_areas(hass):
         assert _suggested(r, "covers") == [h["left"], h["bed"], h["desk"]]
         r = await hass.config_entries.options.async_configure(r["flow_id"], {
             "name": "Curtains", "covers": [h["left"], h["desk"]]})
-        assert _suggested(r, "Default · Left") == 45
-        r = await hass.config_entries.options.async_configure(r["flow_id"], {"Default · Left": 45, "Default · Desk": 55})
         r = await _go(hass, r, "save")
     o = entry.options
     assert o["targets"] == [h["lamp"], h["left"], h["desk"]]
     assert o["rooms"] == {h["left"]: "Curtains", h["desk"]: "Curtains"}
-    assert o["presets"][1]["position"] == {"default": 60, h["left"]: 45, h["desk"]: 55}
+    assert o["presets"][1]["position"] == {"default": 60, h["left"]: 45}
+
+
+async def test_new_curtain_group_and_presets(hass):
+    """No group yet: straight to picking curtains; a preset taken out, one that leaves them be."""
+    h = _house(hass)
+    presets = [{"name": "Open", "position": 100}, {"name": "Default", "position": {"default": 60, h["bed"]: 30}},
+               {"name": "Closed", "position": 0}]
+    with patch("custom_components.round_knob.async_setup_entry", return_value=True):
+        entry, r = await _options(hass, {"targets": [h["lamp"]], "presets": presets})
+        r = await _go(hass, r, "curtains")
+        assert r["step_id"] == "curtain_group"
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"covers": [h["bed"], h["desk"]]})
+        assert r["type"] is FlowResultType.MENU
+        assert "Bedroom (2)" in r["description_placeholders"]["rooms"], "unnamed: the first curtain's area"
+        r = await _go(hass, r, "presets")
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {
+            "preset_1": "Open", "preset_1_position": 100, "preset_2": "Evening", "preset_2_position": 40,
+            "preset_3": "", "preset_3_position": 0, "preset_4": "Leave"})
+        assert _suggested(r, "Evening · " + h["bed"]) == 30, "a curtain's own position kept, renamed or not"
+        r = await hass.config_entries.options.async_configure(r["flow_id"], {"Evening · " + h["bed"]: 30})
+        r = await _go(hass, r, "save")
+    assert entry.options["presets"] == [{"name": "Open", "position": 100},
+                                        {"name": "Evening", "position": {"default": 40, h["bed"]: 30}},
+                                        {"name": "Leave", "position": "-"}]
 
 
 # ------------------------------------------------------------------------- car, energy ----
