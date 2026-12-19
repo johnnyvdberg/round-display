@@ -81,6 +81,8 @@ typedef struct {
     int16_t on, dim, mark;
     bool limit;
     bool pulse;                       /* the stripes from on to dim pulse (the car charging) */
+    bool car;                         /* the car's: the line and a row of chips as on the car page,
+                                         from ui_set_car (line, sub and flag are not used) */
     uint8_t dots, dot;                /* how many covers, and which this is */
 } ui_cover_t;
 

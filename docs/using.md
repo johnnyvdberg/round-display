@@ -8,10 +8,11 @@ The screens carry no gesture hints; this is the whole vocabulary.
   heating), *Curtains*, then each other device. After them, the house's: *Energy* and *Car* (when
   Home Assistant sends them), *Radar* (a still of the map around home, no ring) and *Settings*
   (no ring: the firmware version, the battery, and a coral note when anything in Debug is on).
-  The dots under the cover show where you are. The *Car* cover leads with the range, the charge
-  and what it does under it (*78 % · Parked*), the lock and the inside temperature below, and in
-  coral what needs a look (*Unlocked · trunk open*); while it charges, the ring's stretch from
-  the charge to the limit pulses. Waking the screen comes back to the screen it showed (the menu,
+  The dots under the cover show where you are. The *Car* cover reads as the car's page: what it does in
+  the title (*CAR · PARKED*), the range, the charge line (*78 % · limit 80 %*) and the same row of
+  chips (what needs a look in coral first, then the chargers' free spots, the lock, the inside,
+  sentry); while it charges, the power leads the row and the ring's stretch from the charge to
+  the limit pulses. Waking the screen comes back to the screen it showed (the menu,
   if open, is closed), or to home with Settings > *After sleep: home*.
   **Turn:** the next cover, round and round. **Tap:** open it (the room's lights, the dial, the
   Energy or Car pages, the radar, Settings); coming back lands on the same cover.

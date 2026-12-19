@@ -1147,11 +1147,12 @@ static void test_car_screens(void)
     app_on_back();                            /* back on the Car cover: it keeps asking */
     tick(10);
     CHECK(fake_view == UI_VIEW_HOME);
-    CHECK_STR(fake_cover.title, "Car");
+    CHECK_STR(fake_cover.title, "Car \xC2\xB7 Charging");   /* as the car page: the state on top */
     CHECK_STR(fake_cover.value, "312");      /* the range leads */
     CHECK_STR(fake_cover.unit, "km");
-    CHECK_STR(fake_cover.line, "Charging \xC2\xB7 11 kW");
-    CHECK_STR(fake_cover.sub, "64 % \xE2\x86\x92 80 %");
+    CHECK(fake_cover.car);                   /* the page's charge line and chips, from the car: */
+    CHECK(fake_car.charging && fake_car.battery == 64 && fake_car.limit == 80);
+    CHECK_STR(fake_car.power, "11 kW");
     CHECK(fake_cover.on == 640 && fake_cover.dim == 800);
     CHECK(fake_cover.pulse && fake_cover.mark == 800);   /* charging: the stretch pulses, the limit white */
     fake_clear_sent();
@@ -1233,7 +1234,7 @@ static void test_car_more(void)
     app_on_back();
     tick(10);
 
-    /* the home cover, parked: the range, the charge and the state, what needs a look in coral */
+    /* the home cover, parked: the state, the range, and the car for its line and chips */
     connect("V 2\nL 1\nD 0 0 100 1 % Hall Lamp\nR 0 light Hall\nS 0 0\nX 0 off\n"
             "K battery 78\nK limit 80\nK range 312\nK charging 0\nK inside 18.4\nK locked 1\nK trunk 1\n"
             "K tyre_fl 2.9\nK tyre_fr 2.9\nK tyre_rl 2.9\nK tyre_rr 2.9\nT online\n");
@@ -1244,15 +1245,15 @@ static void test_car_more(void)
     tick(10);
     CHECK(fake_view == UI_VIEW_HOME);
     CHECK_STR(fake_cover.value, "312");
-    CHECK_STR(fake_cover.line, "78 % \xC2\xB7 Parked");
-    CHECK_STR(fake_cover.sub, "Locked \xC2\xB7 18\xC2\xB0 inside");
-    CHECK_STR(fake_cover.flag, "Trunk open");
+    CHECK_STR(fake_cover.title, "Car \xC2\xB7 Parked");
+    CHECK(fake_cover.car && !fake_cover.flag[0]);   /* what needs a look: a chip, not a flag */
+    CHECK(fake_car.locked && fake_car.has_inside && (fake_car.open & UI_OPEN_TRUNK));
     CHECK(!fake_cover.pulse && fake_cover.mark == -1);
 
-    /* more than two things: the first two, the rest counted */
+    /* the car changes while its cover is up: the cover's car is updated with it */
     fake_ha("K locked 0\nK door_fl 1\nK door_rr 1\nK tyre_rl 2.0\n");
     tick(10);
-    CHECK_STR(fake_cover.flag, "Unlocked \xC2\xB7 doors open +2");
+    CHECK(!fake_car.locked && fake_car.door[0] == 1 && fake_car.tyre_low[2]);
 }
 
 /* ---------------------------------------------------------------- covers ---- */

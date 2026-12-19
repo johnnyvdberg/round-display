@@ -711,6 +711,126 @@ static void pulse_update(void)
     else if (!run && s_pulse_timer) { lv_timer_delete(s_pulse_timer); s_pulse_timer = NULL; }
 }
 
+/* ------------------------------------------------------------- car row ----
+ * The car's row of chips, on its page and on its home cover alike: what needs a look first
+ * (coral), then the chargers' free spots, the lock, the inside, sentry. While charging the cover
+ * leads with the power (the page shows it big instead of a row). And the charge line above it. */
+#define CAR_CHIPS     3                   /* the row under the charge */
+#define CHIPS_GAP    14                   /* between chips (the row's pad_column) */
+#define CHIP_GAP     4                    /* icon to text (a chip's pad_column) */
+#define CHIPS_MAX_W  260                  /* what fits across the screen at the row's height */
+
+static ui_car_t s_car;                    /* the car as last set (ui_set_car) */
+
+typedef struct { const char *icon; char text[20]; bool icon_acc, text_acc, coral; } car_chip_t;
+typedef struct { lv_obj_t *row, *chip[CAR_CHIPS], *icon[CAR_CHIPS], *text[CAR_CHIPS]; } chip_row_t;
+static chip_row_t s_car_chips, s_cv_chips;   /* the page's, the cover's */
+
+static void chip_row_create(chip_row_t *r, lv_obj_t *parent, int y)
+{
+    r->row = container(parent);
+    lv_obj_set_size(r->row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(r->row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r->row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(r->row, CHIPS_GAP, 0);
+    lv_obj_align(r->row, LV_ALIGN_CENTER, 0, y);
+    for (int i = 0; i < CAR_CHIPS; i++) {
+        r->chip[i] = container(r->row);
+        lv_obj_set_size(r->chip[i], LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(r->chip[i], LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(r->chip[i], LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(r->chip[i], CHIP_GAP, 0);
+        r->icon[i] = label(r->chip[i], &icons_16, COLOR_MUTED, 0);
+        r->text[i] = label(r->chip[i], &jost_14, COLOR_MUTED, 0);
+    }
+}
+
+static int32_t text_width(const char *txt, const lv_font_t *font)
+{
+    lv_point_t p;
+    lv_text_get_size(&p, txt, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return p.x;
+}
+
+/* how wide a chip's icon and word are on screen, as the flex row lays them out */
+static int32_t chip_width(const car_chip_t *c)
+{
+    return text_width(c->icon, &icons_16) + CHIP_GAP + text_width(c->text, &jost_14);
+}
+
+/* the chips in order; while charging, the power first */
+static int car_chip_list(const ui_car_t *k, car_chip_t c[8])
+{
+    int n = 0, doors = 0;
+    if (k->charging && k->power[0]) {
+        c[n] = (car_chip_t){ ICON_BOLT, "", true, true, false };
+        lv_strlcpy(c[n].text, k->power, sizeof c[n].text);
+        n++;
+    }
+    for (int d = 0; d < 4; d++) doors += k->door[d] > 0;
+    if (k->has_locked && !k->locked) c[n++] = (car_chip_t){ ICON_LOCK_OPEN, "Unlocked", false, false, true };
+    if (doors > 1) c[n++] = (car_chip_t){ ICON_WARNING, "Doors open", false, false, true };
+    else if (doors || (k->open & UI_OPEN_DOORS)) c[n++] = (car_chip_t){ ICON_WARNING, "Door open", false, false, true };
+    if (k->open & UI_OPEN_WINDOWS) c[n++] = (car_chip_t){ ICON_WARNING, "Windows open", false, false, true };
+    if (k->open & UI_OPEN_TRUNK) c[n++] = (car_chip_t){ ICON_WARNING, "Trunk open", false, false, true };
+    if (k->open & UI_OPEN_FRUNK) c[n++] = (car_chip_t){ ICON_WARNING, "Frunk open", false, false, true };
+    if (k->tyre_low[0] || k->tyre_low[1] || k->tyre_low[2] || k->tyre_low[3])
+        c[n++] = (car_chip_t){ ICON_WARNING, "Tyre low", false, false, true };
+    /* the public chargers' free spots together, while the car isn't plugged in anywhere */
+    int free = -1;
+    for (int i = 0; i < k->chargers; i++)
+        if (k->charger[i].free >= 0) free = LV_MAX(free, 0) + k->charger[i].free;
+    if (n < CAR_CHIPS && !k->plugged && free >= 0) {
+        c[n] = (car_chip_t){ ICON_EV_STATION, "", free > 0, false, false };
+        lv_snprintf(c[n].text, sizeof c[n].text, "%d free", free);
+        n++;
+    }
+    if (n < CAR_CHIPS && k->has_locked && k->locked) c[n++] = (car_chip_t){ ICON_LOCK, "Locked", true, false, false };
+    if (n < CAR_CHIPS && k->has_inside) {
+        c[n] = (car_chip_t){ ICON_THERMO_S, "", k->climate, false, false };
+        lv_snprintf(c[n].text, sizeof c[n].text, "%d\xC2\xB0", (k->inside + (k->inside < 0 ? -5 : 5)) / 10);
+        n++;
+    }
+    if (n < CAR_CHIPS && k->has_sentry && k->sentry) c[n++] = (car_chip_t){ ICON_EYE, "Sentry", true, false, false };
+    return LV_MIN(n, CAR_CHIPS);
+}
+
+static void chip_row_show(chip_row_t *r, const ui_car_t *k)
+{
+    car_chip_t c[8];
+    int n = car_chip_list(k, c);
+    for (int i = 0; i < CAR_CHIPS; i++) {
+        lv_obj_set_hidden(r->chip[i], i >= n);
+        if (i >= n) continue;
+        set_text(r->icon[i], c[i].icon);
+        set_text(r->text[i], c[i].text);
+        set_color(r->icon[i], c[i].coral ? COLOR_LIMIT : c[i].icon_acc ? COLOR_ACCENT : COLOR_MUTED);
+        set_color(r->text[i], c[i].coral ? COLOR_LIMIT : c[i].text_acc ? COLOR_ACCENT : COLOR_MUTED);
+    }
+    /* three long words do not fit the round screen: drop from the end until they do. Measured
+     * from the text, not by laying the screen out: this runs in the app task, whose stack is
+     * small, and a layout pass walks the whole screen. */
+    int w = 0;
+    for (int i = 0; i < n; i++) w += (i ? CHIPS_GAP : 0) + chip_width(&c[i]);
+    while (n > 1 && w > CHIPS_MAX_W) {
+        n--;
+        w -= CHIPS_GAP + chip_width(&c[n]);
+        lv_obj_set_hidden(r->chip[n], true);
+    }
+}
+
+/* under the range: "52 % · limit 80 %", or "52 % → 80 %" while charging */
+static void car_charge_line(const ui_car_t *k, char *buf, size_t n)
+{
+    buf[0] = 0;
+    if (k->charging && k->has_battery && k->has_limit)
+        lv_snprintf(buf, n, "%d %% \xE2\x86\x92 %d %%", k->battery, k->limit);
+    else if (k->has_range && k->has_battery && k->has_limit)
+        lv_snprintf(buf, n, "%d %% \xC2\xB7 limit %d %%", k->battery, k->limit);
+    else if (k->has_range && k->has_battery) lv_snprintf(buf, n, "%d %%", k->battery);
+    else if (k->has_limit) lv_snprintf(buf, n, "limit %d %%", k->limit);
+}
+
 /* ------------------------------------------------------------------ home ----
  * The covers (ui.h). One view, filled again for each cover: the ring (the dial's stripes, drawn
  * by its own object), the title, the number, a line and a second one, a coral flag (debugging
@@ -720,6 +840,7 @@ static void pulse_update(void)
 #define COVER_LINE_Y   44
 #define COVER_SUB_Y    70
 #define COVER_FLAG_Y   98
+#define COVER_CHIPS_Y  76                 /* the car's row, instead of the sub line and the flag */
 #define COVER_DOTS_Y   118
 
 static lv_obj_t *s_cv_ring, *s_cv_map, *s_cv_title, *s_cv_numrow, *s_cv_value, *s_cv_unit;
@@ -808,6 +929,8 @@ static void home_create(lv_obj_t *parent)
     lv_obj_set_width(s_cv_flag, LV_SIZE_CONTENT);
     lv_obj_set_style_max_width(s_cv_flag, 220, 0);
     lv_obj_set_hidden(s_cv_flag, true);
+    chip_row_create(&s_cv_chips, s_home, COVER_CHIPS_Y);
+    lv_obj_set_hidden(s_cv_chips.row, true);
     s_cv_dots = container(s_home);
     lv_obj_set_size(s_cv_dots, LV_SIZE_CONTENT, 6);
     lv_obj_set_flex_flow(s_cv_dots, LV_FLEX_FLOW_ROW);
@@ -837,6 +960,20 @@ static void cover_value(const char *v)
     set_text(s_cv_value, v);
 }
 
+/* the car's cover: the car page's charge line and row, from the car as last set */
+static void cover_car_update(void)
+{
+    lv_obj_set_hidden(s_cv_chips.row, !s_cv.car);
+    if (!s_cv.car) return;
+    char buf[40];
+    car_charge_line(&s_car, buf, sizeof buf);
+    set_text(s_cv_line, buf);
+    set_color(s_cv_line, s_car.charging ? COLOR_ACCENT : COLOR_MUTED);
+    set_text(s_cv_sub, "");
+    lv_obj_set_hidden(s_cv_flag, true);
+    chip_row_show(&s_cv_chips, &s_car);
+}
+
 void ui_set_cover(const ui_cover_t *c)
 {
     bool ring = c->look == UI_COVER_RING;
@@ -856,6 +993,7 @@ void ui_set_cover(const ui_cover_t *c)
     set_text(s_cv_sub, c->sub);
     set_text(s_cv_flag, c->flag);
     lv_obj_set_hidden(s_cv_flag, !c->flag[0]);
+    cover_car_update();
     cover_knob_update();
     int n = LV_MIN(c->dots, UI_COVER_DOTS), at = LV_MIN(c->dot, UI_COVER_DOTS - 1);
     for (int i = 0; i < UI_COVER_DOTS; i++) {
@@ -1392,20 +1530,14 @@ LV_IMAGE_DECLARE(car);
 #define CAR_BELL      56
 #define CAR_BELL_Y    84                  /* below the middle */
 
-#define CAR_CHIPS     3                   /* the row under the charge */
-#define CHIPS_GAP    14                   /* between chips (s_car_chips' pad_column) */
-#define CHIP_GAP     4                    /* icon to text (s_chip's pad_column) */
-#define CHIPS_MAX_W  260                  /* what fits across the screen at the row's height */
 
 static lv_obj_t *s_car_ring, *s_car_box, *s_chg_box;
 static lv_obj_t *s_car_bolt, *s_car_state, *s_car_num, *s_car_unit, *s_car_line, *s_car_power;
-static lv_obj_t *s_car_chips, *s_chip[CAR_CHIPS], *s_chip_icon[CAR_CHIPS], *s_chip_text[CAR_CHIPS];
 static lv_obj_t *s_chg_value, *s_chg_unit, *s_chg_name, *s_bell, *s_bell_icon;
 static lv_obj_t *s_cl_box, *s_cl_value, *s_cl_unit, *s_cl_line, *s_cl_out;
 static lv_obj_t *s_sec_box, *s_sec_car, *s_sec_icon, *s_sec_word[4], *s_sec_line;
 static lv_obj_t *s_ty_box, *s_ty_val[4];
 static int s_car_page;
-static ui_car_t s_car;
 static lv_point_t s_cr_in[DIAL_TICKS], s_cr_out[DIAL_TICKS];
 
 /* the car page's stripes: lit to the charge, dim to the limit */
@@ -1588,21 +1720,7 @@ static void car_create(lv_obj_t *parent)
     lv_label_set_text(s_car_unit, "");
     s_car_line = dots_label(s_car_box, &jost_16, COLOR_MUTED, -8, 230);
     s_car_power = dots_label(s_car_box, &jost_20, COLOR_ACCENT, 26, 200);
-    s_car_chips = container(s_car_box);
-    lv_obj_set_size(s_car_chips, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(s_car_chips, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_car_chips, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_car_chips, CHIPS_GAP, 0);
-    lv_obj_align(s_car_chips, LV_ALIGN_CENTER, 0, 26);
-    for (int i = 0; i < CAR_CHIPS; i++) {
-        s_chip[i] = container(s_car_chips);
-        lv_obj_set_size(s_chip[i], LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(s_chip[i], LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(s_chip[i], LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(s_chip[i], CHIP_GAP, 0);
-        s_chip_icon[i] = label(s_chip[i], &icons_16, COLOR_MUTED, 0);
-        s_chip_text[i] = label(s_chip[i], &jost_14, COLOR_MUTED, 0);
-    }
+    chip_row_create(&s_car_chips, s_car_box, 26);
     lv_obj_t *img = lv_image_create(s_car_box);
     lv_image_set_src(img, &car);
     lv_obj_align(img, LV_ALIGN_CENTER, 0, 100);
@@ -1685,73 +1803,6 @@ static void tenths_text(int v, char *buf, size_t n)
     lv_snprintf(buf, n, "%s%d.%d", v < 0 ? "-" : "", LV_ABS(v) / 10, LV_ABS(v) % 10);
 }
 
-/* the car page's row: what needs a look first (coral), then the chargers' free spots, the lock,
- * the inside, sentry */
-typedef struct { const char *icon; char text[20]; bool icon_acc, coral; } car_chip_t;
-
-static int32_t text_width(const char *txt, const lv_font_t *font)
-{
-    lv_point_t p;
-    lv_text_get_size(&p, txt, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    return p.x;
-}
-
-/* how wide a chip's icon and word are on screen, as the flex row lays them out */
-static int32_t chip_width(const car_chip_t *c)
-{
-    return text_width(c->icon, &icons_16) + CHIP_GAP + text_width(c->text, &jost_14);
-}
-
-static void car_chips(const ui_car_t *k)
-{
-    car_chip_t c[8];
-    int n = 0, doors = 0;
-    for (int d = 0; d < 4; d++) doors += k->door[d] > 0;
-    if (k->has_locked && !k->locked) c[n++] = (car_chip_t){ ICON_LOCK_OPEN, "Unlocked", false, true };
-    if (doors > 1) c[n++] = (car_chip_t){ ICON_WARNING, "Doors open", false, true };
-    else if (doors || (k->open & UI_OPEN_DOORS)) c[n++] = (car_chip_t){ ICON_WARNING, "Door open", false, true };
-    if (k->open & UI_OPEN_WINDOWS) c[n++] = (car_chip_t){ ICON_WARNING, "Windows open", false, true };
-    if (k->open & UI_OPEN_TRUNK) c[n++] = (car_chip_t){ ICON_WARNING, "Trunk open", false, true };
-    if (k->open & UI_OPEN_FRUNK) c[n++] = (car_chip_t){ ICON_WARNING, "Frunk open", false, true };
-    if (k->tyre_low[0] || k->tyre_low[1] || k->tyre_low[2] || k->tyre_low[3])
-        c[n++] = (car_chip_t){ ICON_WARNING, "Tyre low", false, true };
-    /* the public chargers' free spots together, while the car isn't plugged in anywhere */
-    int free = -1;
-    for (int i = 0; i < k->chargers; i++)
-        if (k->charger[i].free >= 0) free = LV_MAX(free, 0) + k->charger[i].free;
-    if (n < CAR_CHIPS && !k->plugged && free >= 0) {
-        c[n] = (car_chip_t){ ICON_EV_STATION, "", free > 0, false };
-        lv_snprintf(c[n].text, sizeof c[n].text, "%d free", free);
-        n++;
-    }
-    if (n < CAR_CHIPS && k->has_locked && k->locked) c[n++] = (car_chip_t){ ICON_LOCK, "Locked", true, false };
-    if (n < CAR_CHIPS && k->has_inside) {
-        c[n] = (car_chip_t){ ICON_THERMO_S, "", k->climate, false };
-        lv_snprintf(c[n].text, sizeof c[n].text, "%d\xC2\xB0", (k->inside + (k->inside < 0 ? -5 : 5)) / 10);
-        n++;
-    }
-    if (n < CAR_CHIPS && k->has_sentry && k->sentry) c[n++] = (car_chip_t){ ICON_EYE, "Sentry", true, false };
-    n = LV_MIN(n, CAR_CHIPS);
-    for (int i = 0; i < CAR_CHIPS; i++) {
-        lv_obj_set_hidden(s_chip[i], i >= n);
-        if (i >= n) continue;
-        set_text(s_chip_icon[i], c[i].icon);
-        set_text(s_chip_text[i], c[i].text);
-        set_color(s_chip_icon[i], c[i].coral ? COLOR_LIMIT : c[i].icon_acc ? COLOR_ACCENT : COLOR_MUTED);
-        set_color(s_chip_text[i], c[i].coral ? COLOR_LIMIT : COLOR_MUTED);
-    }
-    /* three long words do not fit the round screen: drop from the end until they do. Measured
-     * from the text, not by laying the screen out: this runs in the app task, whose stack is
-     * small, and a layout pass walks the whole screen. */
-    int w = 0;
-    for (int i = 0; i < n; i++) w += (i ? CHIPS_GAP : 0) + chip_width(&c[i]);
-    while (n > 1 && w > CHIPS_MAX_W) {
-        n--;
-        w -= CHIPS_GAP + chip_width(&c[n]);
-        lv_obj_set_hidden(s_chip[n], true);
-    }
-}
-
 static void car_update(void)
 {
     const ui_car_t *k = &s_car;
@@ -1763,18 +1814,12 @@ static void car_update(void)
     else lv_strlcpy(buf, "-", sizeof buf);
     set_text(s_car_num, buf);
     set_text(s_car_unit, k->has_range ? "km" : k->has_battery ? "%" : "");
-    buf[0] = 0;
-    if (k->charging && k->has_battery && k->has_limit)
-        lv_snprintf(buf, sizeof buf, "%d %% \xE2\x86\x92 %d %%", k->battery, k->limit);
-    else if (k->has_range && k->has_battery && k->has_limit)
-        lv_snprintf(buf, sizeof buf, "%d %% \xC2\xB7 limit %d %%", k->battery, k->limit);
-    else if (k->has_range && k->has_battery) lv_snprintf(buf, sizeof buf, "%d %%", k->battery);
-    else if (k->has_limit) lv_snprintf(buf, sizeof buf, "limit %d %%", k->limit);
+    car_charge_line(k, buf, sizeof buf);
     set_text(s_car_line, buf);
     set_text(s_car_power, k->charging ? k->power : "");
     lv_obj_set_hidden(s_car_power, !k->charging);
-    lv_obj_set_hidden(s_car_chips, k->charging);
-    if (!k->charging && !lv_obj_is_hidden(s_car_box)) car_chips(k);
+    lv_obj_set_hidden(s_car_chips.row, k->charging);   /* the power big instead */
+    if (!k->charging && !lv_obj_is_hidden(s_car_box)) chip_row_show(&s_car_chips, k);
 
     int fr = k->chargers ? k->charger[0].free : -1;
     if (fr >= 0) lv_snprintf(buf, sizeof buf, "%d", fr);
@@ -1841,6 +1886,7 @@ void ui_set_car(const ui_car_t *c)
     bool doors = memcmp(s_car.door, c->door, sizeof c->door) != 0;
     s_car = *c;
     car_update();
+    cover_car_update();
     if (ring) lv_obj_invalidate(s_car_ring);
     if (doors) lv_obj_invalidate(s_sec_car);
     pulse_update();
